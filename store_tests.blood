@@ -1,0 +1,61 @@
+namespace bldiff
+
+priv fn draft() -> Comment {
+    Comment {
+        id: 1u64,
+        file: "src/auth.ts",
+        side: Side.New,
+        start_line: 42u64,
+        end_line: 42u64,
+        kind: Kind.Todo,
+        body: "handle the undefined token",
+        quote: ["const data = await res.json()"],
+        sealed: false,
+    }
+}
+
+test "branch_key escapes slashes and keeps plain names" {
+    assert branch_key("main") == "main"
+    assert branch_key("feature/x") == "feature%2Fx"
+    assert branch_key("") == "detached"
+}
+
+test "state and submissions roundtrip, send seals drafts once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    let t = std.test.TempDir.with_prefix("bldiff-store")?
+    defer t.close_quiet()
+    let git_dir = t.path()
+    let state = StateData { next_id: 2u64, comments: [draft()] }
+    save_state(git_dir, "feature/x", state)?
+    let back = load_state(git_dir, "feature/x")
+    assert back.comments.len() == 1u64
+    assert !back.comments[0].sealed
+
+    let sent = seal_drafts(git_dir, "feature/x", "HEAD", "worktree", "4f2a1c9", back)?
+    let sub = sent ?? { assert false; default_state_submission() }
+    assert sub.id == 1u64
+    assert sub.comments.len() == 1u64
+    assert sub.comments[0].sealed
+
+    // A second send finds nothing left to seal.
+    let after = load_state(git_dir, "feature/x")
+    assert after.comments[0].sealed
+    let none = seal_drafts(git_dir, "feature/x", "HEAD", "worktree", "4f2a1c9", after)?
+    assert none is .None
+
+    // The cursor consumer receives each submission exactly once.
+    let first = next_pending(git_dir, "agent")
+    let first_sub = first ?? { assert false; default_state_submission() }
+    assert first_sub.id == 1u64
+    assert first_sub.comments[0].body == "handle the undefined token"
+    write_cursor(git_dir, "agent", 1u64)?
+    assert next_pending(git_dir, "agent") is .None
+    // Another consumer still sees it.
+    assert next_pending(git_dir, "gh") is .Some(_)
+
+    }
+}
+
+priv fn default_state_submission() -> Submission {
+    Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] }
+}

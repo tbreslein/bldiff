@@ -1,0 +1,113 @@
+/// Core data for bldiff: comments, stored state, submissions, and the markdown renderer.
+namespace bldiff
+
+/// What a comment asks of the agent.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Kind {
+    Todo
+    Question
+}
+
+/// Which side of the diff a line number refers to.
+@derive(std.Json, std.Eq, std.Show, Copy)
+pub enum Side {
+    Old
+    New
+}
+
+/// One review comment anchored to a line or line range of one file.
+@derive(std.Json, std.Eq, std.Show)
+pub struct Comment {
+    pub id: u64
+    pub file: str
+    pub side: Side
+    pub start_line: u64
+    pub end_line: u64
+    pub kind: Kind
+    pub body: str
+    /// The raw text of the anchored lines, without the diff prefix. Used to relocate the
+    /// comment when the diff is reloaded and to quote it in the payload.
+    pub quote: Vec<str>
+    /// True once the comment has been sealed into a submission.
+    pub sealed: bool
+}
+
+/// The per-branch draft store.
+@derive(std.Json)
+pub struct StateData {
+    pub next_id: u64
+    pub comments: Vec<Comment>
+}
+
+/// A sealed, immutable review submission handed to consumers (the agent, later a forge).
+@derive(std.Json)
+pub struct Submission {
+    pub id: u64
+    pub branch: str
+    pub base: str
+    pub head: str
+    pub head_short: str
+    pub comments: Vec<Comment>
+}
+
+/// The payload tag of a comment kind.
+pub fn Kind.tag(k: Kind) -> str {
+    match k {
+        Kind.Todo => "todo",
+        Kind.Question => "question",
+    }
+}
+
+/// The single-letter mnemonic shown in the TUI.
+pub fn Kind.marker(k: Kind) -> str {
+    match k {
+        Kind.Todo => "T",
+        Kind.Question => "?",
+    }
+}
+
+/// `42` for a single line, `42-44` for a range.
+pub fn Comment.range_label(c: Comment) -> str {
+    if c.start_line == c.end_line {
+        "${c.start_line}"
+    } else {
+        "${c.start_line}-${c.end_line}"
+    }
+}
+
+/// `src/auth.ts:42-44`, or `src/auth.ts:~10` when the comment sits on the old side.
+pub fn Comment.location(c: Comment) -> str {
+    if c.side is .Old {
+        "${c.file}:~${c.range_label()}"
+    } else {
+        "${c.file}:${c.range_label()}"
+    }
+}
+
+/// How many distinct files the comments touch.
+pub fn distinct_files(comments: [Comment]) -> u64 {
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    for c in comments { seen.insert(c.file.clone(), true) }
+    seen.len()
+}
+
+/// Renders a submission as the markdown handed to the agent (and shown by `bldiff wait`).
+pub fn render_markdown(s: Submission) -> str {
+    let out: str = ""
+    let where: str = if s.branch == "" { "detached HEAD" } else { "branch ${s.branch}" }
+    let files: u64 = distinct_files(s.comments)
+    out.push("bldiff review — ${where}, HEAD ${s.head_short} (+${files} files)\n")
+    out.push("Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.\n")
+    let n: u64 = 0
+    for c in s.comments {
+        n += 1
+        out.push("\n${n}. [${c.kind.tag()}] ${c.location()}\n")
+        for line in c.body.split("\n") {
+            out.push("   ${line}\n")
+        }
+        for q in c.quote {
+            out.push("   > ${q}\n")
+        }
+    }
+    out
+}

@@ -1,0 +1,988 @@
+/// The interactive review view: state, key handling, and painting into a terminal.Grid.
+/// Colors default to the terminal's 16-color palette (ANSI indices) through `Palette`.
+namespace bldiff
+
+pub const NO_ROW: u64 = std.u64.MAX
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Outcome { Stay, Quit }
+
+/// 16-color default palette; a configurable palette comes later.
+@derive(Copy)
+pub struct Palette {
+    pub fg: terminal.Color
+    pub muted: terminal.Color
+    pub file: terminal.Color
+    pub hunk: terminal.Color
+    pub add: terminal.Color
+    pub del: terminal.Color
+    pub todo: terminal.Color
+    pub ask: terminal.Color
+    pub editing: terminal.Color
+    pub sent: terminal.Color
+    pub panel_bg: terminal.Color
+    pub panel_border: terminal.Color
+    pub range_bg: terminal.Color
+    pub comment_bg: terminal.Color
+}
+
+fn ansi(idx: u8) -> terminal.Color { terminal.Color.Ansi { idx } }
+fn indexed(idx: u8) -> terminal.Color { terminal.Color.Palette { idx } }
+
+/// Defaults: fg colors from the terminal's 16-color ANSI palette, background lifts from the
+/// 256-color grayscale ramp (236/237) because ANSI 8 is a light beige on many dark themes.
+pub fn default_palette() -> Palette {
+    Palette {
+        fg: terminal.Color.Default,
+        muted: ansi(8u8),
+        file: ansi(4u8),
+        hunk: ansi(5u8),
+        add: ansi(2u8),
+        del: ansi(1u8),
+        todo: ansi(1u8),
+        ask: ansi(4u8),
+        editing: ansi(2u8),
+        sent: ansi(8u8),
+        panel_bg: indexed(236u8),
+        panel_border: ansi(7u8),
+        range_bg: indexed(236u8),
+        comment_bg: indexed(237u8),
+    }
+}
+
+pub struct Composer {
+    pub kind: Kind
+    pub row: u64
+    pub file: str
+    pub side: Side
+    pub start_line: u64
+    pub end_line: u64
+    pub quote: Vec<str>
+    pub text: tui.TextInputState
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond }
+
+pub struct PickerItem { pub label: str, pub value: str }
+
+/// Generic fuzzy picker state: title, items, a filter query, and the filtered selection.
+/// PickKind/mode/first are the caller's continuation; the widget itself only uses the rest.
+pub struct Picker {
+    pub kind: PickKind
+    pub title: str
+    pub items: Vec<PickerItem>
+    pub shown: Vec<u64>
+    pub sel: u64
+    pub query: tui.TextInputState
+    pub mode: ScopeMode
+    pub first: str
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum VClass { File, Hunk, Ctx, Add, Del, Meta, CommentTodo, CommentAsk, CommentSealed, Composer }
+
+pub struct VLine {
+    pub row: u64
+    pub text: str
+    pub class: VClass
+    /// For composer lines: caret column inside `text`; NO_ROW for every other line.
+    pub cursor_col: u64
+}
+
+pub struct Ui {
+    pub root: str
+    pub git_dir: str
+    pub scope: Scope
+    pub review: Review,
+    pub cursor: u64,
+    pub scroll: u64,
+    pub state: StateData,
+    /// Row currently hosting each comment, aligned with `state.comments`; NO_ROW = stale/hidden.
+    pub comment_rows: Vec<u64>,
+    pub input: Option<Composer>,
+    pub picker: Option<Picker>,
+    pub visual: Option<u64>,
+    pub dirty: bool,
+    pub status: str,
+    pub help: bool,
+    pub width: u64,
+    pub height: u64,
+    pub work_sig: str,
+    pub pal: Palette,
+}
+
+pub fn open(root: str, git_dir: str, scope: Scope) -> Ui needs { std.sys.Fs, std.sys.Env } {
+    let ui = Ui {
+        root: root.clone(),
+        git_dir: git_dir.clone(),
+        scope: scope.clone(),
+        review: empty_review_now(),
+        cursor: 0u64,
+        scroll: 0u64,
+        state: default_state(),
+        comment_rows: [],
+        input: .None,
+        picker: .None,
+        visual: .None,
+        dirty: false,
+        status: "",
+        help: false,
+        width: 80u64,
+        height: 24u64,
+        work_sig: "",
+        pal: load_palette(root),
+    }
+    reload(mut ui)
+    ui
+}
+
+fn empty_review_now() -> Review {
+    Review { branch: "", base: "", head: "", head_short: "", summary: "", files: [], rows: [] }
+}
+
+fn set_status(mut ui: Ui, text: str) {
+    ui.status = text.clone()
+}
+
+pub fn reload(mut ui: Ui) needs { std.sys.Fs } {
+    let loaded: Option<Review> = try load_review(ui.root, ui.scope.clone())
+    match loaded {
+        .Some(rv) => {
+            ui.review = rv
+            ui.dirty = false
+            ui.visual = .None
+            if ui.review.rows.len() == 0u64 {
+                ui.cursor = 0u64
+            } else if ui.cursor >= ui.review.rows.len() {
+                ui.cursor = ui.review.rows.len() - 1u64
+            }
+            ui.state = load_state(ui.git_dir, ui.review.branch.clone())
+            relocate_all(mut ui)
+            ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review)
+            let n: u64 = ui.review.files.len()
+            ui.status = "${ui.review.summary}  (${n} files)"
+        },
+        .None => {
+            ui.status = "load failed"
+        },
+    }
+}
+
+fn relocate_all(mut ui: Ui) {
+    ui.comment_rows.clear()
+    for i in 0..ui.state.comments.len() {
+        let c = ui.state.comments[i].clone()
+        match relocate(ui.review, c) {
+            .Some((row, sl, el)) => {
+                ui.comment_rows.push(row)
+                ui.state.comments[i] = Comment { start_line: sl, end_line: el, ..c }
+            },
+            .None => ui.comment_rows.push(NO_ROW),
+        }
+    }
+}
+
+pub fn work_signature(root: str, git_dir: str, rv: Review) -> str needs { std.sys.Fs } {
+    let out = ""
+    for f in rv.files {
+        let p: str = std.path.join(root, f.path)
+        let s: str = try {
+            let st = std.sys.Fs.stat(p)?
+            "${st.modified.ns}:${st.len}"
+        } catch { _ => "gone" }
+        out.push("${f.path}=${s};")
+    }
+    let idx: str = try {
+        let st = std.sys.Fs.stat(std.path.join(git_dir, "index"))?
+        "${st.modified.ns}:${st.len}"
+    } catch { _ => "noindex" }
+    out.push("${idx}")
+    out
+}
+
+pub fn visible_rows(ui: Ui) -> u64 {
+    if ui.height > 2u64 { ui.height - 2u64 } else { 1u64 }
+}
+
+fn follow_cursor(mut ui: Ui, lines: [VLine]) {
+    let cur_line: u64 = line_of_row(lines, ui.cursor)
+    let h: u64 = visible_rows(ui)
+    if cur_line < ui.scroll { ui.scroll = cur_line }
+    if cur_line >= ui.scroll + h { ui.scroll = cur_line + 1u64 - h }
+    let total: u64 = lines.len()
+    if total <= h { ui.scroll = 0u64 } else if ui.scroll > total - h { ui.scroll = total - h }
+}
+
+fn line_of_row(lines: [VLine], row: u64) -> u64 {
+    if lines.len() == 0u64 { return 0u64 }
+    let best: u64 = 0u64
+    for i in 0..lines.len() {
+        if lines[i].row == row { return i }
+        if lines[i].row != NO_ROW && lines[i].row <= row { best = i }
+    }
+    best
+}
+
+/// Keeps the cursor's display line inside the visible body after movement or a request.
+pub fn fit_scroll(mut ui: Ui, lines: [VLine]) {
+    follow_cursor(mut ui, lines)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Comment / composer text wrapping
+// ---------------------------------------------------------------------------------------------
+
+pub struct ChunkLine {
+    pub text: str
+    pub caret_col: u64
+}
+
+/// One wrapped display chunk spanning bytes `s..e` of `text`. The first chunk that contains the
+/// caret owns it (so a caret on a wrap boundary sits at the end of the earlier chunk).
+fn make_chunk(text: str, s: u64, e: u64, caret: u64, caret_done: bool) -> (ChunkLine, bool) {
+    let done = caret_done
+    let ccol: u64 = NO_ROW
+    if !done && caret != NO_ROW && caret >= s && caret <= e {
+        ccol = std.text.str_width(text[s..caret].clone())
+        done = true
+    }
+    (ChunkLine { text: text[s..e].clone(), caret_col: ccol }, done)
+}
+
+/// Wraps `text` by cells and newlines: the first display chunk uses `first_w` cells, every
+/// later chunk `rest_w`. `caret` (byte offset) marks the chunk that should draw the cursor.
+pub fn wrap_chunks(text: str, first_w_in: u64, rest_w_in: u64, caret: u64) -> Vec<ChunkLine> {
+    let first_w: u64 = if first_w_in < 4u64 { 4u64 } else { first_w_in }
+    let rest_w: u64 = if rest_w_in < 4u64 { 4u64 } else { rest_w_in }
+    let out: Vec<ChunkLine> = []
+    let len: u64 = text.len()
+    let line_start: u64 = 0u64
+    let first: bool = true
+    let caret_done: bool = false
+    let any: bool = false
+    while true {
+        let nl: u64 = len
+        let scan: u64 = line_start
+        while scan < len {
+            if text.byte(scan) == 10u8 { nl = scan; break }
+            scan += 1u64
+        }
+        let limit: u64 = if first { first_w } else { rest_w }
+        let limit_mut: u64 = limit
+        let chunk_start: u64 = line_start
+        let chunk_w: u64 = 0u64
+        let pos: u64 = line_start
+        let chunk_limit: u64 = limit_mut
+        while pos < nl {
+            if !text.is_char_boundary(pos) { pos += 1u64; continue }
+            let nxt: u64 = pos + 1u64
+            while nxt < nl && !text.is_char_boundary(nxt) { nxt += 1u64 }
+            let piece: str = text[pos..nxt]
+            let width: u64 = piece.str_width()
+            if chunk_w > 0u64 && chunk_w + width > chunk_limit {
+                let (ch, used) = make_chunk(text, chunk_start, pos, caret, caret_done)
+                out.push(ch)
+                caret_done = used
+                first = false
+                chunk_limit = rest_w
+                chunk_start = pos
+                chunk_w = 0u64
+            }
+            chunk_w += width
+            pos = nxt
+        }
+        let (ch, used) = make_chunk(text, chunk_start, nl, caret, caret_done)
+        out.push(ch)
+        caret_done = used
+        first = false
+        any = true
+        if nl >= len { break }
+        line_start = nl + 1u64
+    }
+    if !any {
+        let (ch, used) = make_chunk(text, 0u64, 0u64, caret, caret_done)
+        out.push(ch)
+    }
+    out
+}
+
+/// Flattens the review plus in-place comment boxes and composer into display lines.
+pub fn build_lines(ui: Ui) -> Vec<VLine> {
+    let out: Vec<VLine> = []
+    let w: u64 = if ui.width > 0u64 { ui.width } else { 80u64 }
+    // "  " indent + left border + space; content starts at column 4.
+    let body_w: u64 = if w > 6u64 { w - 4u64 } else { 4u64 }
+    for r in 0..ui.review.rows.len() {
+        let row = ui.review.rows[r]
+        let class: VClass = match row.kind {
+            RowKind.FileHeader => VClass.File,
+            RowKind.HunkHeader => VClass.Hunk,
+            RowKind.Ctx => VClass.Ctx,
+            RowKind.Add => VClass.Add,
+            RowKind.Del => VClass.Del,
+            RowKind.Meta => VClass.Meta,
+        }
+        let prefix: str = match row.kind {
+            RowKind.Add => "+ ",
+            RowKind.Del => "- ",
+            RowKind.Ctx => "  ",
+            _ => "",
+        }
+        let text: str = "${prefix}${row.text}"
+        out.push(VLine { row: r, text, class, cursor_col: NO_ROW })
+        // Comment boxes anchored to this row.
+        for k in 0..ui.state.comments.len() {
+            if ui.comment_rows[k] == r {
+                let c = ui.state.comments[k]
+                let cls: VClass = if c.sealed {
+                    VClass.CommentSealed
+                } else if c.kind is Kind.Question {
+                    VClass.CommentAsk
+                } else {
+                    VClass.CommentTodo
+                }
+                let tag: str = "[${c.kind.tag()}] "
+                let tag_w: u64 = tag.str_width()
+                let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
+                let chunks: Vec<ChunkLine> = wrap_chunks(c.body, first_w, body_w, NO_ROW)
+                for j in 0..chunks.len() {
+                    let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
+                    out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW })
+                }
+            }
+        }
+        // The open composer box sits under its anchor row, in place.
+        if ui.input is .Some(cp) {
+            if cp.row == r {
+                let txt: str = cp.text.text()
+                let caret: u64 = cp.text.caret()
+                let tag: str = "[${cp.kind.tag()}] "
+                let tag_w: u64 = tag.str_width()
+                let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
+                let chunks: Vec<ChunkLine> = wrap_chunks(txt.clone(), first_w, body_w, caret)
+                for j in 0..chunks.len() {
+                    let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
+                    let ccol: u64 = if chunks[j].caret_col != NO_ROW {
+                        chunks[j].caret_col + (if j == 0u64 { tag_w } else { 0u64 })
+                    } else {
+                        NO_ROW
+                    }
+                    out.push(VLine { row: NO_ROW, text: content, class: VClass.Composer, cursor_col: ccol })
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Key handling
+// ---------------------------------------------------------------------------------------------
+
+fn ctrl(code: u32, mods: u8, ch: u32) -> bool {
+    if (mods & terminal.MOD_CTRL) == 0u8 { return false }
+    code == ch || code == ch - 32u32
+}
+
+fn scroll_by(mut ui: Ui, delta: i64) {
+    if ui.review.rows.len() == 0u64 { return }
+    let cur: i64 = ui.cursor.to_i64()
+    let max: i64 = (ui.review.rows.len() - 1u64).to_i64()
+    let next: i64 = std.num.clamp<i64>(cur + delta, 0i64, max)
+    ui.cursor = next.to_u64()
+}
+
+fn jump_hunk(mut ui: Ui, forward: bool) {
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 { return }
+    if forward {
+        let i = ui.cursor + 1u64
+        while i < n {
+            if ui.review.rows[i].kind is .HunkHeader { ui.cursor = i; return }
+            i += 1u64
+        }
+    } else {
+        let i = ui.cursor
+        while i > 0u64 {
+            i -= 1u64
+            if ui.review.rows[i].kind is .HunkHeader { ui.cursor = i; return }
+        }
+    }
+}
+
+fn open_composer(mut ui: Ui, kind: Kind) {
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n { set_status(mut ui, "nothing to comment on"); return }
+    let row_idx: u64 = ui.cursor
+    let r = ui.review.rows[row_idx]
+    let anchor = r.anchor()
+    let .Some((first_side, first_line)) = anchor else {
+        set_status(mut ui, "move to a changed or context line to comment")
+        return
+    }
+    let start_row: u64 = ui.visual ?? row_idx
+    let (lo, hi) = if start_row <= row_idx { (start_row, row_idx) } else { (row_idx, start_row) }
+    let side: Side = first_side
+    let start_line: u64 = first_line
+    let end_line: u64 = first_line
+    let quote: Vec<str> = []
+    for i in lo..hi + 1u64 {
+        if i >= n { break }
+        match ui.review.rows[i].anchor() {
+            .Some((s, ln)) => {
+                if s == side {
+                    if quote.len() == 0u64 { start_line = ln }
+                    end_line = ln
+                    quote.push(ui.review.rows[i].text.clone())
+                }
+            },
+            .None => (),
+        }
+    }
+    ui.visual = .None
+    let file: str = ui.review.files[r.file_index].path.clone()
+    let text: tui.TextInputState = tui.TextInputState.multiline()
+    ui.input = .Some(Composer { kind, row: row_idx, file, side, start_line, end_line, quote, text })
+    set_status(mut ui, "${kind.tag()} on ${ui.review.files[r.file_index].path}:${start_line} — Ctrl-s saves, Esc cancels, Ctrl-o opens $$EDITOR")
+}
+
+fn submit_composer(mut ui: Ui) needs { std.sys.Fs } {
+    let cp = match move ui.input { .Some(c) => c, .None => { ui.input = .None; return } }
+    let body: str = cp.text.text().trim().clone()
+    if body.len() == 0u64 {
+        ui.input = .Some(cp)
+        set_status(mut ui, "empty comment — Esc cancels")
+        return
+    }
+    let id: u64 = ui.state.next_id
+    let quote: Vec<str> = []
+    for q in cp.quote { quote.push(q.clone()) }
+    let c = Comment {
+        id,
+        file: cp.file.clone(),
+        side: cp.side,
+        start_line: cp.start_line,
+        end_line: cp.end_line,
+        kind: cp.kind,
+        body,
+        quote,
+        sealed: false,
+    }
+    ui.state.next_id = id + 1u64
+    ui.state.comments.push(c)
+    ui.comment_rows.push(cp.row)
+    ui.input = .None
+    persist(mut ui)
+    set_status(mut ui, "saved ${cp.kind.tag()} on ${cp.file}:${cp.start_line}")
+}
+
+fn persist(mut ui: Ui) needs { std.sys.Fs } {
+    try { save_state(ui.git_dir, ui.review.branch.clone(), ui.state.clone())? } catch {
+        _ => set_status(mut ui, "could not save state"),
+    }
+}
+
+fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
+    let result = try {
+        seal_drafts(
+            ui.git_dir,
+            ui.review.branch.clone(),
+            ui.review.base.clone(),
+            ui.review.head.clone(),
+            ui.review.head_short.clone(),
+            ui.state.clone(),
+        )?
+    } catch {
+        _ => { set_status(mut ui, "could not seal submission"); return },
+    }
+    match result {
+        .Some(sub) => {
+            ui.state = load_state(ui.git_dir, ui.review.branch.clone())
+            set_status(mut ui, "sealed submission #${sub.id} with ${sub.comments.len()} comment(s) — the agent can receive it with: bldiff wait")
+        },
+        .None => set_status(mut ui, "no drafts to send"),
+    }
+}
+
+fn handle_composer(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs } {
+    if kind == terminal.KEY_RELEASE { return }
+    let cp = match move ui.input { .Some(c) => c, .None => { ui.input = .None; return } }
+    if ctrl(code, mods, 's') {
+        ui.input = .Some(cp)
+        submit_composer(mut ui)
+        return
+    }
+    if ctrl(code, mods, 'o') {
+        ui.input = .Some(cp)
+        set_status(mut ui, "Ctrl-o editor hand-off is not wired in v1 yet — use Ctrl-s to save")
+        return
+    }
+    let action = cp.text.handle_key(tui.KeyEvent { code, mods, kind })
+    ui.input = .Some(cp)
+    match action {
+        .Cancel => { ui.input = .None; set_status(mut ui, "cancelled") },
+        .Submit => submit_composer(mut ui),
+        _ => (),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pickers
+// ---------------------------------------------------------------------------------------------
+
+const SCOPE_LABELS: [(str, str); 8] = [
+    ("uncommitted", "Uncommitted changes (HEAD → worktree)"),
+    ("unstaged", "Unstaged changes (index → worktree)"),
+    ("staged", "Staged changes (HEAD → index)"),
+    ("last", "Last commit (HEAD^ → HEAD)"),
+    ("head_commit", "HEAD vs specific commit"),
+    ("commit_pair", "Commit A vs commit B"),
+    ("head_branch", "HEAD vs branch (merge-base)"),
+    ("branch_pair", "Branch A vs branch B (merge-base)"),
+]
+
+fn scope_mode_of(key: str) -> Option<ScopeMode> {
+    match key {
+        "uncommitted" => .Some(ScopeMode.Uncommitted),
+        "unstaged" => .Some(ScopeMode.Unstaged),
+        "staged" => .Some(ScopeMode.Staged),
+        "last" => .Some(ScopeMode.LastCommit),
+        "head_commit" => .Some(ScopeMode.HeadVsCommit),
+        "commit_pair" => .Some(ScopeMode.CommitVsCommit),
+        "head_branch" => .Some(ScopeMode.HeadVsBranch),
+        "branch_pair" => .Some(ScopeMode.BranchVsBranch),
+        _ => .None,
+    }
+}
+
+fn commit_items(ui: Ui) -> Vec<PickerItem> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<PickerItem> = []
+    let list = try { list_commits(ui.root, 300u64)? } catch { _ => return out }
+    for c in list {
+        out.push(PickerItem {
+            label: "${c.short}  ${c.summary}  — ${c.author}  ${c.age}",
+            value: c.oid.clone(),
+        })
+    }
+    out
+}
+
+fn branch_items(ui: Ui) -> Vec<PickerItem> needs { std.sys.Fs } {
+    let out: Vec<PickerItem> = []
+    let list = try { list_branch_items(ui.root)? } catch { _ => return out }
+    for b in list { out.push(PickerItem { label: b.label.clone(), value: b.name.clone() }) }
+    out
+}
+
+/// The generic picker entry point every picker (scope, commit, branch, later files) goes through.
+pub fn open_picker(mut ui: Ui, kind: PickKind, title: str, move items: Vec<PickerItem>, mode: ScopeMode, first: str) {
+    let p = Picker {
+        kind,
+        title: title.clone(),
+        items,
+        shown: [],
+        sel: 0u64,
+        query: tui.TextInputState.single_line(),
+        mode,
+        first: first.clone(),
+    }
+    ui.picker = .Some(p)
+    refilter(mut ui)
+}
+
+fn refilter(mut ui: Ui) {
+    let p = match move ui.picker { .Some(p) => p, .None => { ui.picker = .None; return } }
+    p.shown.clear()
+    let q: str = p.query.text()
+    for i in 0..p.items.len() {
+        if q.len() == 0u64 || tui.fuzzy_score(q.clone(), p.items[i].label.clone()) is .Some(_) {
+            p.shown.push(i)
+        }
+    }
+    if p.shown.len() == 0u64 { p.sel = 0u64 } else if p.sel >= p.shown.len() { p.sel = p.shown.len() - 1u64 }
+    ui.picker = .Some(p)
+}
+
+fn open_scope_picker(mut ui: Ui) {
+    let items: Vec<PickerItem> = []
+    for kv in SCOPE_LABELS {
+        let (key, label) = kv
+        items.push(PickerItem { label: label.clone(), value: key.clone() })
+    }
+    open_picker(mut ui, PickKind.Scope, "Diff scope", items, ScopeMode.Uncommitted, "")
+}
+
+fn start_ref_picker(mut ui: Ui, mode: ScopeMode, first: str, stage_b: bool) needs { std.sys.Fs, std.sys.Clock } {
+    match mode {
+        ScopeMode.HeadVsCommit => open_picker(mut ui, PickKind.CommitFirst, "HEAD vs commit — pick a commit", commit_items(ui), mode, ""),
+        ScopeMode.CommitVsCommit => if !stage_b {
+            open_picker(mut ui, PickKind.CommitFirst, "Commit A vs B — pick commit A", commit_items(ui), mode, "")
+        } else {
+            open_picker(mut ui, PickKind.CommitSecond, "Commit A vs B — pick commit B (A = ${first})", commit_items(ui), mode, first)
+        },
+        ScopeMode.HeadVsBranch => open_picker(mut ui, PickKind.BranchFirst, "HEAD vs branch — pick a branch", branch_items(ui), mode, ""),
+        ScopeMode.BranchVsBranch => if !stage_b {
+            open_picker(mut ui, PickKind.BranchFirst, "Branch A vs B — pick branch A", branch_items(ui), mode, "")
+        } else {
+            open_picker(mut ui, PickKind.BranchSecond, "Branch A vs B — pick branch B (A = ${first})", branch_items(ui), mode, first)
+        },
+        _ => (),
+    }
+}
+
+fn finish_scope(mut ui: Ui, move scope: Scope) needs { std.sys.Fs } {
+    ui.picker = .None
+    ui.scope = scope
+    ui.cursor = 0u64
+    ui.scroll = 0u64
+    ui.visual = .None
+    reload(mut ui)
+}
+
+fn choose_picker(mut ui: Ui) needs { std.sys.Fs, std.sys.Clock } {
+    let p = match ui.picker { .Some(p) => p.clone(), .None => return }
+    if p.shown.len() == 0u64 || p.sel >= p.shown.len() { ui.picker = .None; return }
+    let item = p.items[p.shown[p.sel]]
+    let value: str = item.value.clone()
+    match p.kind {
+        PickKind.Scope => {
+            let .Some(mode) = scope_mode_of(value) else { ui.picker = .None; return }
+            match mode {
+                ScopeMode.Uncommitted | ScopeMode.Unstaged | ScopeMode.Staged | ScopeMode.LastCommit => {
+                    finish_scope(mut ui, Scope { mode, a: "", b: "" })
+                },
+                _ => start_ref_picker(mut ui, mode, "", false),
+            }
+        },
+        PickKind.CommitFirst => {
+            if p.mode is ScopeMode.CommitVsCommit {
+                start_ref_picker(mut ui, p.mode, value, true)
+            } else {
+                finish_scope(mut ui, Scope { mode: p.mode, a: value, b: "" })
+            }
+        },
+        PickKind.CommitSecond => finish_scope(mut ui, Scope { mode: p.mode, a: p.first.clone(), b: value }),
+        PickKind.BranchFirst => {
+            if p.mode is ScopeMode.BranchVsBranch {
+                start_ref_picker(mut ui, p.mode, value, true)
+            } else {
+                finish_scope(mut ui, Scope { mode: p.mode, a: value, b: "" })
+            }
+        },
+        PickKind.BranchSecond => finish_scope(mut ui, Scope { mode: p.mode, a: p.first.clone(), b: value }),
+    }
+}
+
+fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs, std.sys.Clock } {
+    if kind == terminal.KEY_RELEASE { return }
+    let p = match move ui.picker { .Some(p) => p, .None => { ui.picker = .None; return } }
+    let n: u64 = p.shown.len()
+    if code == terminal.KEY_DOWN || ctrl(code, mods, 'n') {
+        if n > 0u64 { p.sel = if p.sel + 1u64 < n { p.sel + 1u64 } else { 0u64 } }
+        ui.picker = .Some(p)
+        return
+    }
+    if code == terminal.KEY_UP || ctrl(code, mods, 'p') {
+        if n > 0u64 { p.sel = if p.sel > 0u64 { p.sel - 1u64 } else { n - 1u64 } }
+        ui.picker = .Some(p)
+        return
+    }
+    let before: u64 = p.query.rev()
+    let action = p.query.handle_key(tui.KeyEvent { code, mods, kind })
+    let changed: bool = p.query.rev() != before
+    match action {
+        .Cancel => { ui.picker = .None },
+        .Submit => { ui.picker = .Some(p); choose_picker(mut ui) },
+        _ => {
+            ui.picker = .Some(p)
+            if changed { refilter(mut ui) }
+        },
+    }
+}
+
+fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+    if ctrl(code, mods, 'c') { return Outcome.Quit }
+    if ctrl(code, mods, 'd') { scroll_by(mut ui, visible_rows(ui).to_i64() / 2i64); return Outcome.Stay }
+    if ctrl(code, mods, 'u') { scroll_by(mut ui, -(visible_rows(ui).to_i64() / 2i64)); return Outcome.Stay }
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0u8 { return Outcome.Stay }
+    if code == 'q' {
+        if ui.help { ui.help = false; return Outcome.Stay }
+        return Outcome.Quit
+    }
+    if code == 'j' || code == terminal.KEY_DOWN { scroll_by(mut ui, 1i64) }
+    else if code == 'k' || code == terminal.KEY_UP { scroll_by(mut ui, -1i64) }
+    else if code == 'g' { ui.cursor = 0u64 }
+    else if code == 'G' { if ui.review.rows.len() > 0u64 { ui.cursor = ui.review.rows.len() - 1u64 } }
+    else if code == ']' { jump_hunk(mut ui, true) }
+    else if code == '[' { jump_hunk(mut ui, false) }
+    else if code == 't' { open_composer(mut ui, Kind.Todo) }
+    else if code == 'a' { open_composer(mut ui, Kind.Question) }
+    else if code == 's' { send_drafts(mut ui) }
+    else if code == 'r' { reload(mut ui) }
+    else if code == 'v' {
+        if ui.visual is .Some(_) { ui.visual = .None; set_status(mut ui, "range select off") }
+        else { ui.visual = .Some(ui.cursor); set_status(mut ui, "range select: move to the last line, then t or a") }
+    }
+    else if code == 'd' { open_scope_picker(mut ui) }
+    else if code == 'e' { set_status(mut ui, "$$EDITOR hand-off is not wired in v1 yet") }
+    else if code == '?' { ui.help = !ui.help }
+    else if code == terminal.KEY_ESCAPE { ui.visual = .None; set_status(mut ui, "") }
+    Outcome.Stay
+}
+
+pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+    if kind == terminal.KEY_RELEASE { return Outcome.Stay }
+    if ui.picker is .Some(_) { handle_picker(mut ui, code, mods, kind); return Outcome.Stay }
+    if ui.input is .Some(_) { handle_composer(mut ui, code, mods, kind); return Outcome.Stay }
+    handle_normal(mut ui, code, mods)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Painting
+// ---------------------------------------------------------------------------------------------
+
+fn make_style(fg: terminal.Color, bg: terminal.Color, attr: terminal.Attr) -> terminal.Style {
+    terminal.Style { fg, bg, attr }
+}
+
+fn style_class(pal: Palette, c: VClass) -> terminal.Style {
+    match c {
+        VClass.File => make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD),
+        VClass.Hunk => make_style(pal.hunk, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Ctx => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Add => make_style(pal.add, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Del => make_style(pal.del, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Meta => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.CommentTodo => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.CommentAsk => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.CommentSealed => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Composer => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+    }
+}
+
+fn border_color(pal: Palette, c: VClass) -> terminal.Color {
+    match c {
+        VClass.CommentTodo => pal.todo,
+        VClass.CommentAsk => pal.ask,
+        VClass.CommentSealed => pal.sent,
+        VClass.Composer => pal.editing,
+        _ => pal.muted,
+    }
+}
+
+fn reverse_style() -> terminal.Style {
+    make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
+}
+
+fn muted_style(pal: Palette) -> terminal.Style {
+    make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE)
+}
+
+fn repeat_text(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s.clone()) }
+    out
+}
+
+/// Truncates `s` to at most `max_cells` terminal cells.
+pub fn clip_cells(s: str, max_cells: u64) -> str {
+    let out = ""
+    let used: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n {
+        if !s.is_char_boundary(i) { i += 1u64; continue }
+        let nxt: u64 = i + 1u64
+        let j = nxt
+        while j < n && !s.is_char_boundary(j) { j += 1u64 }
+        let piece: str = s[i..j]
+        let w: u64 = piece.str_width()
+        if used + w > max_cells { break }
+        out.push(piece.clone())
+        used += w
+        i = j
+    }
+    out
+}
+
+fn pad_to(s: str, cells: u64) -> str {
+    let clipped: str = clip_cells(s.clone(), cells)
+    let w: u64 = clipped.str_width()
+    let out: str = clipped.clone()
+    if w < cells { out.push(repeat_text(" ", cells - w)) }
+    out
+}
+
+/// The single character covering cell `col` of `text`, or a space past the end.
+fn cell_at(text: str, col: u64) -> str {
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = text.len()
+    while i < n {
+        if !text.is_char_boundary(i) { i += 1u64; continue }
+        let j = i + 1u64
+        while j < n && !text.is_char_boundary(j) { j += 1u64 }
+        let piece: str = text[i..j]
+        let w: u64 = piece.str_width()
+        if col >= acc && col < acc + w { return piece.clone() }
+        acc += w
+        i = j
+    }
+    " "
+}
+
+/// Draws the reusable floating picker: single-line border, title in the top edge, filter query
+/// and results inside, hints in the bottom edge. Used by every picker.
+pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    if w < 12u64 || h < 6u64 { return }
+    let cap: u64 = std.num.min<u64>(10u64, h - 5u64)
+    let n_items: u64 = p.shown.len()
+    let n_show: u64 = if n_items == 0u64 { 1u64 } else if n_items < cap { n_items } else { cap }
+    let box_h: u64 = n_show + 3u64
+    let max_w: u64 = w - 4u64
+    let box_w: u64 = std.num.min<u64>(max_w, 72u64)
+    let x0: u64 = (w - box_w) / 2u64
+    let y0: u64 = (h - box_h) / 2u64
+    let inner: u64 = box_w - 2u64
+    let border = make_style(pal.panel_border, pal.panel_bg, terminal.ATTR_BOLD)
+    let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
+    let panel_muted = make_style(pal.muted, pal.panel_bg, terminal.ATTR_NONE)
+    let selected = make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
+    // Panel background rectangle first, so every cell inside the border is clean.
+    for yy in y0..y0 + box_h {
+        let _ = terminal.put_str(mut g, x0, yy, repeat_text(" ", box_w), make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE))
+    }
+    // Top border with the title.
+    let title: str = " ${p.title} "
+    let tw: u64 = title.str_width()
+    let top: str = if tw + 3u64 <= inner {
+        "┌─${title}${repeat_text("─", inner - 2u64 - tw)}┐"
+    } else {
+        "┌${repeat_text("─", inner)}┐"
+    }
+    let _ = terminal.put_str(mut g, x0, y0, top, border)
+    // Query row.
+    let q: str = p.query.text()
+    let qline: str = pad_to("/ ${q}", inner)
+    let _ = terminal.put_str(mut g, x0 + 1u64, y0 + 1u64, qline, panel)
+    // Item rows, scrolled so the selected row is visible.
+    let start: u64 = if p.sel >= n_show { p.sel + 1u64 - n_show } else { 0u64 }
+    for k in 0..n_show {
+        let idx: u64 = start + k
+        let y: u64 = y0 + 2u64 + k
+        if n_items == 0u64 {
+            let _ = terminal.put_str(mut g, x0 + 1u64, y, pad_to("  (no matches)", inner), panel_muted)
+            continue
+        }
+        if idx >= n_items { break }
+        let item = p.items[p.shown[idx]]
+        let label: str = "  ${item.label}"
+        let row: str = pad_to(label, inner)
+        let st: terminal.Style = if idx == p.sel { selected } else { panel }
+        let _ = terminal.put_str(mut g, x0 + 1u64, y, row, st)
+    }
+    // Left and right edges on every interior row, so the border is a full rectangle.
+    for yy in y0 + 1u64..y0 + box_h - 1u64 {
+        let _ = terminal.put_str(mut g, x0, yy, "│", border)
+        let _ = terminal.put_str(mut g, x0 + box_w - 1u64, yy, "│", border)
+    }
+    // Bottom border with hints.
+    let hint: str = " ↑↓ move · Enter pick · Esc cancel "
+    let hw: u64 = hint.str_width()
+    let bottom: str = if hw + 4u64 <= inner {
+        "└─${hint}${repeat_text("─", inner - 2u64 - hw)}┘"
+    } else {
+        "└${repeat_text("─", inner)}┘"
+    }
+    let _ = terminal.put_str(mut g, x0, y0 + box_h - 1u64, bottom, border)
+}
+
+pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
+    terminal.clear(mut g)
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    if w == 0u64 || h == 0u64 { return }
+    let pal: Palette = ui.pal
+    let picking: bool = ui.picker is .Some(_)
+    // Header.
+    let head: str = if ui.dirty { "${ui.review.summary}   ● changed — r reload" } else { ui.review.summary.clone() }
+    let head_style: terminal.Style = if picking {
+        muted_style(pal)
+    } else if ui.dirty {
+        make_style(pal.todo, terminal.Color.Default, terminal.ATTR_BOLD)
+    } else {
+        make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
+    }
+    let _ = terminal.put_str_clipped(mut g, 0u64, 0u64, w, head, head_style)
+    // Body.
+    let body_h: u64 = visible_rows(ui)
+    let body_top: u64 = 1u64
+    let vis_lo: u64 = std.num.min<u64>(ui.visual ?? ui.cursor, ui.cursor)
+    let vis_hi: u64 = std.num.max<u64>(ui.visual ?? ui.cursor, ui.cursor)
+    let has_range: bool = ui.visual is .Some(_)
+    let i: u64 = ui.scroll
+    let y: u64 = 0u64
+    while y < body_h && i < lines.len() {
+        let ln = lines[i]
+        let y_abs: u64 = body_top + y
+        let is_comment: bool = ln.class is .CommentTodo || ln.class is .CommentAsk || ln.class is .CommentSealed || ln.class is .Composer
+        if is_comment {
+            let content: str = ln.text.clone()
+            let bcol: terminal.Color = border_color(pal, ln.class)
+            let text_fg: terminal.Color = if ln.class is .CommentSealed { pal.muted } else { pal.fg }
+            let bg: terminal.Color = pal.comment_bg
+            if picking {
+                let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${content}", muted_style(pal))
+            } else {
+                // The comment box is an overlay on the diff: lift the whole row's background.
+                let _ = terminal.put_str(mut g, 0u64, y_abs, repeat_text(" ", w), make_style(text_fg, bg, terminal.ATTR_NONE))
+                let _ = terminal.put_str(mut g, 2u64, y_abs, "▌", make_style(bcol, bg, terminal.ATTR_NONE))
+                let _ = terminal.put_str_clipped(mut g, 4u64, y_abs, if w > 4u64 { w - 4u64 } else { 1u64 }, content.clone(), make_style(text_fg, bg, terminal.ATTR_NONE))
+                if ln.class is .Composer && ln.cursor_col != NO_ROW {
+                    let x: u64 = 4u64 + ln.cursor_col
+                    if x < w {
+                        let _ = terminal.put_str(mut g, x, y_abs, cell_at(content.clone(), ln.cursor_col), reverse_style())
+                    }
+                }
+            }
+        } else {
+            let base: terminal.Style = style_class(pal, ln.class)
+            let style: terminal.Style = if picking {
+                muted_style(pal)
+            } else if ln.row != NO_ROW && ln.row == ui.cursor {
+                reverse_style()
+            } else if has_range && ln.row != NO_ROW && ln.row >= vis_lo && ln.row <= vis_hi {
+                // Range highlight: keep the line's own foreground, lift the background.
+                make_style(base.fg, pal.range_bg, base.attr)
+            } else {
+                base
+            }
+            let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, ln.text.clone(), style)
+        }
+        i += 1u64
+        y += 1u64
+    }
+    // Footer: muted while a floating window owns the screen.
+    let foot: u64 = h - 1u64
+    if picking {
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${ui.status}", muted_style(pal))
+        match ui.picker {
+            .Some(p) => paint_picker(mut g, p, pal),
+            .None => (),
+        }
+        return
+    }
+    if ui.help {
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] hunk  v range  t todo  a ask  s send  r reload  d diff scope  e editor  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
+        return
+    }
+    let footer: str = if ui.status.len() > 0u64 {
+        ui.status.clone()
+    } else {
+        "t todo  a ask  s send  v range  d scope  r reload  e editor  ? help  q quit".clone()
+    }
+    let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${footer}", muted_style(pal))
+}

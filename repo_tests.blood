@@ -1,0 +1,110 @@
+namespace bldiff
+
+priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let out: std.sys.Output = try { std.sys.Process.run_status(cmd)? } catch { _ => { assert false; return } }
+    match out.status {
+        std.sys.Exit.Code { code } => { if code != 0u8 { assert false } },
+        _ => assert false,
+    }
+}
+
+priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } {
+    try { std.sys.write_text(path, text)? } catch { _ => assert false }
+}
+
+test "load_review sees uncommitted, staged, and committed scopes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-repo")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git(root, ["init", "-q", "-b", "main"])
+        run_git(root, ["config", "user.email", "t@example.test"])
+        run_git(root, ["config", "user.name", "tester"])
+        write_text_file(std.path.join(root, "a.txt"), "one\ntwo\nthree\nfour\nfive\n")
+        write_text_file(std.path.join(root, "b.txt"), "hello\n")
+        run_git(root, ["add", "-A"])
+        run_git(root, ["commit", "-qm", "init"])
+        write_text_file(std.path.join(root, "a.txt"), "one\nTWO\nthree\nfour\nfive\nsix\n")
+        write_text_file(std.path.join(root, "c.txt"), "new file\n")
+
+        // Uncommitted: worktree vs HEAD, untracked included.
+        let rv: Review = load_review(root, Scope { mode: ScopeMode.Uncommitted, a: "", b: "" })?
+        let names: Vec<str> = []
+        for f in rv.files { names.push(f.path.clone()) }
+        assert names.len() == 2u64
+        assert names.contains("a.txt") && names.contains("c.txt")
+        assert rv.branch == "main"
+        assert rv.head_short.len() == 7u64
+        // a.txt has +TWO (add), -two (del), +six (add); c.txt is one added line.
+        let adds: u64 = 0u64
+        let dels: u64 = 0u64
+        for row in rv.rows {
+            if row.kind is .Add { adds += 1u64 }
+            if row.kind is .Del { dels += 1u64 }
+        }
+        assert adds == 3u64 && dels == 1u64
+
+        // Staged: only c.txt once staged; a.txt still unstaged.
+        run_git(root, ["add", "c.txt"])
+        let staged: Review = load_review(root, Scope { mode: ScopeMode.Staged, a: "", b: "" })?
+        assert staged.files.len() == 1u64 && staged.files[0].path == "c.txt"
+        let unstaged: Review = load_review(root, Scope { mode: ScopeMode.Unstaged, a: "", b: "" })?
+        assert unstaged.files.len() == 1u64 && unstaged.files[0].path == "a.txt"
+        let uncommitted: Review = load_review(root, Scope { mode: ScopeMode.Uncommitted, a: "", b: "" })?
+        assert uncommitted.files.len() == 2u64
+        // Back to only committed state.
+        run_git(root, ["reset", "-q"])
+        write_text_file(std.path.join(root, "a.txt"), "one\ntwo\nthree\nfour\nfive\n")
+        let _ = try { std.sys.Fs.remove(std.path.join(root, "c.txt"))? } catch { _ => () }
+        let clean: Review = load_review(root, Scope { mode: ScopeMode.Uncommitted, a: "", b: "" })?
+        assert clean.files.len() == 0u64
+
+        // Last commit: HEAD^ -> HEAD shows a.txt changing "two" to "TWO".
+        let last: Review = load_review(root, Scope { mode: ScopeMode.LastCommit, a: "", b: "" })?
+        assert last.files.len() >= 1u64
+    }
+}
+
+test "relocate matches quote on the right side and reports stale when gone" {
+    let old: [u8] = std.bytes.of_str("one\ntwo\nthree\n")
+    let new: [u8] = std.bytes.of_str("zero\none\nTWO\nthree\nfour\n")
+    let built = build_patch(old, new, 0u64, 3u64)
+    assert built.changed && !built.binary
+    let rows: Vec<Row> = built.rows
+    // Find the added row "TWO": line 3 on the new side.
+    let two_row: u64 = NO_ROW
+    for i in 0..rows.len() {
+        if rows[i].kind is .Add && rows[i].text == "TWO" { two_row = i }
+    }
+    assert two_row != NO_ROW
+    let rv = Review {
+        branch: "main",
+        base: "HEAD",
+        head: "worktree",
+        head_short: "abc1234",
+        summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", status: "modified", added: 3u64, deleted: 0u64, row_start: 0u64, row_end: rows.len() }],
+        rows,
+    }
+    let c = Comment {
+        id: 1u64,
+        file: "a.txt",
+        side: Side.New,
+        start_line: 3u64,
+        end_line: 3u64,
+        kind: Kind.Todo,
+        body: "check this",
+        quote: ["TWO"],
+        sealed: false,
+    }
+    let found = relocate(rv, c.clone())
+    assert found is .Some(_)
+    let (row, sl, el) = found ?? (0u64, 0u64, 0u64)
+    assert row == two_row && sl == 3u64 && el == 3u64
+    // Quote no longer present anywhere -> stale.
+    let gone = Comment { quote: ["NOT IN THE DIFF"], ..c }
+    assert relocate(rv, gone) is .None
+}

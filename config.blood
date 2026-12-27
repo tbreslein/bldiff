@@ -1,0 +1,172 @@
+/// Configuration: `bldiff.toml` discovery and the color palette. TOML subset for now:
+/// `[colors]` with one `key = "value"` per line, where a value is a hex color (`"#RRGGBB"`),
+/// an ANSI name (`"red"`, `"bright-blue"`, …), `"default"`, or an index (`"0"`–`"255"`).
+namespace bldiff
+
+/// Repo-local `bldiff.toml`, else `$XDG_CONFIG_HOME/bldiff/config.toml`, else
+/// `~/.config/bldiff/config.toml`.
+pub fn config_path(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let local: str = std.path.join(root, "bldiff.toml")
+    if exists_quiet(local) { return .Some(local) }
+    let xdg: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg.len() > 0u64 {
+        let p: str = std.path.join(std.path.join(xdg, "bldiff"), "config.toml")
+        if exists_quiet(p) { return .Some(p) }
+    }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if home.len() > 0u64 {
+        let p: str = std.path.join(std.path.join(std.path.join(home, ".config"), "bldiff"), "config.toml")
+        if exists_quiet(p) { return .Some(p) }
+    }
+    .None
+}
+
+fn exists_quiet(p: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(p)? } catch { _ => false }
+}
+
+/// The default palette with any config file's `[colors]` overrides applied.
+pub fn load_palette(root: str) -> Palette needs { std.sys.Fs, std.sys.Env } {
+    let base: Palette = default_palette()
+    let .Some(path) = config_path(root) else { return base }
+    let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => return base }
+    apply_palette_text(base, text)
+}
+
+fn strip_comment(line: str) -> str {
+    let quote: u8 = 0u8
+    for i in 0..line.len() {
+        let b: u8 = line.byte(i)
+        if quote == 0u8 {
+            if b == '"' || b == '\'' {
+                quote = b
+            } else if b == '#' {
+                return line[0u64..i].clone()
+            }
+        } else if b == quote {
+            quote = 0u8
+        }
+    }
+    line.clone()
+}
+
+fn unquote(v: str) -> str {
+    let n: u64 = v.len()
+    if n >= 2u64 {
+        let a: u8 = v.byte(0u64)
+        let b: u8 = v.byte(n - 1u64)
+        if (a == '"' || a == '\'') && a == b { return v[1u64..n - 1u64].clone() }
+    }
+    v.clone()
+}
+
+fn ansi_name(name: str) -> Option<u8> {
+    match name {
+        "black" => .Some(0u8),
+        "red" => .Some(1u8),
+        "green" => .Some(2u8),
+        "yellow" => .Some(3u8),
+        "blue" => .Some(4u8),
+        "magenta" => .Some(5u8),
+        "cyan" => .Some(6u8),
+        "white" => .Some(7u8),
+        "bright-black" | "grey" | "gray" => .Some(8u8),
+        "bright-red" => .Some(9u8),
+        "bright-green" => .Some(10u8),
+        "bright-yellow" => .Some(11u8),
+        "bright-blue" => .Some(12u8),
+        "bright-magenta" => .Some(13u8),
+        "bright-cyan" => .Some(14u8),
+        "bright-white" => .Some(15u8),
+        _ => .None,
+    }
+}
+
+fn all_digits(s: str) -> bool {
+    if s.len() == 0u64 { return false }
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// Parses a color value: `#RRGGBB`, an ANSI color name, `default`, or a palette index string.
+pub fn parse_color(raw: str) -> Option<terminal.Color> {
+    let v: str = unquote(raw.trim().clone())
+    if v == "default" { return .Some(terminal.Color.Default) }
+    if v.len() == 7u64 && v.byte(0u64) == '#' {
+        let r: u64 = try { std.num.parse_u64_radix(v[1u64..3u64].clone(), 16u8)? } catch { _ => return .None }
+        let g: u64 = try { std.num.parse_u64_radix(v[3u64..5u64].clone(), 16u8)? } catch { _ => return .None }
+        let b: u64 = try { std.num.parse_u64_radix(v[5u64..7u64].clone(), 16u8)? } catch { _ => return .None }
+        let rgb24: u32 = ((r << 16u64) | (g << 8u64) | b).to_u32()
+        return .Some(terminal.hex_color(rgb24))
+    }
+    if all_digits(v.clone()) {
+        let n: u64 = try { std.num.parse_u64(v.clone())? } catch { _ => return .None }
+        if n <= 15u64 { return .Some(terminal.Color.Ansi { idx: n.to_u8() }) }
+        if n <= 255u64 { return .Some(terminal.Color.Palette { idx: n.to_u8() }) }
+        return .None
+    }
+    match ansi_name(v.clone()) {
+        .Some(idx) => .Some(terminal.Color.Ansi { idx }),
+        .None => .None,
+    }
+}
+
+/// Returns `pal` with palette key `key` replaced, when `key` names a palette color.
+pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette {
+    match key {
+        "fg" => pal.fg = color,
+        "muted" => pal.muted = color,
+        "file" => pal.file = color,
+        "hunk" => pal.hunk = color,
+        "add" => pal.add = color,
+        "del" => pal.del = color,
+        "todo" => pal.todo = color,
+        "ask" => pal.ask = color,
+        "editing" => pal.editing = color,
+        "sent" => pal.sent = color,
+        "panel_bg" => pal.panel_bg = color,
+        "panel_border" => pal.panel_border = color,
+        "range_bg" => pal.range_bg = color,
+        "comment_bg" => pal.comment_bg = color,
+        _ => (),
+    }
+    pal
+}
+
+/// Applies the `[colors]` section of a TOML document to `pal`. Unknown sections and keys are
+/// ignored so the file can grow new settings without breaking old builds.
+pub fn apply_palette_text(pal0: Palette, text: str) -> Palette {
+    let pal: Palette = pal0
+    let section = ""
+    for raw in text.split("\n") {
+        let line: str = strip_comment(raw.clone()).trim().clone()
+        if line.len() == 0u64 { continue }
+        if line.byte(0u64) == '[' {
+            let close: u64 = line.len()
+            let scan: u64 = 1u64
+            while scan < line.len() {
+                if line.byte(scan) == ']' { close = scan; break }
+                scan += 1u64
+            }
+            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
+            continue
+        }
+        let eq: u64 = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == '=' { eq = i; break }
+        }
+        if eq >= line.len() { continue }
+        let key: str = line[0u64..eq].trim().clone()
+        let val: str = line[eq + 1u64..line.len()].trim().clone()
+        if section == "colors" {
+            match parse_color(val) {
+                .Some(c) => { pal = with_token(pal, key, c) },
+                .None => (),
+            }
+        }
+    }
+    pal
+}

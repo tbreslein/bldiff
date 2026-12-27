@@ -1,0 +1,46 @@
+namespace bldiff
+
+test "parse_color accepts hex, ANSI names, default, and indices" {
+    assert parse_color("\"#102030\"") == .Some(terminal.hex_color(0x102030u32))
+    assert parse_color("\"red\"") == .Some(terminal.Color.Ansi { idx: 1u8 })
+    assert parse_color("\"bright-blue\"") == .Some(terminal.Color.Ansi { idx: 12u8 })
+    assert parse_color("\"default\"") == .Some(terminal.Color.Default)
+    assert parse_color("236") == .Some(terminal.Color.Palette { idx: 236u8 })
+    assert parse_color("\"nope\"") is .None
+}
+
+test "palette text overrides keys and ignores comments and other sections" {
+    let text = """
+# comment
+[colors]
+muted = "bright-black"  # inline comment
+add = "#00ff00"
+panel_bg = 235
+unknown_key = "red"
+
+[other]
+add = "blue"
+"""
+    let pal: Palette = apply_palette_text(default_palette(), text)
+    assert pal.muted == terminal.Color.Ansi { idx: 8u8 }
+    assert pal.add == terminal.hex_color(0x00ff00u32)
+    assert pal.panel_bg == terminal.Color.Palette { idx: 235u8 }
+    // Keys not named in the file keep their defaults.
+    assert pal.del == default_palette().del
+}
+
+test "local bldiff.toml is discovered before user config" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-cfg")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let _ = try { std.sys.write_text(std.path.join(root, "bldiff.toml"), "[colors]\nadd = \"#123456\"\n")? } catch { _ => assert false }
+        if config_path(root) is .Some(path) {
+            assert path == std.path.join(root, "bldiff.toml")
+        } else {
+            assert false
+        }
+        let pal: Palette = load_palette(root)
+        assert pal.add == terminal.hex_color(0x123456u32)
+    }
+}

@@ -1,0 +1,96 @@
+/// The per-repo control socket the running TUI owns: the `bldiff` CLI sends one-line text
+/// commands (`show <file>[:line]`, `next`) and gets a one-line reply.
+namespace bldiff
+
+const HEX: str = "0123456789abcdef"
+
+priv fn hex_u64(v: u64) -> str {
+    let out = ""
+    let shift: u64 = 60u64
+    for _ in 0..16u64 {
+        let nib: u64 = (v >> shift) & 15u64
+        out.push(HEX[nib..nib + 1u64])
+        if shift == 0u64 { break }
+        shift -= 4u64
+    }
+    out
+}
+
+/// FNV-1a 64-bit, enough to name a socket per git dir without pulling in crypto.
+@overflow(wrap)
+pub fn fnv1a(s: str) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    for i in 0..s.len() {
+        h = (h ^ s.byte(i).to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+/// `$TMPDIR/bldiff/<fnv(git-dir)>.sock` — short enough for macOS's ~104 byte sun_path limit.
+pub fn socket_path(git_dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let base: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let dir: str = std.path.join(base, "bldiff")
+    let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
+    std.path.join(dir, "${hex_u64(fnv1a(git_dir))}.sock")
+}
+
+/// Starts listening on the repo socket. Returns `None` when no listener can be opened; the TUI
+/// still runs, just without agent-driven jumps.
+pub fn listen(git_dir: str) -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let path: str = socket_path(git_dir)
+    let _ = try { std.sys.Fs.remove(path)? } catch { _ => () }
+    let fd: std.os.Fd = try { std.os.unix_listen(path, 16)? } catch { _ => return .None }
+    let _ = try { std.os.set_nonblocking(fd)? } catch { _ => () }
+    .Some(fd)
+}
+
+/// Accepts one pending connection and returns its request line (without the newline), or
+/// `None` when no client is waiting.
+pub fn accept_request(listener: std.os.Fd) -> Option<(std.os.Fd, str)> needs { std.os.Libc } {
+    let client: std.os.Fd = try { std.os.unix_accept(listener)? } catch { _ => return .None }
+    let buf: [u8; 1024] = [0u8; 1024]
+    let n: u64 = try { std.os.Fd.read(client, mut buf)? } catch {
+        _ => { std.os.close_quiet(client); return .None },
+    }
+    let upto: u64 = n
+    while upto > 0u64 && (buf[upto - 1u64] == '\n' || buf[upto - 1u64] == '\r') { upto -= 1u64 }
+    if upto == 0u64 {
+        std.os.close_quiet(client)
+        return .None
+    }
+    let text: str = std.text.from_utf8_lossy(buf[0..upto])
+    .Some((client, text))
+}
+
+pub fn send_reply(move client: std.os.Fd, text: str) needs { std.os.Libc } {
+    let msg: str = text.clone()
+    msg.push("\n")
+    let _ = try { std.os.write_all(client, std.bytes.of_str(msg))? } catch { _ => () }
+    std.os.close_quiet(client)
+}
+
+/// Sends one request line to the running TUI and returns its reply, or `None` when no TUI is
+/// listening.
+pub fn request(git_dir: str, line: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let path: str = socket_path(git_dir)
+    let fd: std.os.Fd = try { std.os.unix_connect(path)? } catch { _ => return .None }
+    let msg: str = line.clone()
+    msg.push("\n")
+    let wrote: bool = try { std.os.write_all(fd, std.bytes.of_str(msg))?; true } catch { _ => false }
+    if !wrote {
+        std.os.close_quiet(fd)
+        return .None
+    }
+    let buf: [u8; 2048] = [0u8; 2048]
+    let n: u64 = try { std.os.Fd.read(fd, mut buf)? } catch {
+        _ => { std.os.close_quiet(fd); return .None },
+    }
+    std.os.close_quiet(fd)
+    if n == 0u64 { return .Some("") }
+    let text: str = std.text.from_utf8_lossy(buf[0..n])
+    let out = ""
+    for line2 in text.split("\n") {
+        if out.len() == 0u64 { out.push(line2) }
+    }
+    .Some(out)
+}

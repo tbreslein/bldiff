@@ -1,0 +1,286 @@
+/// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `wait`.
+namespace bldiff
+
+pub const VERSION: str = "0.1.0"
+
+fn usage() -> str {
+    let s = "bldiff ${VERSION} — Blood Line Diff\n"
+    s.push("\n")
+    s.push("usage:\n")
+    s.push("  bldiff                 review uncommitted changes in the TUI\n")
+    s.push("  bldiff show <path[:line]>   move the running TUI to a file or line\n")
+    s.push("  bldiff next            move the running TUI to the next changed file\n")
+    s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
+    s.push("  bldiff --help | --version\n")
+    s
+}
+
+fn cwd() -> str needs { std.sys.Env } { std.sys.Env.var("PWD") ?? "." }
+
+fn find_repo() -> Option<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let repo: git.Repo = try { git.discover(cwd())? } catch { _ => return .None }
+    .Some((repo.root, repo.git_dir))
+}
+
+fn write_out(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { _ => () }
+}
+
+fn eprint(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+/// `show <path[:line]>`: jumps the TUI. Reply `ok ...` or `err ...`.
+fn request_show(mut ui: Ui, arg: str) -> str {
+    let path: str = arg.clone()
+    let line: u64 = 0u64
+    // Split at the last ':' when the suffix is a line number.
+    let i: u64 = arg.len()
+    while i > 0u64 {
+        i -= 1u64
+        if arg.byte(i) == ':' {
+            let suffix: str = arg[i + 1u64..arg.len()].clone()
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(suffix)?) } catch { _ => .None }
+            match parsed {
+                .Some(n) if n > 0u64 => {
+                    path = arg[0u64..i].clone()
+                    line = n
+                },
+                _ => (),
+            }
+            break
+        }
+    }
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 { return "err empty diff" }
+    let first_row: Option<u64> = .None
+    let target: Option<u64> = .None
+    for r in 0..n {
+        let row = ui.review.rows[r]
+        let fp = ui.review.files[row.file_index]
+        let matches: bool = fp.path == path || std.text.ends_with(fp.path, "/${path}")
+        if !matches { continue }
+        if first_row is .None { first_row = .Some(r) }
+        if line > 0u64 {
+            match row.anchor() {
+                .Some((s, ln)) => {
+                    if s is Side.New && ln == line { target = .Some(r); break }
+                    if ln == line && !(row.kind is .Ctx) && target is .None { target = .Some(r) }
+                },
+                .None => (),
+            }
+        }
+    }
+    let chosen: Option<u64> = match target { .Some(t) => .Some(t), .None => first_row }
+    match chosen {
+        .Some(r) => {
+            ui.cursor = r
+            ui.visual = .None
+            set_status(mut ui, "jumped to ${arg}")
+            "ok".clone()
+        },
+        .None => "err path not in diff",
+    }
+}
+
+fn request_next(mut ui: Ui) -> str {
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 { return "err empty diff" }
+    let start: u64 = ui.cursor + 1u64
+    let i = start
+    while i < n {
+        if ui.review.rows[i].kind is .FileHeader { ui.cursor = i; return "ok" }
+        i += 1u64
+    }
+    // Wrap to the first file after the end.
+    let j = 0u64
+    while j < n {
+        if ui.review.rows[j].kind is .FileHeader { ui.cursor = j; return "ok" }
+        j += 1u64
+    }
+    "ok".clone()
+}
+
+fn handle_request(mut ui: Ui, req: str) -> str {
+    if req == "next" { return request_next(mut ui) }
+    if req == "ping" { return "ok pong" }
+    if std.text.starts_with(req, "show ") {
+        return request_show(mut ui, req[5u64..req.len].clone())
+    }
+    "err unknown command".clone()
+}
+
+fn run_wait(git_dir: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+    loop {
+        match next_pending(git_dir, "agent") {
+            .Some(sub) => {
+                let text: str = if json { std.json.encode(sub) } else { render_markdown(sub.clone()) }
+                write_out(text)
+                if json { write_out("\n") }
+                let _ = try { write_cursor(git_dir, "agent", sub.id)? } catch { _ => () }
+                return 0
+            },
+            .None => std.sys.Clock.sleep(std.time.millis(100i64)),
+        }
+    }
+}
+
+fn run_client(git_dir: str, line: str) -> u8 needs { std.sys.Stdio, std.os.Libc, std.sys.Env, std.sys.Fs } {
+    match request(git_dir, line) {
+        .Some(reply) => {
+            if std.text.starts_with(reply, "ok") { 0 } else {
+                eprint("bldiff: ${reply}")
+                1
+            }
+        },
+        .None => {
+            eprint("bldiff: no running TUI for this repository")
+            1
+        },
+    }
+}
+
+fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let verb: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
+    if verb == "--help" || verb == "-h" || verb == "help" {
+        write_out(usage())
+        return 0
+    }
+    if verb == "--version" || verb == "-V" {
+        write_out("bldiff ${VERSION}\n")
+        return 0
+    }
+    let pair = find_repo()
+    let .Some(rp) = pair else {
+        eprint("bldiff: not inside a git repository")
+        return 2
+    }
+    let (root, git_dir) = rp
+    if verb == "wait" {
+        let json: bool = args.len() > 1u64 && args[1] == "--json"
+        return run_wait(git_dir, json)
+    }
+    if verb == "show" {
+        let arg: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
+        if arg.len() == 0u64 { eprint("bldiff: show needs <path[:line]>"); return 2 }
+        return run_client(git_dir, "show ${arg}")
+    }
+    if verb == "next" {
+        return run_client(git_dir, "next")
+    }
+    eprint("bldiff: unknown command '${verb}' (try bldiff --help)")
+    2
+}
+
+// ---------------------------------------------------------------------------------------------
+// TUI loop
+// ---------------------------------------------------------------------------------------------
+
+fn tui_config() -> tui.RunConfig {
+    tui.RunConfig { alt_screen: true, mouse: true, kitty: true, probes: true, tick_ms: 0u64 }
+}
+
+fn run_tui() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup } {
+    let pair = find_repo()
+    let .Some(rp) = pair else {
+        eprint("bldiff: not inside a git repository")
+        return 2
+    }
+    let (root, git_dir) = rp
+    let cfg: tui.RunConfig = tui_config()
+    let host: terminal.Host = tui.open_host(cfg)
+    if !host.is_tty() {
+        let _ = terminal.Host.close(move host)
+        eprint("bldiff: the TUI needs a terminal")
+        return 2
+    }
+    let ws: terminal.Winsize = host.size()
+    let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), cfg)
+    rt.note_host_size(ws)
+    let ui: Ui = open(root, git_dir, Scope.default())
+    ui.width = rt.cols.to_u64()
+    ui.height = rt.rows.to_u64()
+    let listener: Option<std.os.Fd> = listen(git_dir)
+    let buf: [u8; 512] = [0u8; 512]
+    let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(16u64)
+    let quit: bool = false
+    let last_check_ns: u64 = 0u64
+    while !quit && host.is_tty() {
+        // 1. Feed terminal events.
+        let wait: u64 = std.u64.saturating_add(host.now(), 100_000_000u64)
+        let got: i64 = host.read(wait, mut buf)
+        if got < 0 { break }
+        if got > 0 {
+            let is_report: bool = host.last_read_was_report()
+            let slice: [u8] = buf[0..got.to_u64()]
+            events.clear()
+            rt.step_host_bytes(slice, is_report, host.now(), mut events)
+            for i in 0..events.len() {
+                let ev = events[i]
+                let _ = rt.route_event(ev)
+                if rt.is_dirty() { }
+                match ev {
+                    terminal.Event.Resize { .. } => {
+                        ui.width = rt.cols.to_u64()
+                        ui.height = rt.rows.to_u64()
+                    },
+                    terminal.Event.Key { code, mods, kind, .. } => {
+                        if on_key(mut ui, code, mods, kind) is Outcome.Quit { quit = true }
+                    },
+                    _ => (),
+                }
+            }
+        }
+        // 2. Serve socket requests from the bldiff CLI.
+        if listener is .Some(lfd) {
+            let more: bool = true
+            while more {
+                match accept_request(lfd) {
+                    .Some((client, req)) => {
+                        let reply: str = handle_request(mut ui, req)
+                        send_reply(move client, reply)
+                    },
+                    .None => more = false,
+                }
+            }
+        }
+        // 3. Notice worktree/index drift occasionally (dirty badge only; reload is explicit).
+        let now: u64 = host.now()
+        if now >= last_check_ns {
+            last_check_ns = std.u64.saturating_add(now, 500_000_000u64)
+            let sig: str = work_signature(ui.root, ui.git_dir, ui.review.clone())
+            if sig != ui.work_sig { ui.dirty = true }
+        }
+        // 4. Draw.
+        if rt.modes.want != 0u8 {
+            if !host.apply(mut rt.modes) { break }
+        }
+        let lines: Vec<VLine> = build_lines(ui)
+        fit_scroll(mut ui, lines.view_of())
+        let _ = rt.render_with_canvas(
+            host.now(),
+            |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("bldiff") } },
+            |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () { paint(mut g, ui, lines.view_of()) },
+        )
+        if !rt.flush(mut host) { break }
+    }
+    match move listener { .Some(lfd) => std.os.close_quiet(lfd), .None => () }
+    terminal.Host.close(move host).to_u8()
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.SystemEnv,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        std.os.Libc,
+        std.os.ExitCleanup,
+    } {
+        let args: Vec<str> = std.os.args()
+        if args.len() > 0u64 { run_cli(args) } else { run_tui() }
+    }
+}

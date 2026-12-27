@@ -1,0 +1,85 @@
+namespace bldiff
+
+priv fn c_todo() -> Comment {
+    Comment {
+        id: 1u64,
+        file: "src/auth.ts",
+        side: Side.New,
+        start_line: 42u64,
+        end_line: 44u64,
+        kind: Kind.Todo,
+        body: "handle the undefined token before decoding",
+        quote: ["const data = await res.json()", "if (!data.ok) throw new Error(\"bad response\")"],
+        sealed: false,
+    }
+}
+
+priv fn c_question() -> Comment {
+    Comment {
+        id: 2u64,
+        file: "src/auth.ts",
+        side: Side.New,
+        start_line: 47u64,
+        end_line: 47u64,
+        kind: Kind.Question,
+        body: "is this retry loop bounded?",
+        quote: ["for (let i = 0; i < retries; i++)"],
+        sealed: false,
+    }
+}
+
+test "comment location and range labels" {
+    assert c_todo().location() == "src/auth.ts:42-44"
+    assert c_question().location() == "src/auth.ts:47"
+    let old = Comment { side: Side.Old, start_line: 10u64, end_line: 10u64, ..c_question() }
+    assert old.location() == "src/auth.ts:~10"
+}
+
+test "markdown render matches the agreed payload shape" {
+    let s = Submission {
+        id: 1u64,
+        branch: "main",
+        base: "HEAD~1",
+        head: "4f2a1c9",
+        head_short: "4f2a1c9",
+        comments: [c_todo(), c_question()],
+    }
+    let md = render_markdown(s)
+    let want = "bldiff review — branch main, HEAD 4f2a1c9 (+1 files)\n"
+    want.push("Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.\n")
+    want.push("\n1. [todo] src/auth.ts:42-44\n")
+    want.push("   handle the undefined token before decoding\n")
+    want.push("   > const data = await res.json()\n")
+    want.push("   > if (!data.ok) throw new Error(\"bad response\")\n")
+    want.push("\n2. [question] src/auth.ts:47\n")
+    want.push("   is this retry loop bounded?\n")
+    want.push("   > for (let i = 0; i < retries; i++)\n")
+    assert md == want
+}
+
+test "markdown indents multi-line bodies" {
+    let c = Comment { body: "first line\nsecond line", quote: [], ..c_question() }
+    let s = Submission { id: 2u64, branch: "", base: "", head: "abc", head_short: "abc", comments: [c] }
+    let md = render_markdown(s)
+    assert md.contains("detached HEAD, HEAD abc (+1 files)")
+    assert md.contains("   first line\n   second line\n")
+}
+
+test "submission json roundtrips" {
+    let c = Comment { id: 7u64, sealed: true, ..c_todo() }
+    let s = Submission {
+        id: 3u64,
+        branch: "feature/x",
+        base: "main",
+        head: "deadbeef",
+        head_short: "deadbeef",
+        comments: [c],
+    }
+    let text = std.json.encode(s)
+    let back = std.json.decode<Submission>(text)?
+    assert back.id == 3u64
+    assert back.comments.len() == 1u64
+    assert back.comments[0].kind == Kind.Todo
+    assert back.comments[0].sealed
+    assert back.comments[0].quote.len() == 2u64
+}

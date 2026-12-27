@@ -1,0 +1,138 @@
+namespace bldiff
+
+priv fn run_git_ok(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let _ = try { std.sys.Process.run_status(cmd)? } catch { _ => assert false }
+}
+
+test "tui key flow: comment, send, reload through the pure Ui" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bldiff-app")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\nthree\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\nTWO\nthree\n")? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root, ".git")
+        let ui: Ui = open(root, git_dir, Scope.default())
+        assert ui.review.files.len() == 1u64
+        // Move the cursor to the added line.
+        let add_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is .Add { add_row = i }
+        }
+        assert add_row != NO_ROW
+        ui.cursor = add_row
+        // 't' opens the composer, typing fills it, Ctrl-s saves a draft.
+        assert on_key(mut ui, 't', 0u8, terminal.KEY_PRESS) is Outcome.Stay
+        assert ui.input is .Some(_)
+        for c in "handle this".chars() {
+            let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS)
+        }
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.input is .None
+        assert ui.state.comments.len() == 1u64
+        assert ui.state.comments[0].body == "handle this"
+        assert ui.state.comments[0].kind is Kind.Todo
+        assert ui.state.comments[0].sealed == false
+        let lines: Vec<VLine> = build_lines(ui)
+        let saw_comment: bool = false
+        for ln in lines { if ln.text.contains("[todo] handle this") { saw_comment = true } }
+        assert saw_comment
+
+        // 's' seals the draft into submission #1 and marks it sent.
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert ui.state.comments[0].sealed
+        let pending = next_pending(git_dir, "agent")
+        let sub = pending ?? { assert false; Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] } }
+        assert sub.id == 1u64 && sub.comments.len() == 1u64
+        assert sub.comments[0].body == "handle this"
+
+        // Sending again with no new drafts creates nothing.
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert list_submissions(git_dir).len() == 1u64
+
+        // 'r' reloads the review and keeps the comment anchored by its quote.
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.comment_rows.len() == 1u64
+        assert ui.comment_rows[0] != NO_ROW
+
+        // 'd' opens the scope picker with 8 modes; fuzzy filter narrows it.
+        let _ = on_key(mut ui, 'd', 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) { assert p.shown.len() == 8u64 } else { assert false }
+    }
+}
+
+
+test "wrap_chunks wraps by cells and places the caret in exactly one chunk" {
+    // "hello world" at 6 then 5 cells: "hello " + "world".
+    let chunks: Vec<ChunkLine> = wrap_chunks("hello world", 6u64, 5u64, 8u64)
+    assert chunks.len() == 2u64
+    assert chunks[0].text == "hello "
+    assert chunks[1].text == "world"
+    // Byte 8 ("r") is two cells into "world".
+    assert chunks[0].caret_col == NO_ROW
+    assert chunks[1].caret_col == 2u64
+
+    // Caret on the wrap boundary belongs to the earlier chunk only.
+    let b: Vec<ChunkLine> = wrap_chunks("hello world", 6u64, 5u64, 6u64)
+    assert b[0].caret_col == 6u64
+    assert b[1].caret_col == NO_ROW
+
+    // Newlines split logical lines; caret after the newline lands on the second line.
+    let c: Vec<ChunkLine> = wrap_chunks("ab\ncd", 10u64, 10u64, 4u64)
+    assert c.len() == 2u64
+    assert c[0].text == "ab" && c[0].caret_col == NO_ROW
+    assert c[1].text == "cd" && c[1].caret_col == 1u64
+
+    // Trailing newline opens an empty final chunk for the caret.
+    let d: Vec<ChunkLine> = wrap_chunks("x\n", 10u64, 10u64, 2u64)
+    assert d.len() == 2u64 && d[1].text == "" && d[1].caret_col == 0u64
+}
+
+test "composer renders in place only, as a green-bordered box" {
+    let old: [u8] = std.bytes.of_str("one\ntwo\n")
+    let new: [u8] = std.bytes.of_str("one\nTWO\n")
+    let built = build_patch(old, new, 0u64, 3u64)
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+        rows: built.rows,
+    }
+    let ui = Ui {
+        root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64, scroll: 0u64,
+        state: default_state(), comment_rows: [], input: .None, picker: .None, visual: .None,
+        dirty: false, status: "", help: false, width: 60u64, height: 20u64, work_sig: "",
+        pal: default_palette(),
+    }
+    let lines: Vec<VLine> = build_lines(ui)
+    // FileHeader, HunkHeader, Del, Add.
+    assert lines.len() == 4u64
+    for ln in lines { assert !(ln.class is .Composer) }
+
+    // With a composer open on the added row, exactly one in-place box line exists (no footer twin).
+    let quote: Vec<str> = []
+    let cp = Composer {
+        kind: Kind.Todo, row: 3u64, file: "a.txt", side: Side.New, start_line: 2u64, end_line: 2u64,
+        quote, text: tui.TextInputState.multiline().with_text("fix it"),
+    }
+    let ui2 = Ui { input: .Some(cp), ..ui }
+    let lines2: Vec<VLine> = build_lines(ui2)
+    let composer_lines: u64 = 0u64
+    for ln in lines2 {
+        if ln.class is .Composer {
+            composer_lines += 1u64
+            assert ln.text == "[todo] fix it"
+            // "[todo] " is 7 cells, then the caret sits after "fix it".
+            assert ln.cursor_col == 13u64
+        }
+    }
+    assert composer_lines == 1u64
+}

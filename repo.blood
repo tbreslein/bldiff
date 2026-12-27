@@ -1,0 +1,519 @@
+/// Git-backed diff loading for bldiff: turns any review scope into rows the TUI can paint,
+/// plus the pure helpers that turn a pair of blobs into those rows and relocate comments.
+namespace bldiff
+
+/// The eight ways to pick a diff, agreed in DESIGN.org.
+@derive(std.Eq, std.Show, Copy)
+pub enum ScopeMode {
+    Uncommitted
+    Unstaged
+    Staged
+    LastCommit
+    HeadVsCommit
+    CommitVsCommit
+    HeadVsBranch
+    BranchVsBranch
+}
+
+/// A scope plus the refs its picker chose. `a` and `b` are resolved with `git rev-parse`;
+/// branch comparisons use their merge-base.
+@derive(std.Eq, std.Show)
+pub struct Scope {
+    pub mode: ScopeMode
+    pub a: str = ""
+    pub b: str = ""
+}
+
+pub fn Scope.default() -> Scope { Scope { mode: ScopeMode.Uncommitted, a: "", b: "" } }
+
+@derive(std.Eq, std.Show, Copy)
+pub enum RowKind {
+    FileHeader
+    HunkHeader
+    Ctx
+    Add
+    Del
+    Meta
+}
+
+/// One display line of the diff, with the line numbers and file it belongs to.
+@derive(std.Eq, std.Show)
+pub struct Row {
+    pub kind: RowKind
+    pub text: str
+    pub old_no: u64
+    pub new_no: u64
+    pub file_index: u64
+}
+
+pub fn Row.anchor(c: Row) -> Option<(Side, u64)> {
+    match c.kind {
+        RowKind.Add => .Some((Side.New, c.new_no)),
+        RowKind.Ctx => .Some((Side.New, c.new_no)),
+        RowKind.Del => .Some((Side.Old, c.old_no)),
+        _ => .None,
+    }
+}
+
+@derive(std.Show)
+pub struct FilePatch {
+    pub path: str
+    pub status: str
+    pub added: u64
+    pub deleted: u64
+    /// Half-open range of `Review.rows` owned by this file.
+    pub row_start: u64
+    pub row_end: u64
+}
+
+pub struct Review {
+    pub branch: str
+    pub base: str
+    pub head: str
+    pub head_short: str
+    pub summary: str
+    pub files: Vec<FilePatch>
+    pub rows: Vec<Row>
+}
+
+/// Splits file bytes into lines the way `pkg/diff` counts them: a trailing newline ends the last
+/// line rather than starting an empty one, and empty data has no lines.
+pub fn split_lines(data: [u8]) -> Vec<str> {
+    let lines: Vec<str> = []
+    if data.len() == 0u64 { return lines }
+    let text = std.text.from_utf8_lossy(data)
+    let raw = text.split("\n")
+    let n: u64 = raw.len()
+    let upto: u64 = if n > 0u64 && raw[n - 1u64].len() == 0u64 { n - 1u64 } else { n }
+    for i in 0..upto {
+        let line = raw[i]
+        if line.len() > 0u64 && line.byte(line.len() - 1u64) == '\r' {
+            line = line[0u64..line.len() - 1u64]
+        }
+        lines.push(line.clone())
+    }
+    lines
+}
+
+pub struct BuiltPatch {
+    pub rows: Vec<Row>,
+    pub added: u64,
+    pub deleted: u64,
+    pub binary: bool,
+    pub changed: bool,
+}
+
+/// Diffs two blobs into display rows (no file header). Pure: tests drive it without a repo.
+pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64) -> BuiltPatch {
+    let bd = git.diff.diff_blobs(old_data, new_data, context)
+    if bd.is_binary {
+        return BuiltPatch { rows: [], added: 0u64, deleted: 0u64, binary: true, changed: true }
+    }
+    if bd.hunks.len() == 0u64 {
+        return BuiltPatch { rows: [], added: 0u64, deleted: 0u64, binary: false, changed: false }
+    }
+    let old_lines = split_lines(old_data)
+    let new_lines = split_lines(new_data)
+    let rows: Vec<Row> = []
+    for h in bd.hunks {
+        rows.push(Row {
+            kind: RowKind.HunkHeader,
+            text: "@@ -${h.a_start},${h.a_count} +${h.b_start},${h.b_count} @@",
+            old_no: 0u64,
+            new_no: 0u64,
+            file_index,
+        })
+        for e in h.edits {
+            match e.op {
+                diff.EditOp.Equal => {
+                    for k in 0..e.a_len {
+                        let idx: u64 = e.b_start + k
+                        if idx < new_lines.len() {
+                            rows.push(Row {
+                                kind: RowKind.Ctx,
+                                text: new_lines[idx].clone(),
+                                old_no: e.a_start + k + 1u64,
+                                new_no: idx + 1u64,
+                                file_index,
+                            })
+                        }
+                    }
+                },
+                diff.EditOp.Delete => {
+                    for k in 0..e.a_len {
+                        let idx: u64 = e.a_start + k
+                        if idx < old_lines.len() {
+                            rows.push(Row {
+                                kind: RowKind.Del,
+                                text: old_lines[idx].clone(),
+                                old_no: idx + 1u64,
+                                new_no: 0u64,
+                                file_index,
+                            })
+                        }
+                    }
+                },
+                diff.EditOp.Insert => {
+                    for k in 0..e.b_len {
+                        let idx: u64 = e.b_start + k
+                        if idx < new_lines.len() {
+                            rows.push(Row {
+                                kind: RowKind.Add,
+                                text: new_lines[idx].clone(),
+                                old_no: 0u64,
+                                new_no: idx + 1u64,
+                                file_index,
+                            })
+                        }
+                    }
+                },
+            }
+        }
+    }
+    BuiltPatch { rows, added: bd.stats.added, deleted: bd.stats.deleted, binary: false, changed: true }
+}
+
+/// Accumulates files and their rows in order.
+pub struct Assembler {
+    pub files: Vec<FilePatch>
+    pub rows: Vec<Row>
+}
+
+pub fn Assembler.new() -> Assembler { Assembler { files: [], rows: [] } }
+
+/// Adds one changed file. Unchanged files (no hunks) are skipped.
+pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u8], new_data: [u8]) {
+    let fi: u64 = a.files.len()
+    let built = build_patch(old_data, new_data, fi, 3u64)
+    if !built.changed { return }
+    let start: u64 = a.rows.len()
+    a.rows.push(Row {
+        kind: RowKind.FileHeader,
+        text: "${status}  ${path}  +${built.added} -${built.deleted}",
+        old_no: 0u64,
+        new_no: 0u64,
+        file_index: fi,
+    })
+    if built.binary {
+        a.rows.push(Row {
+            kind: RowKind.Meta,
+            text: "binary file differs",
+            old_no: 0u64,
+            new_no: 0u64,
+            file_index: fi,
+        })
+    } else {
+        for r in built.rows { a.rows.push(r.clone()) }
+    }
+    let end: u64 = a.rows.len()
+    a.files.push(FilePatch { path: path.clone(), status: status.clone(), added: built.added, deleted: built.deleted, row_start: start, row_end: end })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Git loading
+// ---------------------------------------------------------------------------------------------
+
+priv fn delta_word(k: git.diff.DeltaKind) -> str {
+    match k {
+        git.diff.DeltaKind.Added => "added",
+        git.diff.DeltaKind.Deleted => "deleted",
+        git.diff.DeltaKind.Modified => "modified",
+        git.diff.DeltaKind.TypeChanged => "type-changed",
+    }
+}
+
+priv fn blob_or_empty(mut store: git.object.Store, oid: Option<git.Oid>) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    match oid {
+        .Some(id) => store.read_blob(id)?,
+        .None => [],
+    }
+}
+
+/// The blob of `path` in a tree, or empty bytes when the path is absent.
+priv fn tree_blob(mut store: git.object.Store, tree_oid: Option<git.Oid>, path: str) -> Vec<u8> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let .Some(t) = tree_oid else { return [] }
+    let ent: Option<git.object.TreeEntry> = try { .Some(store.read_tree_path(t, path)?) } catch {
+        git.Error.PathNotFound => .None,
+        _ => ?,
+    }
+    let .Some(e) = ent else { return [] }
+    if !e.is_file() && !e.is_symlink() { return [] }
+    store.read_blob(e.oid)?
+}
+
+priv fn worktree_bytes(root: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let abs: str = std.path.join(root, path)
+    try { std.sys.Fs.read(abs)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => [],
+        std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => [],
+        _ => ?,
+    }
+}
+
+priv fn load_tree_diff(mut a: Assembler, mut store: git.object.Store, old_tree: Option<git.Oid>, new_tree: Option<git.Oid>) needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let fds = git.diff.diff_trees(mut store, old_tree, new_tree, git.diff.TreeDiffOptions.default())?
+    for fd in fds {
+        let old = blob_or_empty(mut store, fd.old_oid)?
+        let new = blob_or_empty(mut store, fd.new_oid)?
+        a.add_file(fd.path.clone(), delta_word(fd.kind), old, new)
+    }
+}
+
+/// Loads the review for `scope` in the repository at `root`.
+pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs } fails { git.Error, std.sys.IoError, git.index.Error } {
+    let repo: git.Repo = git.open(root)?
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let branch: str = git.refs.head_branch(repo)? ?? ""
+    let head_opt: Option<git.Oid> = git.refs.resolve_head(repo)?
+    let a: Assembler = Assembler.new()
+    let head_oid: Option<git.Oid> = match scope.mode {
+        ScopeMode.LastCommit => {
+            let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
+            let commit: git.object.Commit = store.read_commit(h)?
+            let old_tree: Option<git.Oid> = if commit.parents.len() > 0u64 { .Some(store.peel_to_tree(commit.parents[0])?) } else { .None }
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
+            load_tree_diff(mut a, mut store, old_tree, new_tree)?
+            .Some(h)
+        },
+        ScopeMode.HeadVsCommit => {
+            let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
+            let c: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
+            let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(c)?)
+            load_tree_diff(mut a, mut store, old_tree, new_tree)?
+            .Some(c)
+        },
+        ScopeMode.CommitVsCommit => {
+            let ca: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
+            let cb: git.Oid = git.rev.rev_parse(repo, mut store, scope.b)?
+            let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(ca)?)
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(cb)?)
+            load_tree_diff(mut a, mut store, old_tree, new_tree)?
+            .Some(cb)
+        },
+        ScopeMode.HeadVsBranch => {
+            let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
+            let b: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
+            let mb: git.Oid = git.rev.merge_base(mut store, h, b)? ?? h
+            let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(mb)?)
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(b)?)
+            load_tree_diff(mut a, mut store, old_tree, new_tree)?
+            .Some(b)
+        },
+        ScopeMode.BranchVsBranch => {
+            let ca: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
+            let cb: git.Oid = git.rev.rev_parse(repo, mut store, scope.b)?
+            let mb: git.Oid = git.rev.merge_base(mut store, ca, cb)? ?? ca
+            let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(mb)?)
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(cb)?)
+            load_tree_diff(mut a, mut store, old_tree, new_tree)?
+            .Some(cb)
+        },
+        ScopeMode.Staged => {
+            let head_tree: Option<git.Oid> = match head_opt { .Some(h) => .Some(store.peel_to_tree(h)?), .None => .None }
+            let ix: git.index.Index = git.index.read_with(repo.git_dir, git.index.Options.all_with_oids())?
+            let fds = git.diff.diff_tree_to_index(mut store, head_tree, ix, git.diff.TreeDiffOptions.default())?
+            for fd in fds {
+                let old = blob_or_empty(mut store, fd.old_oid)?
+                let new = blob_or_empty(mut store, fd.new_oid)?
+                a.add_file(fd.path.clone(), delta_word(fd.kind), old, new)
+            }
+            head_opt
+        },
+        ScopeMode.Unstaged => {
+            let ix: git.index.Index = git.index.read_with(repo.git_dir, git.index.Options.all_with_oids())?
+            let fds = git.diff.diff_index_to_worktree(repo, ix, git.diff.TreeDiffOptions.default())?
+            for fd in fds {
+                let old = blob_or_empty(mut store, fd.old_oid)?
+                let new = worktree_bytes(root, fd.path)?
+                a.add_file(fd.path.clone(), delta_word(fd.kind), old, new)
+            }
+            let entries = git.status.status(repo, git.status.Options.default())?
+            for e in entries {
+                if e.index is .Unchanged && e.worktree is .Untracked {
+                    let new = worktree_bytes(root, e.path)?
+                    a.add_file(e.path.clone(), "untracked", [], new)
+                }
+            }
+            head_opt
+        },
+        ScopeMode.Uncommitted => {
+            let head_tree: Option<git.Oid> = match head_opt { .Some(h) => .Some(store.peel_to_tree(h)?), .None => .None }
+            let entries = git.status.status(repo, git.status.Options.default())?
+            for e in entries {
+                if e.index is .Unchanged && e.worktree is .Unchanged { continue }
+                let old = tree_blob(mut store, head_tree, e.path)?
+                let new = worktree_bytes(root, e.path)?
+                let st: str = if e.worktree is .Untracked {
+                    "untracked"
+                } else if old.len() > 0u64 && new.len() == 0u64 {
+                    "deleted"
+                } else if old.len() == 0u64 {
+                    "added"
+                } else {
+                    "modified"
+                }
+                a.add_file(e.path.clone(), st, old, new)
+            }
+            head_opt
+        },
+    }
+    let head_short: str = match head_oid {
+        .Some(h) => h.short_hex(7u64),
+        .None => "",
+    }
+    let (base_label, head_label, summary) = scope_labels(scope, head_short)
+    Review {
+        branch,
+        base: base_label,
+        head: head_label,
+        head_short,
+        summary,
+        files: a.files,
+        rows: a.rows,
+    }
+}
+
+priv fn empty_review(branch: str, scope: Scope, head_short: str) -> Review {
+    let (base_label, head_label, summary) = scope_labels(scope, head_short)
+    Review { branch: branch.clone(), base: base_label, head: head_label, head_short: head_short.clone(), summary, files: [], rows: [] }
+}
+
+priv fn scope_labels(scope: Scope, head_short: str) -> (str, str, str) {
+    match scope.mode {
+        ScopeMode.Uncommitted => ("HEAD", "worktree", "uncommitted — HEAD → worktree"),
+        ScopeMode.Unstaged => ("index", "worktree", "unstaged — index → worktree"),
+        ScopeMode.Staged => ("HEAD", "index", "staged — HEAD → index"),
+        ScopeMode.LastCommit => ("HEAD^", "HEAD", "last commit — HEAD^ → HEAD"),
+        ScopeMode.HeadVsCommit => ("HEAD", scope.a.clone(), "HEAD vs commit ${scope.a}"),
+        ScopeMode.CommitVsCommit => (scope.a.clone(), scope.b.clone(), "commit ${scope.a} vs ${scope.b}"),
+        ScopeMode.HeadVsBranch => ("HEAD", scope.a.clone(), "HEAD vs ${scope.a} (merge-base)"),
+        ScopeMode.BranchVsBranch => (scope.a.clone(), scope.b.clone(), "${scope.a} vs ${scope.b} (merge-base)"),
+    }
+}
+
+/// Re-anchors a comment on a freshly loaded review by matching its quoted lines.
+/// Returns the row index and refreshed line numbers when found, or `None` (stale).
+pub fn relocate(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
+    if c.quote.len() == 0u64 { return .None }
+    let fi: Option<u64> = for i in 0..rv.files.len() {
+        if rv.files[i].path == c.file { break .Some(i) }
+    } else { .None }
+    let .Some(f) = fi else { return .None }
+    let fp = rv.files[f]
+    let last: str = c.quote[c.quote.len() - 1u64]
+    let i = fp.row_start
+    while i < fp.row_end {
+        let r = rv.rows[i]
+        let side_ok: bool = match r.anchor() {
+            .Some((s, _)) => s == c.side,
+            .None => false,
+        }
+        if side_ok && r.text == c.quote[0] {
+            // Nearest match to the old line wins; a range also needs its last quoted line.
+            let (_, start_ln) = r.anchor() ?? (c.side, 0u64)
+            let end_ln: u64 = start_ln + c.quote.len() - 1u64
+            let end_ok: bool = c.quote.len() == 1u64
+            if !end_ok {
+                let j = i + 1u64
+                while j < fp.row_end {
+                    let rj = rv.rows[j]
+                    match rj.anchor() {
+                        .Some((s, ln)) => {
+                            if s == c.side && ln == end_ln {
+                                end_ok = rj.text == last
+                                break
+                            }
+                            if s == c.side && ln > end_ln { break }
+                        },
+                        .None => (),
+                    }
+                    j += 1u64
+                }
+            }
+            if end_ok { return .Some((i, start_ln, end_ln)) }
+        }
+        i += 1u64
+    }
+    // Second pass: collapse consecutive matches that are not adjacent rows is not attempted;
+    // the nearest match above is the quote-backed relocation.
+    .None
+}
+
+/// One row of the commit picker.
+@derive(std.Eq, std.Show)
+pub struct CommitItem {
+    pub oid: str
+    pub short: str
+    pub summary: str
+    pub author: str
+    pub age: str
+}
+
+pub fn relative_age(now_s: i64, then_s: i64) -> str {
+    let d: i64 = now_s - then_s
+    if d < 0i64 { return "now" }
+    let days: i64 = d / 86400i64
+    if days == 0i64 { "today" } else if days == 1i64 { "1d" } else { "${days}d" }
+}
+
+/// Commits reachable from HEAD and every branch tip, newest first, deduplicated.
+pub fn list_commits(root: str, max: u64) -> Vec<CommitItem> needs { std.sys.Fs, std.sys.Clock } fails { git.Error, std.sys.IoError } {
+    let repo: git.Repo = git.open(root)?
+    let store: git.object.Store = git.object.Store.open(repo)?
+    let head: Option<git.Oid> = git.refs.resolve_head(repo)?
+    let walk = git.rev.Walk.new(git.rev.WalkOptions { max_count: max })
+    let .Some(h) = head else { return [] }
+    walk.push(h)
+    for r in git.refs.list_refs(repo, "refs/heads/")? {
+        match r.target {
+            git.refs.RefTarget.Direct { oid } => walk.push(oid),
+            _ => (),
+        }
+    }
+    for r in git.refs.list_refs(repo, "refs/remotes/")? {
+        match r.target {
+            git.refs.RefTarget.Direct { oid } => walk.push(oid),
+            _ => (),
+        }
+    }
+    let entries = walk.walk(mut store)?
+    let now_s: i64 = std.time.wall_ns() / 1_000_000_000i64
+    let out: Vec<CommitItem> = []
+    for e in entries {
+        out.push(CommitItem {
+            oid: e.oid.to_hex(),
+            short: e.oid.short_hex(7u64),
+            summary: e.commit.summary.clone(),
+            author: e.commit.author.name.clone(),
+            age: relative_age(now_s, e.commit.author.timestamp),
+        })
+    }
+    out
+}
+
+/// One row of the branch picker: local branches (current first-class, marked) then remotes.
+@derive(std.Eq, std.Show)
+pub struct BranchItem {
+    pub name: str
+    pub label: str
+}
+
+pub fn list_branch_items(root: str) -> Vec<BranchItem> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let repo: git.Repo = git.open(root)?
+    let current: str = git.refs.head_branch(repo)? ?? ""
+    let out: Vec<BranchItem> = []
+    for r in git.refs.list_branches(repo)? {
+        if r.name.len <= 11u64 { continue }
+        let name: str = r.name[11u64..r.name.len].clone()
+        let label: str = if name == current { "${name}  (current)" } else { name.clone() }
+        out.push(BranchItem { name, label })
+    }
+    for r in git.refs.list_refs(repo, "refs/remotes/")? {
+        if r.name.len <= 13u64 { continue }
+        let name: str = r.name[13u64..r.name.len].clone()
+        if std.text.ends_with(name, "/HEAD") { continue }
+        out.push(BranchItem { name: name.clone(), label: name })
+    }
+    out
+}
