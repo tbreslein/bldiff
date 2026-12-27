@@ -224,6 +224,11 @@ Command-palette grammar commands (no default keys):
   the current cursor file first) and rebuilds the selected one.
 - =Update all grammars= rebuilds every installed grammar.
 
+Grammar installs/updates (including startup =auto_update=/=auto_install= and
+the ask-install prompt) run in the background while the footer shows an
+animated spinner and status; the TUI stays responsive and reloads the review
+when the job finishes.
+
 =known names= (pinned to official grammar tags; needs =git= and a C compiler):
 
 - Code: =typescript= (installs =typescript= and =tsx=), =javascript=, =python=,

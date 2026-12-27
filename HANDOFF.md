@@ -3,10 +3,12 @@
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
 (pinned at **0.0.25** via flake + `package.lock`). The repo is at
-`/Users/tommy/Projects/bldiff` on `main`, HEAD is the grammar-plugins commit
-(immediately after the semantic-anchors commit; working tree clean, not pushed;
-tag `v0.2.1` predates forge/thread/skill/semantic-anchor/grammar work;
-`package.blood` version is still `0.2.1`).
+`/Users/tommy/Projects/bldiff` on `main`, HEAD includes the tree-sitter grammar
+plugin work plus background grammar progress jobs (not pushed; tag `v0.2.1`
+predates forge/thread/skill/semantic-anchor/grammar work; `package.blood`
+version is still `0.2.1`). Leave pre-existing user edits uncommitted:
+`app.blood` `// heyho`, `main.blood` extra blank lines in `usage`/
+`grammar_usage`, and `example-config/bldiff.toml` `auto_install = ["blood"]`.
 
 Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
 quotes + C semantic anchors + tree-sitter grammar plugins), §8 (TUI), §9
@@ -92,31 +94,44 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled submission sinks,
   PR scopes/threads/reply/edit.
 - `skill.blood` + `skill_tests.blood` — `bldiff skill` markdown.
-- `app.blood` + `app_tests.blood` — `Ui` (has `grammar: GrammarSettings`
-  default and `grammar_prompts: Vec<str>` default), key dispatch,
-  palette/pickers, drafts/stale comments, semantic anchor capture/refresh.
-  `open(..., grammar = default)` runs configured `auto_update` then
-  `auto_install` once before reload; `reload` uses
-  `load_review_with(..., ui.grammar.enabled)` and calls
-  `maybe_ask_grammar` (yes/no `PickKind.GrammarInstall` prompt; skip recorded
-  in `grammar_prompts`); `choose_picker` installs via `grammar_install_with`
-  and reloads. Command palette has unbound `install_grammar` (`Install
-  grammar`) opening `PickKind.GrammarCatalog` with all known upstreams and
-  the cursor file's matching language first; `choose_picker` installs and
-  reloads. Also unbound commands `update_grammar` (picker of installed
-  grammars, current file's grammar first, `PickKind.GrammarUpdateCatalog`) and
-  `update_all_grammars` (rebuilds all installed) both update via
-  `grammar_update` and reload. `open`, `reload`, `on_key`, dispatch helpers and pickers need
-  `{ std.sys.Fs, std.sys.Env, TsPluginSys }` (open also `std.sys.Process`);
-  tests provide these plus `SystemEnv` where they call roots. `relocate_all`
-  refreshes/fills anchors; stale rows are `NO_ROW`.
+- `app.blood` + `app_tests.blood` — `Ui` (has `grammar: GrammarSettings`,
+  `grammar_prompts`, `grammar_job: Option<GrammarJob>`, `grammar_busy`,
+  `grammar_frame` defaults), key dispatch, palette/pickers, drafts/stale
+  comments, semantic anchor capture/refresh. `open(..., grammar = default,
+  defer_auto = false)` runs configured `auto_update` then `auto_install` once
+  before reload when not deferred; `run_tui` passes `defer_auto = true` so
+  startup auto becomes a queued `GrammarJob { action: "auto" }` with busy
+  status before reload (suppressing `ask_install` while busy). `reload` uses
+  `load_review_with(..., ui.grammar.enabled)` and calls `maybe_ask_grammar`
+  (yes/no `PickKind.GrammarInstall` prompt; skip recorded in
+  `grammar_prompts`). `start_grammar_job` queues install/update/update_all
+  work (`grammar_job`, `grammar_busy`, `grammar_frame`) and refuses overlap.
+  Command palette has unbound `install_grammar` (`Install grammar`) opening
+  `PickKind.GrammarCatalog` with all known upstreams and cursor file's
+  language first; `update_grammar` opens `PickKind.GrammarUpdateCatalog`
+  (installed grammars, current file first); `update_all_grammars` checks for
+  installed grammars and queues an update-all job. Picker selections queue
+  jobs rather than blocking; `finish_grammar_job` clears busy, reloads on
+  success, and sets status from child output/errors. `grammar_spinner_char`
+  (10-frame Braille) / `grammar_busy_status` drive footer feedback;
+  `run_grammar_job_sync` is the headless/test executor. `open`, `reload`,
+  `on_key`, dispatch helpers and pickers need `{ std.sys.Fs, std.sys.Env,
+  TsPluginSys }` (open also `std.sys.Process`); tests provide these plus
+  `SystemEnv` where they call roots. `relocate_all` refreshes/fills anchors;
+  stale rows are `NO_ROW`.
 - `main.blood` — CLI (`show`, `next`, `wait [--json]`, `submit
-  [--gh|--glab|--tangled]`, `skill`, `grammar install|update|list|remove|doctor`,
-  `--config`), TUI host loop. `main()` provides `TsPluginSys`; `run_tui` needs
-  it and passes `loaded.grammar` to `open`. `grammar` commands load config
-  (repo root or cwd) and use configured tools/sources; `doctor` shows resolved
-  configured git/compiler paths. `grammar` commands work outside a git repo and
-  never need the TUI.
+  [--gh|--glab|--tangled]`, `skill`, `grammar install|update|list|remove|doctor`
+  plus internal `grammar auto`, `--config`), TUI host loop. `main()` provides
+  `TsPluginSys`; `run_tui` needs it and passes `loaded.grammar` to
+  `open(..., true)`. `--config` is also forwarded to `run_cli`/grammar
+  settings and to spawned grammar children. The TUI drains
+  `take_grammar_job(mut ui)` into a background self-child
+  (`spawn_grammar_child`: `grammar install|update|update|auto` with captured
+  stdout/stderr), polls via `wait_within(0)` each loop while repainting the
+  spinner, finishes via `finish_grammar_job`, and aborts an active child on
+  exit. `grammar` commands load config (forced, else repo root or cwd) and use
+  configured tools/sources; `doctor` shows resolved configured git/compiler
+  paths. `grammar` commands work outside a git repo and never need the TUI.
 - `example-config/bldiff.toml` — palette + reply_indent + `[treesitter]`
   defaults + all builtin `[grammars.<name>]` sources + full default keymap.
 
@@ -125,7 +140,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 65 tests, all pass
+blood test           # 67 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -169,7 +184,14 @@ Known behavior / constraints:
 - Test suite compiles the fixture plugin with the host C compiler (`cc`/`$CC`);
   tests also exercise manifest legacy/null file-types normalization, missing
   source, missing `parser.c`, invalid C compile failure, missing/corrupt plugin
-  fallback, unknown grammar names, and the known registry/aliases.
+  fallback, unknown grammar names, and the known registry/aliases. Grammar
+  progress tests cover queued catalog/update and ask-install jobs, spinner
+  status changes, sync install/update completion, and deferred startup auto
+  with ask-prompt suppression.
+- Background grammar progress needs a real TTY to exercise end-to-end; tests
+  cover queueing/spinner/headless execution and CLI `grammar auto` was checked
+  directly. The child invocation relies on `std.sys.Process.self_path()`, so
+  installed/symlinked `bldiff` binaries must resolve to the bldiff executable.
 - Manual verification during implementation: installed/parsed Python,
   TypeScript (TS + TSX), C, Blood, C++, YAML, TOML, Makefile, HTML, CSS,
   Markdown, Org, Bash, Zsh, Fish, and Lua grammars with real temp cache;

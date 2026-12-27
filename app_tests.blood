@@ -523,9 +523,17 @@ test "update grammar picker and update all commands work from the palette" {
                 assert p.items.len() == 2u64
                 assert p.items[0].value == "mini" && p.sel == 0u64
             } else { assert false }
-            // Selecting the current file's grammar updates it and reloads.
+            // Selecting the current file's grammar queues an update with a spinner status.
             let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
             assert ui.picker is .None
+            assert ui.grammar_job is .Some(_)
+            assert ui.grammar_busy.contains("Updating grammar 'mini'")
+            let busy0: str = grammar_busy_status(ui)
+            assert busy0.contains("Updating grammar 'mini'") && busy0.contains("working")
+            ui.grammar_frame += 1u64
+            assert grammar_busy_status(ui) != busy0
+            run_grammar_job_sync(mut ui)
+            assert ui.grammar_job is .None && ui.grammar_busy == ""
             assert ui.status.contains("updated mini")
 
             // Remove fake grammar, then update all installed via palette.
@@ -534,6 +542,9 @@ test "update grammar picker and update all commands work from the palette" {
             let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
             press_text(mut ui, "update all grammars")
             let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+            assert ui.grammar_busy.contains("Updating all grammars")
+            run_grammar_job_sync(mut ui)
+            assert ui.grammar_busy == ""
             assert ui.status.contains("updated mini")
         }
     }
@@ -865,6 +876,93 @@ test "ask_install prompts for a configured missing grammar and skip remembers th
         assert ui.status.contains("skipped grammar")
         maybe_ask_grammar_with_root(mut ui, "/no/such/bldiff-cache".clone())
         assert ui.picker is .None
+    }
+}
+
+test "ask_install yes queues grammar install with progress and sync run installs it" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-install-cmd")?
+        defer t.close_quiet()
+        let repo = std.path.join(t.path(), "repo")
+        try { std.sys.Fs.make_dir_all(repo.clone())? } catch { _ => assert false }
+        run_git_ok(repo.clone(), ["init", "-q", "-b", "main"])
+        run_git_ok(repo.clone(), ["config", "user.email", "t@example.test"])
+        run_git_ok(repo.clone(), ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(repo.clone(), "README"), "hi\n")? } catch { _ => assert false }
+        run_git_ok(repo.clone(), ["add", "-A"])
+        run_git_ok(repo.clone(), ["commit", "-qm", "init"])
+        let cache = std.path.join(t.path(), "cache")
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "src/a.mini", status: "modified", added: 0u64, deleted: 0u64, row_start: 0u64, row_end: 0u64 }],
+            rows: [],
+        }
+        let git_dir = std.path.join(repo.clone(), ".git")
+        let ui = make_test_ui(repo, git_dir, rv, default_state(), [])
+        ui.grammar = GrammarSettings {
+            ask_install: true,
+            sources: [GrammarSourceConfig {
+                name: "mini".clone(),
+                source: "tests/fixtures/mini-grammar".clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        provide { std.sys.Env.Fixed(move env_map) } {
+            maybe_ask_grammar_with_root(mut ui, cache.clone())
+            assert ui.picker is .Some(_)
+            let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+            assert ui.picker is .None
+            assert ui.grammar_job is .Some(_)
+            assert ui.grammar_busy.contains("Installing grammar 'mini'")
+            assert ui.grammar_prompts.contains("mini".clone())
+            assert grammar_spinner_char(0u64) != grammar_spinner_char(1u64)
+            run_grammar_job_sync(mut ui)
+            assert ui.grammar_job is .None && ui.grammar_busy == ""
+            assert ui.status.contains("installed mini")
+            assert try { std.sys.Fs.exists(grammar_plugin_path(cache.clone(), "mini".clone()))? } catch { _ => false }
+        }
+    }
+}
+
+test "deferred startup auto grammar queues a progress job and suppresses ask prompt until done" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-auto-startup")?
+        defer t.close_quiet()
+        let repo = std.path.join(t.path(), "repo")
+        try { std.sys.Fs.make_dir_all(repo.clone())? } catch { _ => assert false }
+        run_git_ok(repo.clone(), ["init", "-q", "-b", "main"])
+        run_git_ok(repo.clone(), ["config", "user.email", "t@example.test"])
+        run_git_ok(repo.clone(), ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(repo.clone(), "a.mini"), "old\n")? } catch { _ => assert false }
+        run_git_ok(repo.clone(), ["add", "-A"])
+        run_git_ok(repo.clone(), ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(std.path.join(repo.clone(), "a.mini"), "new\n")? } catch { _ => assert false }
+        let cache = std.path.join(t.path(), "cache")
+        let grammar = GrammarSettings {
+            ask_install: true,
+            auto_install: ["mini".clone()],
+            sources: [GrammarSourceConfig {
+                name: "mini".clone(),
+                source: "tests/fixtures/mini-grammar".clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        provide { std.sys.Env.Fixed(move env_map) } {
+            let git_dir = std.path.join(repo.clone(), ".git")
+            let ui = open(repo, git_dir, Scope.default(), default_palette(), grammar, true)
+            assert ui.picker is .None
+            assert ui.grammar_job is .Some(_)
+            assert ui.grammar_busy.contains("Installing/updating grammars")
+            assert !(try { std.sys.Fs.exists(grammar_plugin_path(cache.clone(), "mini".clone()))? } catch { _ => false })
+            run_grammar_job_sync(mut ui)
+            assert ui.grammar_job is .None && ui.grammar_busy == ""
+            assert ui.status.contains("installed mini")
+            assert try { std.sys.Fs.exists(grammar_plugin_path(cache.clone(), "mini".clone()))? } catch { _ => false }
+        }
     }
 }
 

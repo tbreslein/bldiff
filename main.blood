@@ -44,7 +44,15 @@ fn grammar_usage() -> str {
     s
 }
 
-fn cli_grammar_settings() -> GrammarSettings needs { std.sys.Fs, std.sys.Env } {
+fn cli_grammar_settings(forced_config: Option<str>) -> GrammarSettings needs { std.sys.Fs, std.sys.Env } {
+    let forced: Option<str> = forced_config
+    if forced is .Some(_) {
+        let path: str = match forced { .Some(p) => p, .None => "".clone() }
+        match load_config_at(path) {
+            .Some(c) => return c.grammar,
+            .None => return default_grammar_settings(),
+        }
+    }
     let cwd_path = cwd()
     let root = match find_repo() {
         .Some((r, _)) => r,
@@ -53,11 +61,25 @@ fn cli_grammar_settings() -> GrammarSettings needs { std.sys.Fs, std.sys.Env } {
     load_config(root).grammar
 }
 
-fn run_grammar(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let sub: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
-    let settings = cli_grammar_settings()
+    let settings = cli_grammar_settings(forced_config)
     if sub == "" || sub == "help" || sub == "--help" || sub == "-h" {
         write_out(grammar_usage())
+        return 0
+    }
+    if sub == "auto" {
+        match grammar_cache_root() {
+            .Some(cache_root) => {
+                let msgs: Vec<str> = []
+                for m in auto_update_grammars(settings.clone(), cache_root.clone()) { msgs.push(m.clone()) }
+                if settings.auto_install.len() > 0u64 {
+                    for m in auto_install_grammars(settings.clone(), cache_root) { msgs.push(m.clone()) }
+                }
+                if msgs.len() > 0u64 { write_out("${std.text.join(msgs, "\n")}\n") }
+            },
+            .None => write_out("no grammar cache directory for auto_update/auto_install\n"),
+        }
         return 0
     }
     if sub == "update" {
@@ -320,7 +342,7 @@ fn run_client(git_dir: str, line: str) -> u8 needs { std.sys.Stdio, std.os.Libc,
     }
 }
 
-fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
+fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
     let verb: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
     if verb == "--help" || verb == "-h" || verb == "help" {
         write_out(usage())
@@ -337,7 +359,7 @@ fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.F
     if verb == "grammar" {
         let rest: Vec<str> = []
         for i in 1..args.len() { rest.push(args[i].clone()) }
-        return run_grammar(rest)
+        return run_grammar(rest, forced_config)
     }
     let pair = find_repo()
     let .Some(rp) = pair else {
@@ -403,6 +425,76 @@ fn tui_config() -> tui.RunConfig {
 
 fn dark_theme() -> ui.tokens.Theme { ui.tokens.Theme.Dark }
 
+struct GrammarChild {
+    child: std.sys.IoChild
+    job: GrammarJob
+}
+
+fn spawn_grammar_child(job: GrammarJob, forced_config: str) -> Option<GrammarChild> needs { std.sys.Process } {
+    let exe: str = try { std.sys.Process.self_path()? } catch { _ => return .None }
+    let cmd: std.sys.Command = std.sys.command(exe)
+    if forced_config.len() > 0u64 {
+        std.sys.arg(mut cmd, "--config".clone())
+        std.sys.arg(mut cmd, forced_config.clone())
+    }
+    std.sys.arg(mut cmd, "grammar".clone())
+    if job.action == "install" {
+        std.sys.arg(mut cmd, "install".clone())
+        std.sys.arg(mut cmd, job.name.clone())
+    } else if job.action == "update" {
+        std.sys.arg(mut cmd, "update".clone())
+        std.sys.arg(mut cmd, job.name.clone())
+    } else if job.action == "auto" {
+        std.sys.arg(mut cmd, "auto".clone())
+    } else {
+        std.sys.arg(mut cmd, "update".clone())
+    }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child: std.sys.IoChild = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return .None }
+    .Some(GrammarChild { child, job: job.clone() })
+}
+
+fn poll_grammar_child(mut ui: Ui, move active: Option<GrammarChild>) -> Option<GrammarChild> needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
+    let .Some(run) = move active else { return .None }
+    let waited: std.Option<std.sys.Exit> = try {
+        run.child.wait_within(0u64)?
+    } catch {
+        _ => {
+            run.child.abort()
+            finish_grammar_job(mut ui, run.job.clone(), false, "", "could not poll grammar command")
+            return .None
+        },
+    }
+    match waited {
+        .Some(_) => {
+            let output: std.sys.Output = try {
+                run.child.close()?
+            } catch {
+                _ => {
+                    finish_grammar_job(mut ui, run.job.clone(), false, "", "could not collect grammar command output")
+                    return .None
+                },
+            }
+            let ok: bool = match output.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            finish_grammar_job(mut ui, run.job.clone(), ok, output.stdout, output.stderr)
+            .None
+        },
+        .None => {
+            ui.grammar_frame += 1u64
+            .Some(run)
+        },
+    }
+}
+
 fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup, TsPluginSys } {
     let pair = find_repo()
     let .Some(rp) = pair else {
@@ -410,22 +502,27 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         return 2
     }
     let (root, git_dir) = rp
-    let loaded: ConfigFile = match forced_config {
-        .Some(path) => match load_config_at(path) {
+    let forced_path: str = match forced_config {
+        .Some(path) => path,
+        .None => "".clone(),
+    }
+    let loaded: ConfigFile = if forced_path.len() > 0u64 {
+        match load_config_at(forced_path.clone()) {
             .Some(c) => c,
             .None => {
-                eprint("bldiff: cannot read config '${path}'")
+                eprint("bldiff: cannot read config '${forced_path}'")
                 return 2
             },
-        },
-        .None => load_config(root),
+        }
+    } else {
+        load_config(root)
     }
     let pal: Palette = loaded.palette
     let binds: Vec<KeyBindSpec> = loaded.keybinds
     let reply_indent: u64 = loaded.reply_indent
     let grammar: GrammarSettings = loaded.grammar
     let cfg: tui.RunConfig = tui_config()
-    let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar)
+    let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar, true)
     ui.keymap = keymap_with(binds)
     ui.reply_indent = reply_indent
     let listener: Option<std.os.Fd> = listen(git_dir)
@@ -435,6 +532,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let last_check_ns: u64 = 0u64
     let exit_code: u8 = 0u8
     let first_host: bool = true
+    let active_grammar: Option<GrammarChild> = .None
     while !quit && exit_code == 0u8 {
         let host: terminal.Host = tui.open_host(cfg)
         if !host.is_tty() {
@@ -482,6 +580,22 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 suspend = true
                 break
             }
+            // 1b. Start/drain a background grammar install/update child.
+            let current_grammar: Option<GrammarChild> = move active_grammar
+            let next_grammar: Option<GrammarChild> = match current_grammar {
+                .Some(run) => .Some(run),
+                .None => match take_grammar_job(mut ui) {
+                    .Some(job) => match spawn_grammar_child(job.clone(), forced_path.clone()) {
+                        .Some(run) => .Some(run),
+                        .None => {
+                            finish_grammar_job(mut ui, job, false, "", "could not start grammar command")
+                            .None
+                        },
+                    },
+                    .None => .None,
+                },
+            }
+            active_grammar = poll_grammar_child(mut ui, move next_grammar)
             // 2. Serve socket requests from the bldiff CLI.
             if listener is .Some(lfd) {
                 let more: bool = true
@@ -536,6 +650,14 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             .None => (),
         }
     }
+    match move active_grammar {
+        .Some(run) => {
+            let GrammarChild { child, job } = run
+            let _ = job
+            std.sys.IoChild.abort(move child)
+        },
+        .None => (),
+    }
     match move listener { .Some(lfd) => std.os.close_quiet(lfd), .None => () }
     exit_code
 }
@@ -574,6 +696,6 @@ pub fn main() -> u8 {
                 i += 1u64
             }
         }
-        if rest.len() > 0u64 { run_cli(rest) } else { run_tui(forced) }
+        if rest.len() > 0u64 { run_cli(rest, forced) } else { run_tui(forced) }
     }
 }
