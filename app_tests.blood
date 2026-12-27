@@ -744,3 +744,56 @@ test "composer renders in place only, as a green-bordered box" {
     }
     assert composer_lines == 1u64
 }
+
+test "tui captures semantic anchor and refreshes it on reload" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bldiff-anchor-app")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let path = std.path.join(root, "app.ts")
+        let _ = try { std.sys.write_text(path.clone(), "function add(a, b) {\n  return a + b\n}\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path.clone(), "function add(a, b) {\n  const sum = a + b\n  return sum + 1\n}\n")? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root, ".git")
+        let ui: Ui = open(root, git_dir, Scope.default(), default_palette())
+        let add_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is .Add && ui.review.rows[i].text == "  return sum + 1" { add_row = i }
+        }
+        assert add_row != NO_ROW
+        ui.cursor = add_row
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        for c in "check".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.state.comments.len() == 1u64
+        assert ui.state.comments[0].anchor is .Some(_)
+        let a = ui.state.comments[0].anchor ?? SemanticAnchor {}
+        assert a.node_kind == "function" && a.name == "add"
+        assert a.node_start_line == 1u64 && a.start_offset == 2u64
+
+        // Shift the function down and rewrite the quoted line inside it.
+        let _ = try { std.sys.write_text(path.clone(), "// header\nfunction add(a, b) {\n  const total = a + b\n  return total + 1\n}\n")? } catch { _ => assert false }
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.comment_rows.len() == 1u64 && ui.comment_rows[0] != NO_ROW
+        assert ui.state.comments[0].start_line == 4u64
+        assert ui.state.comments[0].anchor is .Some(_)
+        let b = ui.state.comments[0].anchor ?? SemanticAnchor {}
+        assert b.node_start_line == 2u64 && b.node_end_line == 5u64
+        assert b.start_offset == 2u64
+
+        // A quote-only comment (old state) gets its semantic anchor filled on relocation.
+        ui.state.comments[0].anchor = .None
+        ui.state.comments[0].quote = ["  return total + 1"]
+        let saved = try { save_state(git_dir.clone(), "main".clone(), ui.state.clone())?; true } catch { _ => false }
+        assert saved
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.comment_rows[0] != NO_ROW
+        assert ui.state.comments[0].anchor is .Some(_)
+        let filled = ui.state.comments[0].anchor ?? SemanticAnchor {}
+        assert filled.node_kind == "function" && filled.name == "add" && filled.node_start_line == 2u64
+    }
+}

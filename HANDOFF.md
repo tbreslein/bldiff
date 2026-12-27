@@ -1,30 +1,48 @@
-# bldiff handoff — next task: tree-sitter semantic anchors
+# bldiff handoff — next task: manual re-anchoring for stale comments
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
-(pinned at **0.0.25** via flake + `package.lock`). The repo is at commit
-`0eeb8db` on `main` (working tree clean, ahead of `origin/main` by 5 commits,
-not pushed; tag `v0.2.1` predates the forge/thread/skill commit; `package.blood`
-version is `0.2.1`).
+(pinned at **0.0.25** via flake + `package.lock`). The repo is at
+`/Users/tommy/Projects/bldiff` on `main`, HEAD is the semantic-anchors commit
+(immediately after `7db89b1 docs: refresh status and hand off semantic anchors`;
+working tree clean, not pushed; tag `v0.2.1` predates the forge/thread/skill
+and semantic-anchor work; `package.blood` version is still `0.2.1`).
 
-Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors),
-§8 (TUI), §9 (roadmap/next task), §11 (open questions), §12 (status/gaps),
-§14 (config).
+Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
+B quote + C semantic implemented), §8 (TUI), §9 (roadmap/next task), §11
+(schema evolution/open questions), §12 (status/gaps), §14 (config).
 
 ## Current state
 
 Repo layout (all Blood source at the package root):
 
 - `model.blood` + `model_tests.blood` — `Kind` (`Todo`, `Question`, `Comment`),
-  `Side`, `Comment`, `StateData`, `Submission`, `render_markdown` (payload tags
-  `[todo]`, `[question]`, `[comment]`).
-- `repo.blood` + `repo_tests.blood` — eleven scopes via bundled `pkg/git`,
-  `load_review`, row building (`build_patch`, `Assembler`), quote-backed
-  `relocate` (the function this task replaces behind the same API), commit and
-  branch pickers.
+  `Side`, `SemanticAnchor`, `Comment` (now has optional additive
+  `anchor: Option<SemanticAnchor> = .None` with `@std.Json(omit_empty: true)`),
+  `StateData`, `Submission`, `render_markdown` (payload tags `[todo]`,
+  `[question]`, `[comment]`). Old state/submission JSON without `anchor`
+  decodes to `.None` and remains quote-only.
+- `anchor.blood` + `anchor_tests.blood` — new semantic-anchor module:
+  `Definition`, `FileContext` (old/new line snapshots + cached defs),
+  `lang_for_path`, `build_file_context`, `capture_anchor_for`,
+  `refresh_anchor`, `relocate_semantic`, `file_context_index`/`file_index`.
+  Uses a small dependency-free structural scanner: brace/comment/string-
+  cleaned definition ranges for TS/JS/JSX/MJS/CJS, Rust, Go, C/C++, Java,
+  Kotlin, Swift, C#, PHP, Scala, Dart, Zig, Blood; indentation scanner for
+  Python `def`/`class`. Unsupported extensions, top-level lines, unbalanced
+  brace parse failures, and ranges crossing the enclosing node produce no
+  anchor.
+- `repo.blood` + `repo_tests.blood` — `Review` has `contexts: Vec<FileContext> = []`
+  (new field defaulted so old test literals still compile); `Assembler` builds
+  a context once per changed supported file; `reload`/`load_review` cache them.
+  `relocate(rv, c)` keeps its exact signature: tries `relocate_semantic`
+  (same kind+name def nearest old node start on the matching side, offsets
+  clamped to new node range, mapped start line must be a diff row) then falls
+  back to `relocate_quote` (old quote scan). Returns `(row, start_line, end_line)`.
+  Old side uses old snapshot defs/rows; new side uses new snapshot.
 - `store.blood` + `store_tests.blood` — `.git/bldiff/` state, submissions,
-  per-consumer cursors (`agent`, `gh`, `glab`, `tangled`), `.git/bldiff/forge`,
-  `clear_state`, `seal_drafts` (skips stale ids).
+  per-consumer cursors, `.git/bldiff/forge`, `clear_state`, `seal_drafts`
+  (skips stale ids; struct update preserves anchor).
 - `ipc.blood` — per-repo Unix socket (`show`, `next`, `ping`).
 - `config.blood` + `config_tests.blood` — TOML-subset discovery, `[colors]`,
   `[keys]`, `[ui] reply_indent`, `load_config`.
@@ -36,143 +54,113 @@ Repo layout (all Blood source at the package root):
 - `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled CLI command
   builders, auth/PR/thread/comment APIs, `bldiff submit`, PR/thread JSON
   parsers, reply/edit.
-- `skill.blood` + `skill_tests.blood` — embedded markdown agent skill
-  printed by `bldiff skill`.
+- `skill.blood` + `skill_tests.blood` — embedded markdown agent skill printed
+  by `bldiff skill` (JSON field list now mentions optional `anchor`).
 - `app.blood` + `app_tests.blood` — `Ui`, data-driven key dispatch, command
   palette, keybind list, search, comment drafts/editing/deleting, stale
-  comments, `[comment]` kind (`c`), comment and PR-thread selection,
-  collapse/reply/edit, PR scopes/forge/PR pickers, centering, pickers,
-  wrapping, `build_lines`, `paint`.
+  comments, semantic anchor capture on new/edit comments, anchor refresh in
+  `relocate_all` (also fills anchors for old quote-only comments that now
+  parse), collapse/reply/edit threads, PR scopes/pickers, centering, wrapping,
+  `build_lines`, `paint`.
 - `main.blood` — CLI (`show`, `next`, `wait [--json]`, `submit
-  [--gh|--glab|--tangled]`, `skill`, `--config`), TUI host loop and
-  editor suspend/reopen.
-- `example-config/bldiff.toml` — gruvsimple palette (comment colors, cursor
-  line `#3c3836`), `[ui] reply_indent = 4`, and `[keys]` mirroring every
-  default normal-mode keybind (`[`/`]` navigation chain move + `center`).
+  [--gh|--glab|--tangled]`, `skill`, `--config`), TUI host loop and editor
+  suspend/reopen.
+- `example-config/bldiff.toml` — gruvsimple palette, `[ui] reply_indent = 4`,
+  `[keys]` mirroring every default keybind.
 
 Build and verify:
 
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 43 tests, all pass
+blood test           # 52 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
+blood lint           # advisory warnings only
 ```
+
+## Key decision from the semantic-anchors task
+
+Blood 0.0.25 `pkg/tree_sitter` is a pure-Blood runtime for **pre-extracted**
+ABI 14/15 `.bstb` v2 tables. The pinned source under
+`/private/var/folders/q3/p2wf0z757x16cjglgl1ccnlm0000gn/T/opencode/blood-v0.0.25/pkg/tree_sitter/`
+ships **no language tables** and there is no grammar extractor in the repo;
+`pkg/grammar` is the unrelated constrained-decoding engine (JSON Schema /
+regex / EBNF), not a tree-sitter grammar compiler. So no dependencies were
+added (`package.blood`/`package.lock` unchanged). `anchor.blood` implements
+the same additive schema/relocation plumbing with a dependency-free structural
+scanner. The schema is parser-agnostic; swapping extraction to tree-sitter
+tables later should not change JSON or callers. Full details in DESIGN §4 C.
 
 Useful facts:
 
-- `package.lock` pins Blood `v0.0.25`
-  (`427981f4d5a53da52eaa1f70b75170bd23c2de46`) and currently locks only
-  `tui`, `fuzzy`, `git` (plus transitive `ansi`, `diff`, `terminal`,
-  `ui.doc`, `ui.tokens`, `walk`). **`pkg/tree_sitter` and `pkg/grammar` are not
-  in `package.lock` yet**; check whether adding them is possible/needed before
-  editing deps (`blood pkg info tree_sitter grammar`, cache/source availability).
-  A matching Blood `v0.0.25` source checkout with `pkg/tree_sitter/` and
-  `pkg/grammar/` was present during the previous session under
-  `/private/var/folders/q3/p2wf0z757x16cjglgl1ccnlm0000gn/T/opencode/blood-v0.0.25`
-  (or fetch the same tag); read `pkg/tree_sitter` and `pkg/grammar` APIs
-  there. Do not hand-edit hashes; use the Blood package tooling and verify
-  `blood pkg fetch` if the lock changes.
 - Tests are headless; there is **no pty** in the agent sandbox. UI tests drive
   `Ui` and `on_key`; forge tests cover pure argv/JSON parsers and fake CLI
   flows; real forge auth/network is not available here.
-- `blood lint` has advisory warnings (silent catches, some clone/unused-needs
-  advice); not errors.
 - Blood traps: no `let mut`, `str` has no `+`, functions declare
   `needs { service }` / `fails { error }` for everything they call/raise,
   pattern binds can't be `mut`, moving out of a mut parameter field must be
   put back on every exit path, `mut x: T` method receivers, `.Some` often
   needs an expected type. Load the Blood skill; `blood guide` / `blood show
   --docs` help.
+- Priv helper names share the whole package namespace across files (a
+  duplicate priv fn across two test files is a `duplicate_definition` error).
+- `blood lint` has advisory warnings (silent catches, needless clones, unused
+  `needs`); not errors.
 
-## Next task: semantic anchors (Design §4 C, §9 Next)
+## Next task: manual re-anchoring for stale comments
 
-Goal: add an optional tree-sitter semantic anchor alongside the existing quote
-fallback so a comment survives moves/edits inside its enclosing function/range,
-and falls back to the quote whenever the semantic anchor cannot be applied.
+Goal (DESIGN §9 Next, §11 open stale-comments note, §12 gaps): let the user
+re-anchor a selected stale draft/comment from the TUI to the current diff row
+or range, instead of deleting and recreating it.
 
-Current anchor/state today:
+Current stale behavior:
 
-- `Comment` in `model.blood` stores `file`, `side`, `start_line`, `end_line`,
-  `kind`, `body`, `quote`, `sealed`, `id`; JSON derives are additive-unfriendly
-  only if you make new fields required. Use optional fields with defaults
-  (`Option<...>` / default values) so old branch state and sealed submissions
-  still decode; add tests for old JSON without the new fields.
-- `relocate(rv: Review, c: Comment) -> Option<(u64, u64, u64)>` in `repo.blood`
-  is the single relocation entry point (called from `app.blood`'s
-  `relocate_all`). It currently scans `Review.rows` for matching quoted lines
-  on the same file/side.
-- `load_review` in `repo.blood` currently assembles file patches from old and
-  new blobs but does not keep full file text in `Review`. Tree-sitter needs
-  source text for the changed files (old-side snapshot for `Old`, new-side
-  snapshot for `New`), so capture per-file old/new snapshots (or a compact
-  relocation context) during `load_review`; parse only changed files, once per
-  reload, and cache per-file parse/tree data for all comments on that file.
-  Keep `Review`/`Comment` changes backward-compatible for tests constructing
-  literals (`repo_tests.blood`, `app_tests.blood` build `Review` literals).
-- Decide the semantic anchor payload: likely language/grammar id + enclosing
-  definition node kind/name (or stable symbol path) + node range/line offset of
-  the anchor inside the node, plus keep `quote`. Define what happens for
-  unsupported extensions/languages, parse errors, top-level/no enclosing node,
-  rename/removal, and ranges spanning nodes. Prefer a small additive struct on
-  `Comment`, e.g. optional semantic fields or an `Option<SemanticAnchor>`, and
-  document the schema choice in DESIGN §4/§11.
-- Relocation order: try semantic anchor against the new snapshot when present
-  (find matching node by kind/name/symbol/range; map the old line/byte offset
-  inside the node into the new node's line range, clamped to the range); if no
-  semantic match, fall back to the existing quote relocation; if both fail,
-  stale as today. Old comments with no semantic fields must behave exactly as
-  today (quote-only).
-- Comments created/edited in the TUI should capture semantic anchor metadata
-  from the current review snapshot when available (new side from worktree/HEAD
-  text; old side from old blob). Relocation should also fill/refresh the
-  semantic anchor when a comment was quote-only and now parses, safely.
-- Consider `pkg/grammar` grammars available in Blood 0.0.25 (inspect package
-  README/source for supported languages and FFI/runtime requirements). If
-  adding `tree_sitter`/`grammar` deps is blocked or grammar support is too
-  narrow, pick a graceful path: e.g. implement the optional anchor model and
-  relocation plumbing with supported grammars only, leaving unsupported
-  languages quote-only; document the exact scope and dependency state in
-  DESIGN/README/HANDOFF. Do not break the current 43-test baseline.
+- `relocate_all` in `app.blood` sets `ui.comment_rows[i] = NO_ROW` when
+  `relocate(ui.review, c)` returns `.None`. Stale comments are rendered in a
+  bottom `stale comments` section, are selectable (`cursor_comment` can point
+  at them), stale drafts can be edited (`Enter`) or deleted (`x`), and `s`
+  skips them (`stale_ids` passed to `seal_drafts`). Sealed comments are
+  immutable; stale sealed comments stay visible but cannot be edited.
+- `Comment` fields to update on re-anchor: `file`, `side`, `start_line`,
+  `end_line`, `quote` (raw new anchored line texts without diff prefix),
+  `anchor` (capture via `capture_anchor_for` from the current review for the
+  new line/range; can be `.None` for unsupported/top-level), keep `id`,
+  `kind`, `body`, `sealed` and `sealed` policy.
+- Need a keybinding/command (e.g. `reanchor` on a key such as `A` or in a
+  small prompt — check existing `keys.blood` registry + default keymap +
+  `example-config/bldiff.toml` mirror test; adding a default binding requires
+  updating the example config or tests fail). Scroll/select a live diff row
+  or range (maybe reuse `visual`/range select) then confirm; status message on
+  success/failure; should refuse on sealed comments or clarify policy.
+- Decide and document: does re-anchoring work for stale drafts only (matches
+  "sealed comments immutable" and `s` skips stale drafts) or also sealed
+  metadata? Recommendation: stale drafts only; document if sealed stays
+  immutable. Update `comment_rows`, persist state, update status, refresh
+  anchor via `capture_anchor_for`, maybe clear stale display immediately.
+- Tests: headless in `app_tests.blood` (construct stale state + review, select
+  stale, trigger re-anchor to a live row/range, assert file/side/lines/quote/
+  anchor updated, `comment_rows` live, persisted; sealed refusal; escape/cancel
+  path; multi-file/old-side if supported). Keep stale comment tests and
+  `seal_drafts` stale-id behavior green.
 
-Acceptance/tests to add (headless in `repo_tests.blood` / `model_tests.blood`
-or a small `anchor` test file):
-
-1. Existing JSON (branch state and sealed submission) without semantic fields
-   decodes and relocates by quote unchanged.
-2. New JSON round-trips semantic anchor fields with defaults.
-3. A comment inside a function still relocates to the moved line when lines
-   above it shift or the quoted text changes inside the same function/node.
-4. Renaming/removing the enclosing symbol falls back to the quote when the
-   quote still exists; if neither exists it is stale (`.None`).
-5. Unsupported file type / parse failure / top-level line with no enclosing
-   node falls back gracefully to quote relocation.
-6. Both sides (`Side.Old` and `Side.New`), ranges, and multiple comments on one
-   file behave sensibly; parse caching is per changed file.
-7. All existing 43 tests stay green; `blood check`, `blood test`,
-   `blood build -o bldiff` pass.
-
-Also update `DESIGN.org` (§4 finalize C decision/schema, §9 mark next task,
-§11 schema evolution, §12 status/known gaps), `README.org` status/behavior if
-user-visible, and refresh this `HANDOFF.md` for the following task. Keep
-`README.org` tests/docs accurate. Commit your work (do not tag unless asked).
-
-## Backlog after semantic anchors
+## Backlog after manual re-anchoring
 
 In rough priority order (details in DESIGN §9, §11, §12, §13):
 
-1. Manual re-anchoring for stale comments (small follow-up).
-2. Tune `bldiff skill` / markdown wording with real harnesses; concrete
+1. Tune `bldiff skill` / markdown wording with real harnesses; concrete
    opencode slash-command example.
-3. Forge refinements: retry-idempotent GitLab posting, thread resolve/unresolve,
+2. Forge refinements: retry-idempotent GitLab posting, thread resolve/unresolve,
    choosing among multiple own comments in a thread, richer Tangled support if
    its CLI/API exposes inline/threaded comments.
-4. Tree-sitter syntax highlighting and structural movement (reuse the anchor
-   parse layer), side-by-side diff polish.
-5. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
+3. Tree-sitter syntax highlighting and structural movement (reuse the anchor
+   parse layer if grammar tables become available; currently no `.bstb`
+   tables in Blood 0.0.25), side-by-side diff polish.
+4. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
    collapsible files/hunks; review-progress sidebar with hunk/file reviewed
    marks; sticky file context in header; read-only LSP last.
 
 Do not widen `package.blood` dependencies without checking `package.lock`;
-the config parser is a deliberate TOML subset until settings grow.
+the config parser is a deliberate TOML subset until settings grow. If adding
+tree-sitter later, verify whether Blood version/package tooling can provide or
+extract `.bstb` tables before touching deps.

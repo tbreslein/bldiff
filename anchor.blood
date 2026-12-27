@@ -1,0 +1,714 @@
+/// Semantic anchors: capture an enclosing definition (function/class/...) around a comment,
+/// keep per-file old/new snapshots in `Review`, and relocate inside the matching node before
+/// falling back to the quote matcher in `repo.blood`.
+///
+/// Blood 0.0.25's `pkg/tree_sitter` loads pre-extracted `.bstb` grammar tables, but ships no
+/// tables and no grammar extractor (`pkg/grammar` is an unrelated constrained-decoding engine),
+/// so this module uses a small dependency-free structural scanner for common languages. The
+/// anchor schema and relocation order stay parser-agnostic for a later tree-sitter upgrade.
+namespace bldiff
+
+/// One definition-like range found in a snapshot (1-based inclusive lines).
+@derive(std.Eq, std.Show)
+pub struct Definition {
+    pub kind: str
+    pub name: str
+    pub start_line: u64
+    pub end_line: u64
+}
+
+/// Snapshots and cached definitions for one changed file in a review.
+@derive(std.Eq, std.Show)
+pub struct FileContext {
+    pub path: str
+    pub lang: str
+    pub old_lines: Vec<str>
+    pub new_lines: Vec<str>
+    pub old_defs: Vec<Definition>
+    pub new_defs: Vec<Definition>
+}
+
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+priv fn find_sub(s: str, needle: str) -> Option<u64> {
+    let n = s.len()
+    let m = needle.len()
+    if m == 0u64 { return .Some(0u64) }
+    if m > n { return .None }
+    let i = 0u64
+    while i + m <= n {
+        let ok = true
+        let j = 0u64
+        while j < m {
+            if s.byte(i + j) != needle.byte(j) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn lower_ascii(s: str) -> str {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let k: u64 = (b - 'A').to_u64()
+            out.push(letters[k..k + 1u64])
+        } else {
+            out.push(s[i..i + 1u64])
+        }
+    }
+    out
+}
+
+priv fn ext_of(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        let b = path.byte(i)
+        if b == '.' { return lower_ascii(path[i + 1u64..path.len()].clone()) }
+        if b == '/' { return "" }
+    }
+    ""
+}
+
+/// Language key for a path, or `""` when semantic anchors are unsupported for that type.
+pub fn lang_for_path(path: str) -> str {
+    let ext = ext_of(path)
+    if ext == "py" { return "py" }
+    if ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs"
+        || ext == "rs" || ext == "go" || ext == "c" || ext == "h" || ext == "cc" || ext == "cpp"
+        || ext == "cxx" || ext == "hpp" || ext == "hh" || ext == "java" || ext == "kt"
+        || ext == "kts" || ext == "swift" || ext == "cs" || ext == "php" || ext == "scala"
+        || ext == "dart" || ext == "zig" || ext == "blood" {
+        return ext
+    }
+    ""
+}
+
+/// Removes line/block comments and string contents while keeping code bytes (and valid UTF-8).
+priv fn clean_lines(lang: str, lines: Vec<str>) -> Vec<str> {
+    let out_lines: Vec<str> = []
+    let in_block = false
+    let in_backtick = false
+    let hash_comments: bool = lang == "py"
+    let backtick_strings: bool = lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx" || lang == "mjs" || lang == "cjs"
+    for line in lines {
+        let out = std.bytes.Bytes.with_capacity(line.len())
+        let i = 0u64
+        let n = line.len()
+        while i < n {
+            let b = line.byte(i)
+            if in_block {
+                if b == '*' && i + 1u64 < n && line.byte(i + 1u64) == '/' {
+                    in_block = false
+                    out.push_byte(' ')
+                    out.push_byte(' ')
+                    i += 2u64
+                } else {
+                    out.push_byte(' ')
+                    i += 1u64
+                }
+                continue
+            }
+            if in_backtick {
+                if b == '\\' && i + 1u64 < n {
+                    out.push_byte(' ')
+                    out.push_byte(' ')
+                    i += 2u64
+                } else if b == '`' {
+                    in_backtick = false
+                    out.push_byte(' ')
+                    i += 1u64
+                } else {
+                    out.push_byte(' ')
+                    i += 1u64
+                }
+                continue
+            }
+            if hash_comments && b == '#' {
+                break
+            }
+            if b == '/' && i + 1u64 < n && line.byte(i + 1u64) == '/' {
+                break
+            }
+            if b == '/' && i + 1u64 < n && line.byte(i + 1u64) == '*' {
+                in_block = true
+                out.push_byte(' ')
+                out.push_byte(' ')
+                i += 2u64
+                continue
+            }
+            if backtick_strings && b == '`' {
+                in_backtick = true
+                out.push_byte(' ')
+                i += 1u64
+                continue
+            }
+            if b == '"' || b == '\'' {
+                let j = i + 1u64
+                let closed = false
+                while j < n {
+                    let c = line.byte(j)
+                    if c == '\\' && j + 1u64 < n {
+                        j += 2u64
+                        continue
+                    }
+                    if c == b {
+                        closed = true
+                        break
+                    }
+                    j += 1u64
+                }
+                if closed {
+                    let k = i
+                    while k <= j {
+                        out.push_byte(' ')
+                        k += 1u64
+                    }
+                    i = j + 1u64
+                    continue
+                }
+                out.push_byte(b)
+                i += 1u64
+                continue
+            }
+            out.push_byte(b)
+            i += 1u64
+        }
+        let text: str = try { out.to_str()? } catch { _ => "" }
+        out_lines.push(text)
+    }
+    out_lines
+}
+
+priv fn starts_kw(s: str, w: str) -> bool {
+    s.starts_with(w) && (s.len() == w.len() || !is_ident_byte(s.byte(w.len())))
+}
+
+priv fn after_kw(s: str, w: str) -> Option<str> {
+    if !starts_kw(s, w) { return .None }
+    .Some(s[w.len()..].trim().clone())
+}
+
+priv fn lead_ident(s: str) -> str {
+    let i = 0u64
+    let n = s.len()
+    while i < n && (s.byte(i) == ' ' || s.byte(i) == '\t' || s.byte(i) == '*' || s.byte(i) == '&') {
+        i += 1u64
+    }
+    if i < n && s.byte(i) == '<' {
+        let depth = 1u64
+        i += 1u64
+        while i < n && depth > 0u64 {
+            let b = s.byte(i)
+            if b == '<' { depth += 1u64 }
+            if b == '>' { depth -= 1u64 }
+            i += 1u64
+        }
+        while i < n && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1u64 }
+    }
+    let begin = i
+    while i < n && is_ident_byte(s.byte(i)) { i += 1u64 }
+    if i > begin { s[begin..i].clone() } else { "" }
+}
+
+priv fn strip_modifiers(s: str) -> str {
+    let t: str = s.trim()
+    let again = true
+    while again {
+        again = false
+        let words: [str] = [
+            "pub", "priv", "public", "private", "protected", "internal", "export", "default",
+            "static", "async", "unsafe", "abstract", "final", "extern", "inline", "open",
+            "override", "suspend", "sealed", "virtual", "explicit", "friend",
+        ]
+        for w in words {
+            if starts_kw(t, w) {
+                t = t[w.len()..].trim()
+                again = true
+                break
+            }
+        }
+    }
+    t.clone()
+}
+
+priv fn quoted_name(s: str) -> str {
+    let i = 0u64
+    let n = s.len()
+    let start: Option<u64> = .None
+    while i < n {
+        if s.byte(i) == '"' {
+            match start {
+                .None => start = .Some(i + 1u64),
+                .Some(a) => return s[a..i].clone(),
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+priv fn is_blocked_name(name: str) -> bool {
+    let blocked: [str] = [
+        "if", "else", "for", "while", "do", "switch", "catch", "with", "match", "try",
+        "finally", "return", "new", "sizeof", "typeof", "delete", "throw", "await", "yield",
+        "assert", "lock", "using", "synchronized", "when", "unless", "until", "loop", "case",
+    ]
+    for w in blocked {
+        if name == w { return true }
+    }
+    false
+}
+
+priv fn first_word(s: str) -> str {
+    let t = s.trim()
+    let i = 0u64
+    while i < t.len() && is_ident_byte(t.byte(i)) { i += 1u64 }
+    if i > 0u64 { t[0u64..i].clone() } else { "" }
+}
+
+priv fn paren_balance(code: str) -> i64 {
+    let bal: i64 = 0i64
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b == '(' { bal += 1i64 }
+        if b == ')' { bal -= 1i64 }
+    }
+    bal
+}
+
+priv fn function_name_from_paren(code: str) -> str {
+    let p: Option<u64> = .None
+    for i in 0..code.len() {
+        if code.byte(i) == '(' {
+            p = .Some(i)
+            break
+        }
+    }
+    let .Some(pi) = p else { return "" }
+    let i = pi
+    while i > 0u64 && (code.byte(i - 1u64) == ' ' || code.byte(i - 1u64) == '\t') { i -= 1u64 }
+    let end = i
+    while i > 0u64 && is_ident_byte(code.byte(i - 1u64)) { i -= 1u64 }
+    if i == end { return "" }
+    if i > 0u64 {
+        let prev = code.byte(i - 1u64)
+        if prev == '.' || prev == '>' || prev == '=' || prev == '(' || prev == ',' || prev == '?' || prev == '[' {
+            return ""
+        }
+    }
+    code[i..end].clone()
+}
+
+priv fn impl_name(rest: str) -> str {
+    let after_for: str = match find_sub(rest, " for ") {
+        .Some(pos) => rest[pos + 5u64..].trim(),
+        .None => rest.trim(),
+    }
+    lead_ident(after_for)
+}
+
+/// Returns `(kind, name, explicit_keyword)` for a declaration line.
+priv fn detect_definition(lang: str, orig: str, code: str) -> Option<(str, str, bool)> {
+    let t = strip_modifiers(code)
+    if lang == "blood" && starts_kw(orig, "test") {
+        let name = quoted_name(orig)
+        if name.len() > 0u64 { return .Some(("test", name, true)) }
+    }
+    if starts_kw(t, "fn") {
+        let name = lead_ident(after_kw(t, "fn") ?? "")
+        if name.len() > 0u64 { return .Some(("function", name, true)) }
+    }
+    if starts_kw(t, "func") {
+        let rest = after_kw(t, "func") ?? ""
+        let trimmed = rest.trim()
+        if trimmed.starts_with("(") {
+            // Go method receiver: skip the balanced receiver parens.
+            let depth = 0u64
+            let i = 0u64
+            while i < trimmed.len() {
+                let b = trimmed.byte(i)
+                if b == '(' { depth += 1u64 }
+                if b == ')' {
+                    if depth > 0u64 { depth -= 1u64 }
+                    if depth == 0u64 {
+                        trimmed = trimmed[i + 1u64..].trim()
+                        break
+                    }
+                }
+                i += 1u64
+            }
+        }
+        let name = lead_ident(trimmed)
+        if name.len() > 0u64 { return .Some(("function", name, true)) }
+    }
+    if starts_kw(t, "fun") {
+        let name = lead_ident(after_kw(t, "fun") ?? "")
+        if name.len() > 0u64 { return .Some(("function", name, true)) }
+    }
+    if starts_kw(t, "function") {
+        let rest = after_kw(t, "function") ?? ""
+        let r2 = if rest.starts_with("*") { rest[1u64..].trim() } else { rest.trim() }
+        let name = lead_ident(r2)
+        if name.len() > 0u64 { return .Some(("function", name, true)) }
+    }
+    if starts_kw(t, "class") {
+        let name = lead_ident(after_kw(t, "class") ?? "")
+        if name.len() > 0u64 { return .Some(("class", name, true)) }
+    }
+    if starts_kw(t, "struct") {
+        let name = lead_ident(after_kw(t, "struct") ?? "")
+        if name.len() > 0u64 { return .Some(("struct", name, true)) }
+    }
+    if starts_kw(t, "enum") {
+        let name = lead_ident(after_kw(t, "enum") ?? "")
+        if name.len() > 0u64 { return .Some(("enum", name, true)) }
+    }
+    if starts_kw(t, "interface") {
+        let name = lead_ident(after_kw(t, "interface") ?? "")
+        if name.len() > 0u64 { return .Some(("interface", name, true)) }
+    }
+    if starts_kw(t, "trait") {
+        let name = lead_ident(after_kw(t, "trait") ?? "")
+        if name.len() > 0u64 { return .Some(("trait", name, true)) }
+    }
+    if starts_kw(t, "type") {
+        let name = lead_ident(after_kw(t, "type") ?? "")
+        if name.len() > 0u64 { return .Some(("type", name, true)) }
+    }
+    if starts_kw(t, "namespace") || starts_kw(t, "module") || starts_kw(t, "mod") {
+        let word = if starts_kw(t, "namespace") { "namespace" } else if starts_kw(t, "module") { "module" } else { "mod" }
+        let name = lead_ident(after_kw(t, word) ?? "")
+        if name.len() > 0u64 { return .Some((word, name, true)) }
+    }
+    if starts_kw(t, "service") || starts_kw(t, "layer") || starts_kw(t, "bundle") {
+        let word = if starts_kw(t, "service") { "service" } else if starts_kw(t, "layer") { "layer" } else { "bundle" }
+        let name = lead_ident(after_kw(t, word) ?? "")
+        if name.len() > 0u64 { return .Some((word, name, true)) }
+    }
+    if starts_kw(t, "protocol") || starts_kw(t, "record") || starts_kw(t, "union") || starts_kw(t, "extension") {
+        let word = if starts_kw(t, "protocol") { "protocol" } else if starts_kw(t, "record") { "record" } else if starts_kw(t, "union") { "union" } else { "extension" }
+        let name = lead_ident(after_kw(t, word) ?? "")
+        if name.len() > 0u64 { return .Some((word, name, true)) }
+    }
+    if starts_kw(t, "impl") {
+        let name = impl_name(after_kw(t, "impl") ?? "")
+        if name.len() > 0u64 { return .Some(("impl", name, true)) }
+    }
+    if starts_kw(t, "const") || starts_kw(t, "let") || starts_kw(t, "var") {
+        let word = if starts_kw(t, "const") { "const" } else if starts_kw(t, "let") { "let" } else { "var" }
+        let name = lead_ident(after_kw(t, word) ?? "")
+        let is_fn = (find_sub(code, "=>") is .Some(_)) || (find_sub(code, "function") is .Some(_))
+        if name.len() > 0u64 && is_fn { return .Some(("function", name, true)) }
+    }
+    let fw = first_word(t)
+    if is_blocked_name(fw) { return .None }
+    if find_sub(code, "=>") is .Some(_) { return .None }
+    if find_sub(code, "function") is .Some(_) { return .None }
+    let name = function_name_from_paren(code)
+    if name.len() == 0u64 || is_blocked_name(name) { return .None }
+    .Some(("function", name, paren_balance(code) > 0i64))
+}
+
+priv fn find_open_line(clean: Vec<str>, i: u64, explicit: bool) -> Option<u64> {
+    let s = clean[i]
+    for k in 0..s.len() {
+        let b = s.byte(k)
+        if b == '{' { return .Some(i) }
+        if b == ';' { return .None }
+    }
+    if !explicit {
+        let j = i + 1u64
+        if j < clean.len() {
+            let next = clean[j].trim()
+            if next.starts_with("{") { return .Some(j) }
+        }
+        // Unbalanced parens mean the signature continues on later lines.
+        if paren_balance(s) <= 0i64 { return .None }
+    }
+    let n = clean.len()
+    let j = i + 1u64
+    let limit: u64 = if i + 12u64 < n { i + 12u64 } else { n }
+    while j < limit {
+        let t = clean[j]
+        let trim = t.trim()
+        if trim.len() > 0u64 {
+            let fw = first_word(trim)
+            if is_blocked_name(fw) || starts_kw(trim, "fn") || starts_kw(trim, "func") || starts_kw(trim, "function")
+                || starts_kw(trim, "class") || starts_kw(trim, "struct") || starts_kw(trim, "pub") {
+                return .None
+            }
+            for k in 0..t.len() {
+                let b = t.byte(k)
+                if b == '{' { return .Some(j) }
+                if b == ';' { return .None }
+            }
+        }
+        j += 1u64
+    }
+    .None
+}
+
+priv fn brace_end(clean: Vec<str>, open_line: u64) -> Option<u64> {
+    let depth = 0u64
+    let j = open_line
+    while j < clean.len() {
+        let s = clean[j]
+        for k in 0..s.len() {
+            let b = s.byte(k)
+            if b == '{' {
+                depth += 1u64
+            } else if b == '}' {
+                if depth > 0u64 {
+                    depth -= 1u64
+                    if depth == 0u64 { return .Some(j + 1u64) }
+                }
+            }
+        }
+        j += 1u64
+    }
+    .None
+}
+
+priv fn scan_brace_lang(lang: str, lines: Vec<str>) -> Vec<Definition> {
+    let clean = clean_lines(lang, lines)
+    let defs: Vec<Definition> = []
+    for i in 0..clean.len() {
+        let orig = lines[i].trim()
+        let code = clean[i].trim()
+        if orig.len() == 0u64 || code.len() == 0u64 { continue }
+        match detect_definition(lang, orig.clone(), code.clone()) {
+            .Some((kind, name, explicit)) => {
+                if name.len() == 0u64 { continue }
+                match find_open_line(clean, i, explicit) {
+                    .Some(ol) => match brace_end(clean, ol) {
+                        .Some(el) => {
+                            defs.push(Definition { kind: kind.clone(), name: name.clone(), start_line: i + 1u64, end_line: el })
+                        },
+                        .None => (),
+                    },
+                    .None => (),
+                }
+            },
+            .None => (),
+        }
+    }
+    defs
+}
+
+priv fn py_indent_width(line: str) -> u64 {
+    let w = 0u64
+    let i = 0u64
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == ' ' { w += 1u64 }
+        else if b == '\t' { w += 4u64 }
+        else { break }
+        i += 1u64
+    }
+    w
+}
+
+priv fn scan_python(lines: Vec<str>) -> Vec<Definition> {
+    let clean = clean_lines("py", lines)
+    let defs: Vec<Definition> = []
+    for i in 0..clean.len() {
+        let code = clean[i].trim()
+        if code.len() == 0u64 { continue }
+        let rest: str = code.clone()
+        if starts_kw(code, "async") {
+            rest = after_kw(code, "async") ?? ""
+        }
+        let decl_kind = "function"
+        if starts_kw(rest, "def") {
+            rest = after_kw(rest, "def") ?? ""
+        } else if starts_kw(rest, "class") {
+            rest = after_kw(rest, "class") ?? ""
+            decl_kind = "class"
+        } else {
+            continue
+        }
+        let name = lead_ident(rest)
+        if name.len() == 0u64 { continue }
+        let indent = py_indent_width(lines[i])
+        let end_line = i + 1u64
+        let j = i + 1u64
+        while j < clean.len() {
+            let c = clean[j].trim()
+            if c.len() == 0u64 {
+                j += 1u64
+                continue
+            }
+            if py_indent_width(lines[j]) <= indent { break }
+            end_line = j + 1u64
+            j += 1u64
+        }
+        defs.push(Definition { kind: decl_kind.clone(), name: name.clone(), start_line: i + 1u64, end_line })
+    }
+    defs
+}
+
+/// Builds snapshots and cached definitions for one changed file. Unsupported languages keep
+/// their lines but have no definitions (comments stay quote-only).
+pub fn build_file_context(path: str, old_lines: Vec<str>, new_lines: Vec<str>) -> FileContext {
+    let lang = lang_for_path(path)
+    let old_defs: Vec<Definition> = []
+    let new_defs: Vec<Definition> = []
+    if lang.len() > 0u64 {
+        if lang == "py" {
+            old_defs = scan_python(old_lines)
+            new_defs = scan_python(new_lines)
+        } else {
+            old_defs = scan_brace_lang(lang, old_lines)
+            new_defs = scan_brace_lang(lang, new_lines)
+        }
+    }
+    FileContext {
+        path: path.clone(),
+        lang,
+        old_lines: old_lines.clone(),
+        new_lines: new_lines.clone(),
+        old_defs,
+        new_defs,
+    }
+}
+
+pub fn file_context_index(rv: Review, file: str) -> Option<u64> {
+    for i in 0..rv.contexts.len() {
+        if rv.contexts[i].path == file { return .Some(i) }
+    }
+    .None
+}
+
+priv fn enclosing_def(defs: [Definition], line: u64) -> Option<Definition> {
+    let best: Option<Definition> = .None
+    let best_span: u64 = std.u64.MAX
+    for d in defs {
+        if d.start_line <= line && line <= d.end_line {
+            let span = d.end_line - d.start_line
+            if best is .None || span < best_span {
+                best = .Some(d.clone())
+                best_span = span
+            }
+        }
+    }
+    best
+}
+
+priv fn find_def(defs: [Definition], anchor: SemanticAnchor) -> Option<Definition> {
+    let best: Option<Definition> = .None
+    let best_dist: u64 = std.u64.MAX
+    for d in defs {
+        if d.kind == anchor.node_kind && d.name == anchor.name {
+            let dist = if d.start_line >= anchor.node_start_line {
+                d.start_line - anchor.node_start_line
+            } else {
+                anchor.node_start_line - d.start_line
+            }
+            if best is .None || dist < best_dist {
+                best = .Some(d.clone())
+                best_dist = dist
+            }
+        }
+    }
+    best
+}
+
+priv fn capture_in_context(ctx: FileContext, side: Side, start_line: u64, end_line: u64) -> Option<SemanticAnchor> {
+    if ctx.lang.len() == 0u64 || start_line == 0u64 || end_line < start_line { return .None }
+    let line_count: u64 = if side is Side.Old { ctx.old_lines.len() } else { ctx.new_lines.len() }
+    if end_line > line_count { return .None }
+    let def_opt: Option<Definition> = if side is Side.Old {
+        enclosing_def(ctx.old_defs, start_line)
+    } else {
+        enclosing_def(ctx.new_defs, start_line)
+    }
+    let .Some(d) = def_opt else { return .None }
+    if end_line > d.end_line { return .None }
+    .Some(SemanticAnchor {
+        lang: ctx.lang.clone(),
+        node_kind: d.kind.clone(),
+        name: d.name.clone(),
+        node_start_line: d.start_line,
+        node_end_line: d.end_line,
+        start_offset: start_line - d.start_line,
+        end_offset: end_line - d.start_line,
+    })
+}
+
+/// Captures the enclosing definition for a comment range in a review snapshot.
+pub fn capture_anchor_for(rv: Review, file: str, side: Side, start_line: u64, end_line: u64) -> Option<SemanticAnchor> {
+    let ci = match file_context_index(rv, file) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    capture_in_context(rv.contexts[ci], side, start_line, end_line)
+}
+
+/// Recomputes the semantic anchor after a successful relocation (or fills one for an older
+/// quote-only comment). Returns `None` when this line/file cannot produce an anchor.
+pub fn refresh_anchor(rv: Review, c: Comment, start_line: u64, end_line: u64) -> Option<SemanticAnchor> {
+    capture_anchor_for(rv, c.file.clone(), c.side, start_line, end_line)
+}
+
+/// Tries to relocate inside the matching definition from the new snapshot.
+pub fn relocate_semantic(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
+    let a = match c.anchor {
+        .Some(x) => x.clone(),
+        .None => return .None,
+    }
+    let ci = match file_context_index(rv, c.file.clone()) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let ctx = rv.contexts[ci]
+    if ctx.lang.len() == 0u64 || ctx.lang != a.lang { return .None }
+    let def_opt: Option<Definition> = if c.side is Side.Old {
+        find_def(ctx.old_defs, a.clone())
+    } else {
+        find_def(ctx.new_defs, a.clone())
+    }
+    let .Some(d) = def_opt else { return .None }
+    let node_len: u64 = if d.end_line >= d.start_line { d.end_line - d.start_line } else { 0u64 }
+    let s_off: u64 = if a.start_offset > node_len { node_len } else { a.start_offset }
+    let e_off: u64 = if a.end_offset > node_len { node_len } else { a.end_offset }
+    let new_start: u64 = d.start_line + s_off
+    let new_end: u64 = d.start_line + e_off
+    if new_end < new_start { new_end = new_start }
+    let fi = match file_index(rv, c.file.clone()) {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let fp = rv.files[fi]
+    let i = fp.row_start
+    while i < fp.row_end {
+        match rv.rows[i].anchor() {
+            .Some((s, ln)) => {
+                if s == c.side && ln == new_start {
+                    return .Some((i, new_start, new_end))
+                }
+            },
+            .None => (),
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Index of the file patch for `file` in `rv`, if present.
+pub fn file_index(rv: Review, file: str) -> Option<u64> {
+    for i in 0..rv.files.len() {
+        if rv.files[i].path == file { return .Some(i) }
+    }
+    .None
+}

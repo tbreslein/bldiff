@@ -274,10 +274,15 @@ fn relocate_all(mut ui: Ui) {
     ui.comment_rows.clear()
     for i in 0..ui.state.comments.len() {
         let c = ui.state.comments[i].clone()
-        match relocate(ui.review, c) {
+        match relocate(ui.review, c.clone()) {
             .Some((row, sl, el)) => {
                 ui.comment_rows.push(row)
-                ui.state.comments[i] = Comment { start_line: sl, end_line: el, ..c }
+                let refreshed = refresh_anchor(ui.review, c.clone(), sl, el)
+                let anchor: Option<SemanticAnchor> = match refreshed {
+                    .Some(a) => .Some(a),
+                    .None => c.anchor.clone(),
+                }
+                ui.state.comments[i] = Comment { start_line: sl, end_line: el, anchor, ..c }
             },
             .None => ui.comment_rows.push(NO_ROW),
         }
@@ -1081,6 +1086,11 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
         for i in 0..ui.state.comments.len() {
             if ui.state.comments[i].id == edit_id {
                 let c = ui.state.comments[i].clone()
+                let refreshed = capture_anchor_for(ui.review, c.file.clone(), c.side, c.start_line, c.end_line)
+                let anchor: Option<SemanticAnchor> = match refreshed {
+                    .Some(a) => .Some(a),
+                    .None => c.anchor.clone(),
+                }
                 ui.state.comments[i] = Comment {
                     id: c.id,
                     file: c.file.clone(),
@@ -1091,6 +1101,7 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
                     body: body.clone(),
                     quote: c.quote.clone(),
                     sealed: false,
+                    anchor,
                 }
                 found = true
             }
@@ -1107,6 +1118,7 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
     let id: u64 = ui.state.next_id
     let quote: Vec<str> = []
     for q in cp.quote { quote.push(q.clone()) }
+    let anchor = capture_anchor_for(ui.review, cp.file.clone(), cp.side, cp.start_line, cp.end_line)
     let c = Comment {
         id,
         file: cp.file.clone(),
@@ -1117,6 +1129,7 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
         body,
         quote,
         sealed: false,
+        anchor,
     }
     ui.state.next_id = id + 1u64
     ui.state.comments.push(c)

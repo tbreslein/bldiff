@@ -26,8 +26,10 @@ Works today:
   =$EDITOR= hand-off, search, editable/deletable drafts, configurable
   keybinds (including command chains), a command palette, and viewport
   centering. The cursor can land on a whole comment box, which highlights
-  the box and lets you edit or delete drafts. Stale comments stay visible in
-  a bottom section with their location and quote, and are skipped by send.
+  the box and lets you edit or delete drafts. Comments also capture an
+  optional semantic anchor (enclosing function/class/definition) and relocate
+  inside it before falling back to quoted lines; stale comments stay visible
+  in a bottom section with their location and quote, and are skipped by send.
 - Forge sinks: =bldiff submit [--gh|--glab|--tangled]= checks CLI auth,
   remembers the chosen forge in =.git/bldiff/forge=, asks first-time/review
   state/review comment, and posts pending sealed submissions through =gh=,
@@ -49,12 +51,19 @@ Works today:
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
   and an example config.
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): semantic anchors are
-the next task (relocation is quote-only for now), stale comments cannot be
-re-anchored manually yet, sealed comments are immutable (drafts can be
+Semantic anchors cover common brace languages (TypeScript/JavaScript, Rust,
+Go, C/C++, Java/Kotlin/Swift/C#/PHP/Scala/Dart/Zig, Blood) and Python
+functions/classes. Unsupported file types, top-level lines, parse failures,
+renamed/removed symbols, and ranges that span nodes fall back to quote
+relocation. Blood 0.0.25's =pkg/tree_sitter= ships no pre-extracted grammar
+tables, so the current extractor is a small dependency-free structural scanner
+behind a parser-agnostic anchor schema (see DESIGN §4).
+
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments cannot
+be re-anchored manually yet, sealed comments are immutable (drafts can be
 edited/deleted), Tangled CLI comments are top-level (no inline/threaded PR
-comments yet), and GitLab draft posting is not retry-idempotent after a
-midway failure.
+comments yet), and GitLab draft posting is not retry-idempotent after a midway
+failure.
 
 * Requirements
 
@@ -103,7 +112,8 @@ The loop:
    (or =--json=): it applies each =[todo]= and answers each =[question]=
    without changing code for it. Re-running =wait= blocks again.
 5. The agent edits again; bldiff shows a dirty badge. =r= reloads and
-   relocates comments by their quoted lines.
+   relocates comments inside their enclosing semantic node when possible,
+   otherwise by their quoted lines.
 6. Optionally, =bldiff submit= posts the next pending sealed submission to
    the configured forge PR/MR (asking for the forge on first use, and for a
    review state/comment on GitHub/GitLab).
@@ -306,7 +316,9 @@ notes on retry.
 Everything is local to the checkout, inside the worktree's git dir
 (=<git-dir>/bldiff/=; a linked worktree gets its own):
 
-- =branches/<branch-key>.json= — drafts + sealed comments for the branch;
+- =branches/<branch-key>.json= — drafts + sealed comments for the branch
+  (comments may carry an optional =anchor= object; older files without it
+  decode and relocate by quote);
 - =forge= — persisted forge choice (=gh=, =glab=, or =tangled=);
 - =submissions/<id>.json= — immutable submissions (JSON source of truth for
   =wait --json= and later forge submission);
@@ -325,9 +337,12 @@ blood lint
 blood build -o bldiff
 #+end_src
 
-The suite covers markdown rendering, JSON round-trips, submission sealing and
-consumer cursors, git scope loading against a temporary repository, quote
-relocation, wrapping/caret placement, search and navigation prefixes,
+The suite covers markdown rendering, JSON round-trips (including old comment
+JSON without semantic fields), submission sealing and consumer cursors, git
+scope loading against a temporary repository, semantic-anchor capture/relocation
+(shifted lines, renamed symbols, old/new sides, ranges, Python, unsupported
+types, parse failures) with quote fallback, wrapping/caret placement, search
+and navigation prefixes,
 comment-box selection, draft edit/delete/clear, stale-comment visibility and
 send skipping, centering, configurable
 keybind chains and the command palette/keybind list, the readline helper and
@@ -340,8 +355,9 @@ headlessly through =Ui=.
 
 | File | Role |
 |------+------|
-| =model.blood= | comment/submission types, markdown renderer |
-| =repo.blood= | git scopes, row building, relocation, commit/branch lists |
+| =model.blood= | comment/submission types, semantic anchor schema, markdown renderer |
+| =anchor.blood= | per-file snapshots, structural definition scanner, semantic relocation |
+| =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
 | =config.blood= | config discovery, =[colors]=, and =[keys]= parsing |

@@ -16,6 +16,19 @@ pub enum Side {
     New
 }
 
+/// Optional semantic location inside an enclosing definition (function/class/etc.) on one
+/// snapshot. Line numbers are 1-based; offsets are 0-based lines from the node start.
+@derive(std.Json, std.Eq, std.Show)
+pub struct SemanticAnchor {
+    pub lang: str = ""
+    pub node_kind: str = ""
+    pub name: str = ""
+    pub node_start_line: u64 = 0u64
+    pub node_end_line: u64 = 0u64
+    pub start_offset: u64 = 0u64
+    pub end_offset: u64 = 0u64
+}
+
 /// One review comment anchored to a line or line range of one file.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Comment {
@@ -31,6 +44,10 @@ pub struct Comment {
     pub quote: Vec<str>
     /// True once the comment has been sealed into a submission.
     pub sealed: bool
+    /// Additive semantic metadata. Missing in older state/submissions decodes to `.None` and
+    /// keeps those comments quote-only.
+    @std.Json(omit_empty: true)
+    pub anchor: Option<SemanticAnchor> = .None
 }
 
 /// The per-branch draft store.

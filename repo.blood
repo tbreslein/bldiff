@@ -74,6 +74,9 @@ pub struct Review {
     pub summary: str
     pub files: Vec<FilePatch>
     pub rows: Vec<Row>
+    /// Per-file old/new snapshots and cached definitions for semantic anchors (only for
+    /// changed files in supported languages).
+    pub contexts: Vec<FileContext> = []
 }
 
 /// Splits file bytes into lines the way `pkg/diff` counts them: a trailing newline ends the last
@@ -177,15 +180,18 @@ pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64
 pub struct Assembler {
     pub files: Vec<FilePatch>
     pub rows: Vec<Row>
+    pub contexts: Vec<FileContext>
 }
 
-pub fn Assembler.new() -> Assembler { Assembler { files: [], rows: [] } }
+pub fn Assembler.new() -> Assembler { Assembler { files: [], rows: [], contexts: [] } }
 
 /// Adds one changed file. Unchanged files (no hunks) are skipped.
 pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u8], new_data: [u8]) {
     let fi: u64 = a.files.len()
     let built = build_patch(old_data, new_data, fi, 3u64)
     if !built.changed { return }
+    let ctx = build_file_context(path.clone(), split_lines(old_data), split_lines(new_data))
+    if ctx.lang.len() > 0u64 { a.contexts.push(ctx) }
     let start: u64 = a.rows.len()
     a.rows.push(Row {
         kind: RowKind.FileHeader,
@@ -371,6 +377,7 @@ pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs } fails
         summary,
         files: a.files,
         rows: a.rows,
+        contexts: a.contexts,
     }
 }
 
@@ -392,13 +399,21 @@ priv fn scope_labels(scope: Scope, head_short: str) -> (str, str, str) {
     }
 }
 
-/// Re-anchors a comment on a freshly loaded review by matching its quoted lines.
-/// Returns the row index and refreshed line numbers when found, or `None` (stale).
+/// Re-anchors a comment on a freshly loaded review: first inside the matching semantic node,
+/// then by matching its quoted lines. Returns the row index and refreshed line numbers when
+/// found, or `None` (stale).
 pub fn relocate(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
+    match relocate_semantic(rv, c.clone()) {
+        .Some(hit) => return .Some(hit),
+        .None => (),
+    }
+    relocate_quote(rv, c)
+}
+
+/// Quote-backed relocation fallback (also the whole behavior for old comments without an anchor).
+pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     if c.quote.len() == 0u64 { return .None }
-    let fi: Option<u64> = for i in 0..rv.files.len() {
-        if rv.files[i].path == c.file { break .Some(i) }
-    } else { .None }
+    let fi: Option<u64> = file_index(rv, c.file.clone())
     let .Some(f) = fi else { return .None }
     let fp = rv.files[f]
     let last: str = c.quote[c.quote.len() - 1u64]

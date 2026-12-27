@@ -82,4 +82,45 @@ test "submission json roundtrips" {
     assert back.comments[0].kind == Kind.Todo
     assert back.comments[0].sealed
     assert back.comments[0].quote.len() == 2u64
+    assert back.comments[0].anchor is .None
+}
+
+test "old state and submission json without anchor decode as quote-only" {
+    let raw_state = "{\"next_id\":2,\"comments\":[{\"id\":1,\"file\":\"src/a.ts\",\"side\":\"New\",\"start_line\":1,\"end_line\":1,\"kind\":\"Todo\",\"body\":\"old\",\"quote\":[\"const x = 1\"],\"sealed\":false}]}"
+    let st = std.json.decode<StateData>(raw_state)?
+    assert st.next_id == 2u64
+    assert st.comments.len() == 1u64
+    assert st.comments[0].anchor is .None
+    let raw_sub = "{\"id\":1,\"branch\":\"main\",\"base\":\"HEAD\",\"head\":\"abc\",\"head_short\":\"abc\",\"comments\":[{\"id\":1,\"file\":\"src/a.ts\",\"side\":\"Old\",\"start_line\":2,\"end_line\":2,\"kind\":\"Question\",\"body\":\"old sealed\",\"quote\":[\"return x\"],\"sealed\":true}]}"
+    let sub = std.json.decode<Submission>(raw_sub)?
+    assert sub.comments.len() == 1u64
+    assert sub.comments[0].side == Side.Old
+    assert sub.comments[0].sealed
+    assert sub.comments[0].anchor is .None
+}
+
+test "semantic anchor json roundtrips and plain comments omit the field" {
+    let plain = c_todo()
+    let plain_text = std.json.encode(plain)
+    assert !plain_text.contains("\"anchor\"")
+    let with_anchor = Comment {
+        anchor: .Some(SemanticAnchor {
+            lang: "ts".clone(),
+            node_kind: "function".clone(),
+            name: "handle".clone(),
+            node_start_line: 40u64,
+            node_end_line: 50u64,
+            start_offset: 2u64,
+            end_offset: 4u64,
+        }),
+        ..c_todo()
+    }
+    let text = std.json.encode(with_anchor)
+    assert text.contains("\"anchor\"")
+    let back = std.json.decode<Comment>(text)?
+    assert back.anchor is .Some(_)
+    let a = back.anchor ?? SemanticAnchor {}
+    assert a.lang == "ts" && a.node_kind == "function" && a.name == "handle"
+    assert a.node_start_line == 40u64 && a.node_end_line == 50u64
+    assert a.start_offset == 2u64 && a.end_offset == 4u64
 }

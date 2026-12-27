@@ -1,0 +1,215 @@
+namespace bldiff
+
+priv fn lines_of(text: str) -> Vec<str> {
+    let b: [u8] = std.bytes.of_str(text)
+    split_lines(b)
+}
+
+priv fn review_for(path: str, old_text: str, new_text: str) -> Review {
+    let old_b: [u8] = std.bytes.of_str(old_text)
+    let new_b: [u8] = std.bytes.of_str(new_text)
+    let built = build_patch(old_b, new_b, 0u64, 3u64)
+    let ctx = build_file_context(path, lines_of(old_text.clone()), lines_of(new_text.clone()))
+    let contexts: Vec<FileContext> = []
+    if ctx.lang.len() > 0u64 { contexts.push(ctx) }
+    let file = FilePatch {
+        path: path.clone(),
+        status: "modified",
+        added: built.added,
+        deleted: built.deleted,
+        row_start: 0u64,
+        row_end: built.rows.len(),
+    }
+    Review {
+        branch: "main",
+        base: "HEAD",
+        head: "worktree",
+        head_short: "abc1234",
+        summary: "uncommitted",
+        files: [file],
+        rows: built.rows,
+        contexts,
+    }
+}
+
+priv fn anchor_run_git(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let out: std.sys.Output = try { std.sys.Process.run_status(cmd)? } catch { _ => { assert false; return } }
+    match out.status {
+        std.sys.Exit.Code { code } => { if code != 0u8 { assert false } },
+        _ => assert false,
+    }
+}
+
+priv fn comment_at(id: u64, file: str, side: Side, start: u64, end: u64, quote: Vec<str>, anchor: Option<SemanticAnchor>) -> Comment {
+    Comment {
+        id,
+        file: file.clone(),
+        side,
+        start_line: start,
+        end_line: end,
+        kind: Kind.Todo,
+        body: "note",
+        quote: quote.clone(),
+        sealed: false,
+        anchor: anchor.clone(),
+    }
+}
+
+test "semantic anchor captures enclosing function and relocates after shift and quote edit" {
+    let path = "src/math.ts"
+    let v1 = "export function add(a, b) {\n  const sum = a + b\n  return sum\n}\n"
+    let rv1 = review_for(path, "", v1)
+    let a = capture_anchor_for(rv1, path, Side.New, 2u64, 2u64)
+    assert a is .Some(_)
+    let anchor = a ?? SemanticAnchor {}
+    assert anchor.lang == "ts" && anchor.node_kind == "function" && anchor.name == "add"
+    assert anchor.node_start_line == 1u64 && anchor.node_end_line == 4u64
+    assert anchor.start_offset == 1u64 && anchor.end_offset == 1u64
+
+    let v2 = "// header\n// extra\nexport function add(a, b) {\n  const total = a + b\n  return total\n}\n"
+    let rv2 = review_for(path, v1, v2)
+    assert rv2.contexts.len() == 1u64
+    assert rv2.contexts[0].new_defs.len() == 1u64
+    // Quote changed, so only the semantic anchor can find line 4.
+    let c = comment_at(1u64, path, Side.New, 2u64, 2u64, ["  const sum = a + b".clone()], a)
+    let hit = relocate(rv2, c.clone())
+    assert hit is .Some(_)
+    let (row, sl, el) = hit ?? (0u64, 0u64, 0u64)
+    assert sl == 4u64 && el == 4u64
+    assert rv2.rows[row].text == "  const total = a + b"
+    let refreshed = refresh_anchor(rv2, c, sl, el)
+    assert refreshed is .Some(_)
+    let ra = refreshed ?? SemanticAnchor {}
+    assert ra.node_start_line == 3u64 && ra.node_end_line == 6u64
+    assert ra.start_offset == 1u64
+}
+
+test "renamed or removed symbol falls back to quote, then goes stale" {
+    let path = "src/math.ts"
+    let v1 = "function add(a, b) {\n  const sum = a + b\n  return sum\n}\n"
+    let rv1 = review_for(path, "", v1)
+    let a = capture_anchor_for(rv1, path, Side.New, 2u64, 2u64)
+    let c = comment_at(1u64, path, Side.New, 2u64, 2u64, ["  const sum = a + b".clone()], a)
+    // Renamed function, quoted line still present -> quote fallback wins.
+    let v2 = "// moved\nfunction addNumbers(a, b) {\n  const sum = a + b\n  return sum\n}\n"
+    let rv2 = review_for(path, v1, v2)
+    let hit = relocate(rv2, c.clone())
+    assert hit is .Some(_)
+    let (_, sl, el) = hit ?? (0u64, 0u64, 0u64)
+    assert sl == 3u64 && el == 3u64
+    // Renamed and quote changed -> stale.
+    let v3 = "function addNumbers(a, b) {\n  const total = a + b\n  return total\n}\n"
+    let rv3 = review_for(path, v1, v3)
+    assert relocate(rv3, c) is .None
+}
+
+test "unsupported, top-level, parse failure, and node-spanning ranges fall back to quote or none" {
+    // Unsupported extension: no context/definition, quote still works.
+    let txt = "function add() {\n  const x = 1\n}\n"
+    let rvt = review_for("notes.txt", "", txt)
+    assert rvt.contexts.len() == 0u64
+    assert capture_anchor_for(rvt, "notes.txt", Side.New, 2u64, 2u64) is .None
+    let ct = comment_at(1u64, "notes.txt", Side.New, 2u64, 2u64, ["  const x = 1".clone()], .None)
+    assert relocate(rvt, ct) is .Some(_)
+
+    // Top-level line in a supported language has no enclosing definition.
+    let path = "src/a.ts"
+    let top = "// top level\nfunction f() {\n  return 1\n}\n// after\n"
+    let rvtop = review_for(path, "", top)
+    assert capture_anchor_for(rvtop, path, Side.New, 1u64, 1u64) is .None
+    // A range that starts inside f and ends outside it is not semantically anchored.
+    assert capture_anchor_for(rvtop, path, Side.New, 3u64, 5u64) is .None
+    assert capture_anchor_for(rvtop, path, Side.New, 2u64, 4u64) is .Some(_)
+
+    // Unbalanced braces (parse failure): no definition is recorded; quote fallback still works.
+    let broken = "function broken() {\n  const x = 1\n"
+    let rvb = review_for(path, "", broken)
+    assert rvb.contexts.len() == 1u64
+    assert rvb.contexts[0].new_defs.len() == 0u64
+    assert capture_anchor_for(rvb, path, Side.New, 2u64, 2u64) is .None
+    let cb = comment_at(2u64, path, Side.New, 2u64, 2u64, ["  const x = 1".clone()], .None)
+    assert relocate(rvb, cb) is .Some(_)
+}
+
+test "ranges and old-side comments relocate semantically; multiple comments share one file context" {
+    let path = "src/math.ts"
+    let v1 = "function add(a, b) {\n  const sum = a + b\n  return sum\n}\n"
+    let rv1 = review_for(path, "", v1)
+    let a_range = capture_anchor_for(rv1, path, Side.New, 2u64, 3u64)
+    let a_line = capture_anchor_for(rv1, path, Side.New, 3u64, 3u64)
+    assert a_range is .Some(_) && a_line is .Some(_)
+
+    let v2 = "// header\n// extra\nfunction add(a, b) {\n  const total = a + b\n  return total\n}\n"
+    let rv2 = review_for(path, v1, v2)
+    assert rv2.contexts.len() == 1u64
+    let c_range = comment_at(1u64, path, Side.New, 2u64, 3u64, ["  const sum = a + b".clone()], a_range)
+    let c_line = comment_at(2u64, path, Side.New, 3u64, 3u64, ["  return sum".clone()], a_line)
+    let h1 = relocate(rv2, c_range)
+    assert h1 is .Some(_)
+    let (_, s1, e1) = h1 ?? (0u64, 0u64, 0u64)
+    assert s1 == 4u64 && e1 == 5u64
+    let h2 = relocate(rv2, c_line)
+    assert h2 is .Some(_)
+    let (_, s2, e2) = h2 ?? (0u64, 0u64, 0u64)
+    assert s2 == 5u64 && e2 == 5u64
+
+    // Old side: anchor came from an older old snapshot; the current old side shifted down.
+    let old0 = "function add(a, b) {\n  const sum = a + b\n  return sum\n}\n"
+    let rv_old0 = review_for(path, old0, "// changed\n")
+    let a_old = capture_anchor_for(rv_old0, path, Side.Old, 2u64, 2u64)
+    assert a_old is .Some(_)
+    let old_now = "// old header\n// old note\nfunction add(a, b) {\n  const sum = a + b\n  return sum\n}\n"
+    let new_now = "// old header\n// old note\nfunction add(a, b) {\n  const total = a + b\n  return total\n}\n"
+    let rv_old = review_for(path, old_now, new_now)
+    let c_old = comment_at(3u64, path, Side.Old, 2u64, 2u64, ["  const sum = a + b".clone()], a_old)
+    let hold = relocate(rv_old, c_old)
+    assert hold is .Some(_)
+    let (_, so, eo) = hold ?? (0u64, 0u64, 0u64)
+    assert so == 4u64 && eo == 4u64
+}
+
+test "python function definitions anchor and relocate" {
+    let path = "scripts/tool.py"
+    let v1 = "def add(a, b):\n    total = a + b\n    return total\n"
+    let rv1 = review_for(path, "", v1)
+    let a = capture_anchor_for(rv1, path, Side.New, 2u64, 2u64)
+    assert a is .Some(_)
+    let anchor = a ?? SemanticAnchor {}
+    assert anchor.lang == "py" && anchor.node_kind == "function" && anchor.name == "add"
+    assert anchor.node_start_line == 1u64 && anchor.node_end_line == 3u64
+    let v2 = "# header\ndef add(a, b):\n    subtotal = a + b\n    return subtotal + 1\n"
+    let rv2 = review_for(path, v1, v2)
+    let c = comment_at(1u64, path, Side.New, 2u64, 2u64, ["    total = a + b".clone()], a)
+    let hit = relocate(rv2, c)
+    assert hit is .Some(_)
+    let (_, sl, el) = hit ?? (0u64, 0u64, 0u64)
+    assert sl == 3u64 && el == 3u64
+}
+
+test "load_review captures contexts once per changed supported file" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-anchor")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        anchor_run_git(root, ["init", "-q", "-b", "main"])
+        anchor_run_git(root, ["config", "user.email", "t@example.test"])
+        anchor_run_git(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "app.ts"), "function add(a, b) {\n  return a + b\n}\n")? } catch { _ => assert false }
+        let _ = try { std.sys.write_text(std.path.join(root, "notes.txt"), "one\n")? } catch { _ => assert false }
+        anchor_run_git(root, ["add", "-A"])
+        anchor_run_git(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(std.path.join(root, "app.ts"), "// shift\nfunction add(a, b) {\n  return a + b + 1\n}\n")? } catch { _ => assert false }
+        let _ = try { std.sys.write_text(std.path.join(root, "notes.txt"), "two\n")? } catch { _ => assert false }
+        let rv = load_review(root, Scope.default())?
+        assert rv.files.len() == 2u64
+        assert rv.contexts.len() == 1u64
+        assert rv.contexts[0].path == "app.ts"
+        assert rv.contexts[0].new_defs.len() == 1u64
+        assert rv.contexts[0].new_defs[0].name == "add"
+        assert rv.contexts[0].old_lines.len() == 3u64
+        assert rv.contexts[0].new_lines.len() == 4u64
+    }
+}
