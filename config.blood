@@ -365,6 +365,15 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                 s.cxx = unquote(val.clone())
             } else if key == "auto_install" {
                 s.auto_install = parse_string_array(val.clone())
+            } else if key == "auto_update" {
+                let v = val.trim().clone()
+                if v.len() > 0u64 && v.byte(0u64) == '[' {
+                    s.auto_update_all = false
+                    s.auto_update = parse_string_array(v)
+                } else if unquote(v.clone()) == "all_installed" {
+                    s.auto_update_all = true
+                    s.auto_update = []
+                }
             }
         } else if std.text.starts_with(section.clone(), "grammars.") && section.len() > 9u64 {
             let gname: str = section[9u64..].trim().clone()

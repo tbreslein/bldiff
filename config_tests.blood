@@ -124,6 +124,14 @@ types = [".Mini", "mini2"]
     let g: GrammarSettings = parse_grammar_settings(text)
     assert !g.enabled && g.ask_install
     assert g.auto_install.len() == 2u64 && g.auto_install[0] == "python" && g.auto_install[1] == "mini"
+    assert !g.auto_update_all && g.auto_update.len() == 0u64
+    let upd_all: GrammarSettings = parse_grammar_settings("[treesitter]\nauto_update = \"all_installed\"\n")
+    assert upd_all.auto_update_all && upd_all.auto_update.len() == 0u64
+    let upd_list: GrammarSettings = parse_grammar_settings("[treesitter]\nauto_update = [\"python\", \"mini\"]\n")
+    assert !upd_list.auto_update_all && upd_list.auto_update.len() == 2u64
+    assert upd_list.auto_update[0] == "python" && upd_list.auto_update[1] == "mini"
+    let upd_off: GrammarSettings = parse_grammar_settings("[treesitter]\nauto_update = []\n")
+    assert !upd_off.auto_update_all && upd_off.auto_update.len() == 0u64
     assert g.git == "/opt/tools/git" && g.cc == "/opt/tools/clang" && g.cxx == "/opt/tools/clang++"
     assert g.sources.len() == 1u64
     assert g.sources[0].name == "mini"
@@ -143,6 +151,7 @@ test "example config lists all builtin grammar sources and loads treesitter defa
         let loaded = load_config_at("example-config/bldiff.toml")
         let cfg = loaded ?? default_config()
         assert cfg.grammar.enabled && !cfg.grammar.ask_install
+        assert !cfg.grammar.auto_update_all && cfg.grammar.auto_update.len() == 0u64
         assert cfg.grammar.sources.len() >= names.len()
         let py = cfg.grammar.source_for("python".clone())
         assert py is .Some(_)

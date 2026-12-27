@@ -338,6 +338,18 @@ test "grammar update rebuilds installed grammars and reports errors" {
         let settings = GrammarSettings { sources: [source_cfg.clone()] }
         let installed = grammar_install_with("mini".clone(), cache.clone(), settings.clone())
         assert installed.ok
+        // auto_update: default empty list is off; named list updates installed matches;
+        // "all_installed" updates everything; disabled skips.
+        let auto_off = GrammarSettings { sources: [source_cfg.clone()] }
+        assert auto_update_grammars(auto_off, cache.clone()).len() == 0u64
+        let auto_named = GrammarSettings { sources: [source_cfg.clone()], auto_update: ["mini".clone(), "missing".clone()] }
+        let named_msgs = auto_update_grammars(auto_named, cache.clone())
+        assert named_msgs.len() == 1u64 && named_msgs[0].contains("updated mini")
+        let auto_all = GrammarSettings { sources: [source_cfg.clone()], auto_update_all: true }
+        let all_msgs = auto_update_grammars(auto_all, cache.clone())
+        assert all_msgs.len() == 1u64 && all_msgs[0].contains("updated mini")
+        let auto_disabled = GrammarSettings { enabled: false, sources: [source_cfg.clone()], auto_update_all: true }
+        assert auto_update_grammars(auto_disabled, cache.clone()).len() == 0u64
         // Update from config source.
         let up1 = grammar_update(settings.clone(), cache.clone(), [])
         assert up1.ok && up1.updated.len() == 1u64 && up1.updated[0] == "updated mini"

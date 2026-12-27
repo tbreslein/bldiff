@@ -208,10 +208,19 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         grammar_prompts: [],
     }
     let auto_msgs: Vec<str> = []
-    if grammar.enabled && grammar.auto_install.len() > 0u64 {
+    let has_auto: bool = grammar.enabled
+        && (grammar.auto_install.len() > 0u64 || grammar.auto_update_all || grammar.auto_update.len() > 0u64)
+    if has_auto {
         match grammar_cache_root() {
-            .Some(cache_root) => auto_msgs = auto_install_grammars(grammar.clone(), cache_root),
-            .None => auto_msgs.push("no grammar cache directory for auto_install".clone()),
+            .Some(cache_root) => {
+                let upd_msgs = auto_update_grammars(grammar.clone(), cache_root.clone())
+                for m in upd_msgs { auto_msgs.push(m.clone()) }
+                if grammar.auto_install.len() > 0u64 {
+                    let inst_msgs = auto_install_grammars(grammar.clone(), cache_root)
+                    for m in inst_msgs { auto_msgs.push(m.clone()) }
+                }
+            },
+            .None => auto_msgs.push("no grammar cache directory for auto_update/auto_install".clone()),
         }
     }
     reload(mut ui)

@@ -30,6 +30,8 @@ reply_indent = 4
 enabled = true
 # Installed on TUI startup when missing (names come from [grammars.*] or builtins).
 auto_install = []
+# Rebuilt on TUI startup: [] (default) = off, "all_installed", or ["python", ...].
+auto_update = []
 # Ask before installing a configured grammar when a review file needs it.
 ask_install = false
 # Runtime tool paths; empty means auto-discover ($CC/BLOOD_CC or cc/clang/gcc,

@@ -54,6 +54,10 @@ pub struct GrammarTools {
 pub struct GrammarSettings {
     pub enabled: bool = true
     pub auto_install: Vec<str> = []
+    /// `auto_update = "all_installed"` sets this; default false.
+    pub auto_update_all: bool = false
+    /// `auto_update = ["python", ...]` explicit installed grammars; empty = off.
+    pub auto_update: Vec<str> = []
     pub ask_install: bool = false
     pub git: str = ""
     pub cc: str = ""
@@ -1022,6 +1026,39 @@ priv fn update_one(meta: GrammarMeta, cache_root: str, settings: GrammarSettings
         error: "no update source recorded for '${meta.name}' — reinstall it with bldiff grammar install",
         installed,
     }
+}
+
+priv fn installed_has_grammar(installed: [GrammarMeta], name: str) -> bool {
+    let known = find_known(name.clone())
+    let expected = match known {
+        .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
+        .None => name.clone(),
+    }
+    for g in installed {
+        if g.name == name || g.name == expected || g.origin_name == name { return true }
+    }
+    false
+}
+
+/// Auto-update hook for `[treesitter] auto_update`: all installed grammars for
+/// `"all_installed"`, explicit installed names for a list, nothing for empty/default.
+/// Missing names in an explicit list are skipped (auto_install can add them).
+pub fn auto_update_grammars(settings: GrammarSettings, cache_root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let msgs: Vec<str> = []
+    if !settings.enabled { return msgs }
+    if !settings.auto_update_all && settings.auto_update.len() == 0u64 { return msgs }
+    let installed = installed_grammars(cache_root.clone())
+    let requested: Vec<str> = []
+    if !settings.auto_update_all {
+        for name in settings.auto_update {
+            if installed_has_grammar(installed, name.clone()) { requested.push(name.clone()) }
+        }
+        if requested.len() == 0u64 { return msgs }
+    }
+    let outcome = grammar_update(settings, cache_root, requested)
+    for line in outcome.updated { msgs.push(line.clone()) }
+    for err in outcome.errors { msgs.push(err.clone()) }
+    msgs
 }
 
 /// Updates installed grammars (`requested` empty = all): rebuilds from the current config

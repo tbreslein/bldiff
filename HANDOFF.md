@@ -80,6 +80,7 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `ipc.blood` — per-repo Unix socket (`show`, `next`, `ping`).
 - `config.blood` + `config_tests.blood` — TOML-subset config: `[colors]`,
   `[keys]`, `[ui]`, `[treesitter]` (`enabled` default true, `auto_install`,
+  `auto_update` default `[]` off / `"all_installed"` / list,
   `ask_install` default false, `git`/`cc`/`cxx` paths), and
   `[grammars.<name>]` (`source` repo URL/local path, `path`, `ref`, `types`).
   `parse_grammar_settings` + `grammar_section_names`; example-config drift
@@ -93,8 +94,9 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `app.blood` + `app_tests.blood` — `Ui` (has `grammar: GrammarSettings`
   default and `grammar_prompts: Vec<str>` default), key dispatch,
   palette/pickers, drafts/stale comments, semantic anchor capture/refresh.
-  `open(..., grammar = default)` runs configured `auto_install` once before
-  reload; `reload` uses `load_review_with(..., ui.grammar.enabled)` and calls
+  `open(..., grammar = default)` runs configured `auto_update` then
+  `auto_install` once before reload; `reload` uses
+  `load_review_with(..., ui.grammar.enabled)` and calls
   `maybe_ask_grammar` (yes/no `PickKind.GrammarInstall` prompt; skip recorded
   in `grammar_prompts`); `choose_picker` installs via `grammar_install_with`
   and reloads. `open`, `reload`, `on_key`, dispatch helpers and pickers need

@@ -252,16 +252,21 @@ bldiff grammar remove python
   Each grammar has its own directory with =plugin.so= (or =.dylib= on macOS)
   and =meta.json= (=name=, =symbol=, =file_types=, =source=).
 - Configurable in =bldiff.toml= (see Configuration): =[treesitter] enabled=
-  (default =true=; =false= disables parsing/enrichment/auto-install/prompts
-  and keeps the built-in scanner), =auto_install = ["python", ...]= (installed
-  on TUI startup when missing), =ask_install = true= (default =false=; asks
-  yes/no in the TUI when a review file's extension has a configured fetch but
-  no installed grammar; skipping remembers the choice for the session), and
-  runtime tool paths =git=, =cc=, =cxx= (empty = auto-discover =git=,
-  =$CC=/=BLOOD_CC=/cc/clang/gcc=, =$CXX=/c++/clang++/g++=). Per-grammar
-  =[grammars.<name>] source = "repo-url-or-local-path"=, optional =path =
-  "subdir/in/repo"= (default ="."=), =ref = "tag-or-branch"=, and optional
-  =types = ["ext", ...]= drive =install=, =auto_install=, and prompts.
+  (default =true=; =false= disables parsing/enrichment/auto-update/
+  auto-install/prompts and keeps the built-in scanner), =auto_install =
+  ["python", ...]= (installed on TUI startup when missing), =auto_update=
+  (=[]= default off, =["python", ...]= rebuilds those installed grammars on
+  TUI startup, or =\"all_installed\"= rebuilds every installed grammar;
+  missing names in an explicit list are skipped for =auto_install= to add),
+  =ask_install = true= (default =false=; asks yes/no in the TUI when a review
+  file's extension has a configured fetch but no installed grammar; skipping
+  remembers the choice for the session), and runtime tool paths =git=, =cc=,
+  =cxx= (empty = auto-discover =git=, =$CC=/=BLOOD_CC=/cc/clang/gcc=,
+  =$CXX=/c++/clang++/g++=). Per-grammar =[grammars.<name>] source =
+  "repo-url-or-local-path"=, optional =path = "subdir/in/repo"= (default
+  ="."=), =ref = "tag-or-branch"=, and optional =types = ["ext", ...]= drive
+  =install=, =auto_install=, and prompts. Startup order is auto_update then
+  auto_install.
 - Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
   mismatch, parse error, or unmatched extension all fall back silently to the
   built-in structural scanner and quote relocation. Install/compile failures
@@ -349,6 +354,7 @@ The =[treesitter]= table configures optional grammar plugins:
 [treesitter]
 enabled = true              # false = built-in structural scanner only
 auto_install = ["python"]   # installed on TUI startup if missing (default [])
+auto_update = []            # [] off; "all_installed"; or ["python", ...]
 ask_install = false         # ask before installing a configured missing grammar
 git = ""                    # tool path; empty = auto-discover
 cc = ""                     # C compiler path; empty = $CC / cc / clang / gcc

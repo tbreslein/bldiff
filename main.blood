@@ -37,7 +37,8 @@ fn grammar_usage() -> str {
     s.push("\n")
     s.push("Installed grammars live in $$BLDIFF_GRAMMAR_DIR, $$XDG_DATA_HOME/bldiff/grammars,\n")
     s.push("or ~/.local/share/bldiff/grammars. Config: [treesitter] enabled, auto_install,\n")
-    s.push("ask_install, git, cc, cxx; [grammars.<name>] source, path, ref, types.\n")
+    s.push("auto_update ([] off / \"all_installed\" / list), ask_install, git, cc, cxx;\n")
+    s.push("[grammars.<name>] source, path, ref, types.\n")
     s.push("Missing grammars/tools never break the TUI: bldiff falls back to its built-in\n")
     s.push("structural scanner and quote anchors.\n")
     s
