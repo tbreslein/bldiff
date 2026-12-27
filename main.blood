@@ -1,7 +1,7 @@
 /// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `wait`.
 namespace bldiff
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.2.1"
 
 fn usage() -> str {
     let s = "bldiff ${VERSION} — Blood Line Diff\n"

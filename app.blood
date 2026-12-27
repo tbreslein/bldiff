@@ -199,8 +199,14 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs } {
             } else {
                 match ui.cursor_comment {
                     .Some(k) => {
-                        if k < ui.comment_rows.len() && ui.comment_rows[k] != NO_ROW {
-                            ui.cursor = ui.comment_rows[k]
+                        if k < ui.comment_rows.len() && k < ui.state.comments.len() {
+                            if ui.comment_rows[k] != NO_ROW {
+                                ui.cursor = ui.comment_rows[k]
+                            } else if ui.review.rows.len() > 0u64 {
+                                ui.cursor = ui.review.rows.len() - 1u64
+                            } else {
+                                ui.cursor = 0u64
+                            }
                         } else {
                             ui.cursor_comment = .None
                             if ui.cursor >= ui.review.rows.len() { ui.cursor = ui.review.rows.len() - 1u64 }
@@ -367,7 +373,35 @@ pub fn wrap_chunks(text: str, first_w_in: u64, rest_w_in: u64, caret: u64) -> Ve
     out
 }
 
-/// Flattens the review plus in-place comment boxes and composer into display lines.
+fn comment_class(c: Comment) -> VClass {
+    if c.sealed {
+        VClass.CommentSealed
+    } else if c.kind is Kind.Question {
+        VClass.CommentAsk
+    } else {
+        VClass.CommentTodo
+    }
+}
+
+fn append_composer_lines(mut out: Vec<VLine>, cp: Composer, body_w: u64) {
+    let txt: str = cp.text.text()
+    let caret: u64 = cp.text.caret()
+    let tag: str = "[${cp.kind.tag()}] "
+    let tag_w: u64 = tag.str_width()
+    let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
+    let chunks: Vec<ChunkLine> = wrap_chunks(txt.clone(), first_w, body_w, caret)
+    for j in 0..chunks.len() {
+        let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
+        let ccol: u64 = if chunks[j].caret_col != NO_ROW {
+            chunks[j].caret_col + (if j == 0u64 { tag_w } else { 0u64 })
+        } else {
+            NO_ROW
+        }
+        out.push(VLine { row: NO_ROW, text: content, class: VClass.Composer, cursor_col: ccol, comment: NO_ROW })
+    }
+}
+
+/// Flattens the review plus in-place comment boxes, stale comments, and composer into display lines.
 pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let out: Vec<VLine> = []
     let editing_id: u64 = if ui.input is .Some(cp) { cp.edit_id ?? 0u64 } else { 0u64 }
@@ -397,13 +431,7 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
             if ui.comment_rows[k] == r {
                 let c = ui.state.comments[k]
                 if editing_id != 0u64 && c.id == editing_id { continue }
-                let cls: VClass = if c.sealed {
-                    VClass.CommentSealed
-                } else if c.kind is Kind.Question {
-                    VClass.CommentAsk
-                } else {
-                    VClass.CommentTodo
-                }
+                let cls: VClass = comment_class(c)
                 let tag: str = "[${c.kind.tag()}] "
                 let tag_w: u64 = tag.str_width()
                 let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
@@ -417,20 +445,49 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
         // The open composer box sits under its anchor row, in place.
         if ui.input is .Some(cp) {
             if cp.row == r {
-                let txt: str = cp.text.text()
-                let caret: u64 = cp.text.caret()
-                let tag: str = "[${cp.kind.tag()}] "
-                let tag_w: u64 = tag.str_width()
-                let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
-                let chunks: Vec<ChunkLine> = wrap_chunks(txt.clone(), first_w, body_w, caret)
-                for j in 0..chunks.len() {
-                    let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
-                    let ccol: u64 = if chunks[j].caret_col != NO_ROW {
-                        chunks[j].caret_col + (if j == 0u64 { tag_w } else { 0u64 })
-                    } else {
-                        NO_ROW
-                    }
-                    out.push(VLine { row: NO_ROW, text: content, class: VClass.Composer, cursor_col: ccol, comment: NO_ROW })
+                append_composer_lines(mut out, cp, body_w)
+            }
+        }
+    }
+    let stale_count: u64 = 0u64
+    for k in 0..ui.state.comments.len() {
+        if ui.comment_rows[k] == NO_ROW { stale_count += 1u64 }
+    }
+    if stale_count > 0u64 {
+        out.push(VLine {
+            row: NO_ROW,
+            text: "stale comments (${stale_count})",
+            class: VClass.Meta,
+            cursor_col: NO_ROW,
+            comment: NO_ROW,
+        })
+        for k in 0..ui.state.comments.len() {
+            if ui.comment_rows[k] != NO_ROW { continue }
+            let c = ui.state.comments[k]
+            if editing_id != 0u64 && c.id == editing_id {
+                if ui.input is .Some(cp) { append_composer_lines(mut out, cp, body_w) }
+                continue
+            }
+            out.push(VLine {
+                row: NO_ROW,
+                text: "stale  ${c.location()}",
+                class: VClass.Meta,
+                cursor_col: NO_ROW,
+                comment: NO_ROW,
+            })
+            let cls: VClass = comment_class(c)
+            let tag: str = "[${c.kind.tag()}] "
+            let tag_w: u64 = tag.str_width()
+            let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
+            let chunks: Vec<ChunkLine> = wrap_chunks(c.body, first_w, body_w, NO_ROW)
+            for j in 0..chunks.len() {
+                let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
+                out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k })
+            }
+            for q in c.quote {
+                let qchunks: Vec<ChunkLine> = wrap_chunks("> ${q}", body_w, body_w, NO_ROW)
+                for qc in qchunks {
+                    out.push(VLine { row: NO_ROW, text: qc.text.clone(), class: cls, cursor_col: NO_ROW, comment: k })
                 }
             }
         }
@@ -453,10 +510,63 @@ fn select_row(mut ui: Ui, row: u64) {
 }
 
 fn select_comment(mut ui: Ui, k: u64) {
-    if k < ui.comment_rows.len() && ui.comment_rows[k] != NO_ROW {
-        ui.cursor = ui.comment_rows[k]
-        ui.cursor_comment = .Some(k)
+    if k >= ui.comment_rows.len() { return }
+    let row: u64 = ui.comment_rows[k]
+    if row != NO_ROW {
+        ui.cursor = row
+    } else if ui.review.rows.len() > 0u64 {
+        ui.cursor = ui.review.rows.len() - 1u64
+    } else {
+        ui.cursor = 0u64
     }
+    ui.cursor_comment = .Some(k)
+}
+
+fn is_stale_comment(ui: Ui, k: u64) -> bool {
+    k < ui.comment_rows.len() && ui.comment_rows[k] == NO_ROW
+}
+
+fn selected_is_stale(ui: Ui) -> bool {
+    let sel: u64 = ui.cursor_comment ?? NO_ROW
+    sel != NO_ROW && sel < ui.comment_rows.len() && ui.comment_rows[sel] == NO_ROW
+}
+
+fn comment_sort_row(ui: Ui, k: u64) -> u64 {
+    if is_stale_comment(ui, k) { ui.review.rows.len() } else { ui.comment_rows[k] }
+}
+
+fn first_stale_comment(ui: Ui) -> Option<u64> {
+    for k in 0..ui.comment_rows.len() {
+        if ui.comment_rows[k] == NO_ROW { return .Some(k) }
+    }
+    .None
+}
+
+fn last_stale_comment(ui: Ui) -> Option<u64> {
+    let found: Option<u64> = .None
+    for k in 0..ui.comment_rows.len() {
+        if ui.comment_rows[k] == NO_ROW { found = .Some(k) }
+    }
+    found
+}
+
+fn next_stale_after(ui: Ui, after: u64) -> Option<u64> {
+    let k = after + 1u64
+    while k < ui.comment_rows.len() {
+        if ui.comment_rows[k] == NO_ROW { return .Some(k) }
+        k += 1u64
+    }
+    .None
+}
+
+fn prev_stale_before(ui: Ui, before: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    let k = 0u64
+    while k < before && k < ui.comment_rows.len() {
+        if ui.comment_rows[k] == NO_ROW { found = .Some(k) }
+        k += 1u64
+    }
+    found
 }
 
 fn first_comment_at(ui: Ui, row: u64) -> Option<u64> {
@@ -495,22 +605,48 @@ fn prev_comment_at(ui: Ui, row: u64, before: u64) -> Option<u64> {
 
 fn move_down(mut ui: Ui) -> bool {
     let n: u64 = ui.review.rows.len()
-    if n == 0u64 { return false }
     match ui.cursor_comment {
         .Some(k) => {
+            if k >= ui.comment_rows.len() {
+                ui.cursor_comment = .None
+                return false
+            }
             let row: u64 = ui.comment_rows[k]
-            match next_comment_at(ui, row, k) {
-                .Some(nk) => { select_comment(mut ui, nk); true },
-                .None => {
-                    if row + 1u64 < n { select_row(mut ui, row + 1u64); true } else { false }
-                },
+            if row == NO_ROW {
+                match next_stale_after(ui, k) {
+                    .Some(nk) => { select_comment(mut ui, nk); true },
+                    .None => false,
+                }
+            } else {
+                match next_comment_at(ui, row, k) {
+                    .Some(nk) => { select_comment(mut ui, nk); true },
+                    .None => {
+                        if row + 1u64 < n {
+                            select_row(mut ui, row + 1u64)
+                            true
+                        } else {
+                            match first_stale_comment(ui) {
+                                .Some(sk) => { select_comment(mut ui, sk); true },
+                                .None => false,
+                            }
+                        }
+                    },
+                }
             }
         },
         .None => {
             match first_comment_at(ui, ui.cursor) {
                 .Some(k) => { select_comment(mut ui, k); true },
                 .None => {
-                    if ui.cursor + 1u64 < n { select_row(mut ui, ui.cursor + 1u64); true } else { false }
+                    if ui.cursor + 1u64 < n {
+                        select_row(mut ui, ui.cursor + 1u64)
+                        true
+                    } else {
+                        match first_stale_comment(ui) {
+                            .Some(sk) => { select_comment(mut ui, sk); true },
+                            .None => false,
+                        }
+                    }
                 },
             }
         },
@@ -519,15 +655,32 @@ fn move_down(mut ui: Ui) -> bool {
 
 fn move_up(mut ui: Ui) -> bool {
     let n: u64 = ui.review.rows.len()
-    if n == 0u64 { return false }
     match ui.cursor_comment {
         .Some(k) => {
-            let row: u64 = ui.comment_rows[k]
-            match prev_comment_at(ui, row, k) {
-                .Some(pk) => select_comment(mut ui, pk),
-                .None => select_row(mut ui, row),
+            if k >= ui.comment_rows.len() {
+                ui.cursor_comment = .None
+                return false
             }
-            true
+            let row: u64 = ui.comment_rows[k]
+            if row == NO_ROW {
+                match prev_stale_before(ui, k) {
+                    .Some(pk) => { select_comment(mut ui, pk); true },
+                    .None => {
+                        if n == 0u64 { return false }
+                        match last_comment_at(ui, n - 1u64) {
+                            .Some(lk) => select_comment(mut ui, lk),
+                            .None => select_row(mut ui, n - 1u64),
+                        }
+                        true
+                    },
+                }
+            } else {
+                match prev_comment_at(ui, row, k) {
+                    .Some(pk) => select_comment(mut ui, pk),
+                    .None => select_row(mut ui, row),
+                }
+                true
+            }
         },
         .None => {
             if ui.cursor == 0u64 { return false }
@@ -619,6 +772,11 @@ fn ordered_comments(ui: Ui, drafts_only: bool) -> Vec<u64> {
             }
         }
     }
+    for k in 0..ui.state.comments.len() {
+        if ui.comment_rows[k] == NO_ROW {
+            if !drafts_only || !ui.state.comments[k].sealed { out.push(k) }
+        }
+    }
     out
 }
 
@@ -629,19 +787,12 @@ fn jump_comment(mut ui: Ui, forward: bool, drafts_only: bool) {
         return
     }
     let sel: u64 = ui.cursor_comment ?? NO_ROW
-    let cur_row: u64 = if sel != NO_ROW && sel < ui.comment_rows.len() && ui.comment_rows[sel] != NO_ROW {
-        ui.comment_rows[sel]
-    } else {
-        ui.cursor
-    }
-    let cur_k: u64 = if sel != NO_ROW && sel < ui.comment_rows.len() && ui.comment_rows[sel] != NO_ROW {
-        sel + 1u64
-    } else {
-        0u64
-    }
+    let has_sel: bool = sel != NO_ROW && sel < ui.comment_rows.len()
+    let cur_row: u64 = if has_sel { comment_sort_row(ui, sel) } else { ui.cursor }
+    let cur_k: u64 = if has_sel { sel + 1u64 } else { 0u64 }
     if forward {
         for idx in list {
-            let r: u64 = ui.comment_rows[idx]
+            let r: u64 = comment_sort_row(ui, idx)
             let kk: u64 = idx + 1u64
             if r > cur_row || (r == cur_row && kk > cur_k) {
                 select_comment(mut ui, idx)
@@ -654,7 +805,7 @@ fn jump_comment(mut ui: Ui, forward: bool, drafts_only: bool) {
         while i > 0u64 {
             i -= 1u64
             let idx = list[i]
-            let r: u64 = ui.comment_rows[idx]
+            let r: u64 = comment_sort_row(ui, idx)
             let kk: u64 = idx + 1u64
             if r < cur_row || (r == cur_row && kk < cur_k) {
                 select_comment(mut ui, idx)
@@ -666,6 +817,10 @@ fn jump_comment(mut ui: Ui, forward: bool, drafts_only: bool) {
 }
 
 fn open_composer(mut ui: Ui, kind: Kind) {
+    if selected_is_stale(ui) {
+        set_status(mut ui, "stale comment selected — move to a diff line to comment")
+        return
+    }
     let n: u64 = ui.review.rows.len()
     if n == 0u64 || ui.cursor >= n { set_status(mut ui, "nothing to comment on"); return }
     let row_idx: u64 = ui.cursor
@@ -795,7 +950,13 @@ fn edit_selected_comment(mut ui: Ui) {
         text,
         edit_id: .Some(c.id),
     })
-    ui.cursor = row
+    if row != NO_ROW {
+        ui.cursor = row
+    } else if ui.review.rows.len() > 0u64 {
+        ui.cursor = ui.review.rows.len() - 1u64
+    } else {
+        ui.cursor = 0u64
+    }
     ui.cursor_comment = .None
     ui.visual = .None
     ui.pending_keys.clear()
@@ -847,6 +1008,14 @@ fn clear_review_state(mut ui: Ui) needs { std.sys.Fs } {
 }
 
 fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
+    let stale_ids: Vec<u64> = []
+    let stale_drafts: u64 = 0u64
+    for k in 0..ui.state.comments.len() {
+        if k < ui.comment_rows.len() && ui.comment_rows[k] == NO_ROW {
+            stale_ids.push(ui.state.comments[k].id)
+            if !ui.state.comments[k].sealed { stale_drafts += 1u64 }
+        }
+    }
     let result = try {
         seal_drafts(
             ui.git_dir,
@@ -854,6 +1023,7 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
             ui.review.base.clone(),
             ui.review.head.clone(),
             ui.review.head_short.clone(),
+            stale_ids.clone(),
             ui.state.clone(),
         )?
     } catch {
@@ -862,9 +1032,18 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
     match result {
         .Some(sub) => {
             ui.state = load_state(ui.git_dir, ui.review.branch.clone())
-            set_status(mut ui, "sealed submission #${sub.id} with ${sub.comments.len()} comment(s) — the agent can receive it with: bldiff wait")
+            let msg: str = "sealed submission #${sub.id} with ${sub.comments.len()} comment(s)"
+            if stale_drafts > 0u64 { msg.push(" — skipped ${stale_drafts} stale draft(s)") }
+            msg.push(" — the agent can receive it with: bldiff wait")
+            set_status(mut ui, msg)
         },
-        .None => set_status(mut ui, "no drafts to send"),
+        .None => {
+            if stale_drafts > 0u64 {
+                set_status(mut ui, "no live drafts to send — skipped ${stale_drafts} stale draft(s)")
+            } else {
+                set_status(mut ui, "no drafts to send")
+            }
+        },
     }
 }
 
@@ -1104,6 +1283,10 @@ fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { s
 }
 
 fn request_editor_at_cursor(mut ui: Ui) {
+    if selected_is_stale(ui) {
+        set_status(mut ui, "stale comment selected — move to a diff line to open editor")
+        return
+    }
     let n: u64 = ui.review.rows.len()
     if n == 0u64 || ui.cursor >= n {
         set_status(mut ui, "nothing to open")
@@ -1313,12 +1496,17 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "page_up" => scroll_by(mut ui, -(visible_rows(ui).to_i64() / 2i64)),
         "top" => if ui.review.rows.len() > 0u64 { select_row(mut ui, 0u64) },
         "bottom" => {
-            let n: u64 = ui.review.rows.len()
-            if n > 0u64 {
-                match last_comment_at(ui, n - 1u64) {
-                    .Some(k) => select_comment(mut ui, k),
-                    .None => select_row(mut ui, n - 1u64),
-                }
+            match last_stale_comment(ui) {
+                .Some(k) => select_comment(mut ui, k),
+                .None => {
+                    let n: u64 = ui.review.rows.len()
+                    if n > 0u64 {
+                        match last_comment_at(ui, n - 1u64) {
+                            .Some(k) => select_comment(mut ui, k),
+                            .None => select_row(mut ui, n - 1u64),
+                        }
+                    }
+                },
             }
         },
         "prev_file" => jump_file(mut ui, false),
@@ -1331,8 +1519,15 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "next_draft" => jump_comment(mut ui, true, true),
         "center" => center_on_selection(mut ui),
         "toggle_range" => {
-            if ui.visual is .Some(_) { ui.visual = .None; set_status(mut ui, "range select off") }
-            else { ui.visual = .Some(ui.cursor); set_status(mut ui, "range select: move to the last line, then t or a") }
+            if selected_is_stale(ui) {
+                set_status(mut ui, "stale comment selected — move to a diff line for a range")
+            } else if ui.visual is .Some(_) {
+                ui.visual = .None
+                set_status(mut ui, "range select off")
+            } else {
+                ui.visual = .Some(ui.cursor)
+                set_status(mut ui, "range select: move to the last line, then t or a")
+            }
         },
         "new_todo" => open_composer(mut ui, Kind.Todo),
         "new_question" => open_composer(mut ui, Kind.Question),

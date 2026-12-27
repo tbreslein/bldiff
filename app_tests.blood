@@ -484,6 +484,90 @@ test "picker scroll stays put while moving inside the visible window" {
     }
 }
 
+
+test "stale comments are visible, editable, and never sealed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bldiff-stale")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let old: [u8] = std.bytes.of_str("one\ntwo\n")
+        let new: [u8] = std.bytes.of_str("one\nTWO\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let add_row: u64 = NO_ROW
+        for i in 0..rv.rows.len() {
+            if rv.rows[i].kind is .Add { add_row = i }
+        }
+        assert add_row != NO_ROW
+        let state = StateData {
+            next_id: 3u64,
+            comments: [
+                Comment { id: 1u64, file: "a.txt", side: Side.New, start_line: 2u64, end_line: 2u64, kind: Kind.Todo, body: "live draft", quote: ["TWO"], sealed: false },
+                Comment { id: 2u64, file: "a.txt", side: Side.New, start_line: 99u64, end_line: 99u64, kind: Kind.Todo, body: "stale draft", quote: ["gone line"], sealed: false },
+            ],
+        }
+        let ui = make_test_ui(root, root, rv, state, [add_row, NO_ROW])
+        let lines: Vec<VLine> = build_lines(ui)
+        let saw_header: bool = false
+        let saw_meta: bool = false
+        let saw_body: bool = false
+        let saw_quote: bool = false
+        for ln in lines {
+            if ln.text.contains("stale comments (1)") { saw_header = true }
+            if ln.text == "stale  a.txt:99" { saw_meta = true }
+            if ln.comment == 1u64 && ln.text.contains("[todo] stale draft") { saw_body = true }
+            if ln.comment == 1u64 && ln.text.contains("> gone line") { saw_quote = true }
+        }
+        assert saw_header && saw_meta && saw_body && saw_quote
+
+        // G lands on the last stop: the stale comment box.
+        let _ = on_key(mut ui, 'G', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_comment is .Some(1u64)
+        // Editing a stale draft works and hides the old box while composing.
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        if ui.input is .Some(cp) {
+            assert cp.edit_id is .Some(2u64) && cp.row == NO_ROW
+            assert cp.text.text() == "stale draft"
+        } else { assert false }
+        let editing_lines: Vec<VLine> = build_lines(ui)
+        let saw_composer: bool = false
+        for ln in editing_lines {
+            if ln.class is .CommentTodo && ln.comment == 1u64 { assert false }
+            if ln.class is .Composer && ln.text.contains("[todo] stale draft") { saw_composer = true }
+        }
+        assert saw_composer
+        press_text(mut ui, "!")
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.input is .None
+        assert ui.state.comments[1].body == "stale draft!"
+
+        // Sending seals the live draft only and leaves the stale draft unsealed.
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        let ids = list_submissions(root)
+        assert ids.len() == 1u64
+        let sub = load_submission(root, 1u64) ?? { assert false; Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] } }
+        assert sub.comments.len() == 1u64 && sub.comments[0].body == "live draft"
+        assert ui.state.comments[0].sealed
+        assert !ui.state.comments[1].sealed
+        assert ui.status.contains("skipped 1 stale draft")
+        // Sending again with only the stale draft left sends nothing.
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert list_submissions(root).len() == 1u64
+        assert ui.status.contains("no live drafts")
+        // The stale draft can still be deleted.
+        let _ = on_key(mut ui, 'G', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_comment is .Some(1u64)
+        let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
+        assert ui.state.comments.len() == 1u64 && ui.state.comments[0].id == 1u64
+        let after_lines: Vec<VLine> = build_lines(ui)
+        for ln in after_lines { assert !ln.text.contains("stale comments") }
+    }
+}
+
 test "wrap_chunks wraps by cells and places the caret in exactly one chunk" {
     // "hello world" at 6 then 5 cells: "hello " + "world".
     let chunks: Vec<ChunkLine> = wrap_chunks("hello world", 6u64, 5u64, 8u64)

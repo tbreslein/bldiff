@@ -119,14 +119,15 @@ pub fn load_submission(git_dir: str, id: u64) -> Option<Submission> needs { std.
     .Some(s)
 }
 
-/// Seals every draft comment as a new submission. Returns `None` when there is nothing to send.
+/// Seals every live draft comment as a new submission; `stale_ids` are left unsealed in state
+/// but not included. Returns `None` when there is nothing to send.
 /// The submission is written before the state marks its comments sealed, so a crash in between
 /// can duplicate a send but never lose one.
-pub fn seal_drafts(git_dir: str, branch: str, base: str, head: str, head_short: str, state: StateData) -> Option<Submission> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn seal_drafts(git_dir: str, branch: str, base: str, head: str, head_short: str, stale_ids: Vec<u64>, state: StateData) -> Option<Submission> needs { std.sys.Fs } fails { std.sys.IoError } {
     let to_send: Vec<Comment> = []
     let updated: Vec<Comment> = []
     for c in state.comments {
-        if c.sealed {
+        if c.sealed || stale_ids.contains(c.id) {
             updated.push(c.clone())
         } else {
             let marked = Comment { sealed: true, ..c.clone() }

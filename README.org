@@ -13,7 +13,7 @@ submissions can go to GitHub or GitLab.
 Draft comments never leave the repo: state lives under =.git/bldiff/= and is
 never committed or pushed.
 
-* Status — v0.2
+* Status — v0.2.1
 
 Works today:
 
@@ -23,7 +23,8 @@ Works today:
   =$EDITOR= hand-off, search, editable/deletable drafts, configurable
   keybinds (including command chains), a command palette, and viewport
   centering. The cursor can land on a whole comment box, which highlights
-  the box and lets you edit or delete drafts.
+  the box and lets you edit or delete drafts. Stale comments stay visible in
+  a bottom section with their location and quote, and are skipped by send.
 - All eight review scopes through a fuzzy picker: uncommitted, unstaged,
   staged, last commit, HEAD vs commit, commit A vs B, HEAD vs branch,
   branch A vs B (branch comparisons use the merge-base).
@@ -35,10 +36,10 @@ Works today:
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
   and an example config.
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments are
-hidden rather than displayed, sealed comments are immutable (drafts can be
-edited/deleted), and forge (=gh=/=glab=) submission and semantic anchors
-are later work.
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments
+cannot be re-anchored manually yet, sealed comments are immutable (drafts
+can be edited/deleted), and forge (=gh=/=glab=) submission and semantic
+anchors are later work.
 
 * Requirements
 
@@ -101,7 +102,7 @@ The loop:
 | =v= | start / cancel range selection, then move and press =t= or =a= |
 | =t= | comment as =todo= on the current line |
 | =a= | comment as =question= ("ask") |
-| =s= | send (seal) all drafts as one submission |
+| =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
 | =r= | reload the diff; relocate comments, hide stale ones |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
 | =?= | toggle the key-hint footer |
@@ -118,10 +119,14 @@ The loop:
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
 
 All navigation wraps at the ends (files, hunks, threads, drafts, search
-matches). Clearing with =C= removes the branch's comment state (drafts and
-sealed history); sealed submissions under =submissions/= are immutable and
-kept. The command palette also has a =List configured keybinds= command
-(no default keybinding) that opens a floating list of the active keymap.
+matches). Stale comments (whose quoted line disappeared on reload) are shown
+in a bottom =stale comments= section with their original location and quote;
+they are selectable, drafts among them can be edited/deleted, and =s= skips
+them (leaving them as drafts) while reporting how many were skipped. Clearing
+with =C= removes the branch's comment state (drafts and sealed history);
+sealed submissions under =submissions/= are immutable and kept. The command
+palette also has a =List configured keybinds= command (no default keybinding)
+that opens a floating list of the active keymap.
 
 ** Pickers
 
@@ -227,7 +232,8 @@ blood build -o bldiff
 The suite covers markdown rendering, JSON round-trips, submission sealing and
 consumer cursors, git scope loading against a temporary repository, quote
 relocation, wrapping/caret placement, search and navigation prefixes,
-comment-box selection, draft edit/delete/clear, centering, configurable
+comment-box selection, draft edit/delete/clear, stale-comment visibility and
+send skipping, centering, configurable
 keybind chains and the command palette/keybind list, the readline helper and
 kill ring, editor selection/argv and the fake-editor temp-file roundtrip,
 the config parser (including that =example-config/bldiff.toml= lists every
@@ -249,7 +255,7 @@ color key and default keybind), and the TUI key flow headlessly through
 
 - [[file:DESIGN.org][DESIGN.org]] — decisions, rationale, roadmap, open
   questions, implementation status and config reference.
-- [[file:HANDOFF.md][HANDOFF.md]] — v0.2 state and remaining backlog.
+- [[file:HANDOFF.md][HANDOFF.md]] — v0.2.1 state and remaining backlog.
 
 * Neovim and the agent
 

@@ -119,7 +119,11 @@ A comment = anchor + body:
 On reload, a comment relocates by finding the first quoted line on the same
 file and side (and the last quoted line for a range) and refreshing its line
 numbers. If the quote is gone, the comment is marked =stale=: it stays in
-state but is currently hidden in the view (open policy, §11).
+state and is shown at the bottom of the diff in a =stale comments= section
+with its original location and quote. Stale drafts can be selected and
+edited or deleted like live drafts, but =s= skips them (they stay unsealed)
+and reports how many were skipped; sealed stale comments stay visible but
+immutable. Manual re-anchoring is not implemented yet.
 
 Why B: the quote is what survives edits, it needs no per-language parsing,
 and it is exactly what the agent needs to find the code again. The quote
@@ -368,6 +372,14 @@ editing (=Enter=) / deletion (=x=), =C C= branch-state clear, configurable
 normal-mode keybinds with command chains, =z= viewport centering, and the =:=
 command palette plus =keybind_list= floating window.
 
+** v0.2.1 — stale-comment policy (done)
+
+Stale comments remain visible in a bottom =stale comments= section with
+their original location and quoted lines, are selectable, and stale drafts
+can be edited/deleted. =s= seals only live drafts, leaves stale drafts
+unsealed, and reports the number skipped; a send with only stale drafts
+seals nothing. Sealed stale comments are visible but immutable.
+
 ** Later — forge sinks and semantic anchors (stretch)
 
 - =bldiff submit --gh|--glab=: a forge consumer of the same submissions;
@@ -397,9 +409,9 @@ command palette plus =keybind_list= floating window.
   and =bldiff wait=; we supply a skill or AGENTS.md-style snippet (written
   for opencode first) explaining [todo] vs [question].
 - *Exact markdown header wording* (prompt-shaped; tune with real harnesses).
-- *Stale comments*: what happens if a stale draft is part of =s= (today it
-  is still sent), and whether stale drafts should be shown with their quote,
-  edited or re-anchored manually.
+- *Stale comments*: settled for v0.2.1 — shown with location/quote,
+  editable/deletable as drafts, skipped by =s= and counted in the status.
+  Manual re-anchoring of a stale comment is still open.
 - *Editing/deleting saved comments*: settled for v0.2 — drafts edit with
   =Enter= and delete with =x=, sealed comments are immutable, and =C C=
   clears the branch state file. Whether sealed submissions ever need a
@@ -409,7 +421,7 @@ command palette plus =keybind_list= floating window.
   instance is assumed; detection is not designed.
 - *Schema evolution*: state/submission JSON has no version field yet.
 
-* 12. Implementation status (v0.1 + v0.2)
+* 12. Implementation status (v0.1 + v0.2 + v0.2.1)
 
 Built in Blood 0.0.25 alongside this document.
 
@@ -430,13 +442,13 @@ Built in Blood 0.0.25 alongside this document.
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =Enter= edit draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list= is unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds) goes through =open_picker= / =paint_picker=.
-- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
+- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
 - *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()= and every binding in =default_keybind_specs()=.
 
 ** Known gaps (not yet done)
 
-- Stale comments: a comment whose quote vanishes is kept in state but hidden (=comment_rows= = NO_ROW); a stale draft is still included when =s= seals drafts. Decide whether send should skip stale drafts.
+- Stale comments are shown and safe to send, but there is no manual re-anchor key; edit/delete the stale draft and recreate it on a live line.
 - Sealed comments are immutable; there is no retraction/editing path for a sealed submission.
 - Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet. Editor suspend/reopen is verified manually (the helper argv/process/temp-file path is tested with a fake editor; the host close/reopen itself needs a real terminal).
 - =package.lock= pins tag =v0.0.25= (commit =427981f4d5a53da52eaa1f70b75170bd23c2de46=); =blood pkg fetch= verified the pinned tree hashes on the networked checkout.
