@@ -109,9 +109,10 @@ a fuzzy picker.
 
 * 4. Comments and anchors
 
-Kinds: =todo= (change this) and =question= (answer this; do not change code
-for it). Keys: =t= for todo, =a= for "ask". The payload tag stays
-=[question]= unless changed.
+Kinds: =todo= (change this), =question= (answer this; do not change code
+for it), and =comment= (general/forge note; key =c=). Keys: =t= for todo,
+=a= for "ask", =c= for comment. The payload tags are =[todo]=,
+=[question]=, =[comment]=.
 
 ** Anchor model — B (quoted lines), v1
 
@@ -137,13 +138,20 @@ Why B: the quote is what survives edits, it needs no per-language parsing,
 and it is exactly what the agent needs to find the code again. The quote
 also lets a later forge sink reconstruct the GitHub/GitLab =line/side= hints.
 
-** Long-run — C (semantic anchors)
+** Next — C (semantic anchors, not yet implemented)
 
-Anchor to file + enclosing function/range via tree-sitter (Blood bundles
-=pkg/tree_sitter=/=pkg/grammar=). Survives moves inside a function; breaks
-on rename/removal, falling back to the quote. Deferred; keep relocation
-behind one function so the strategy can be swapped without changing stored
-comments.
+Extend the existing quote-backed anchor so relocation first tries an
+enclosing tree-sitter node (via Blood's bundled =pkg/tree_sitter= and
+=pkg/grammar=), survives moves/edits inside that function/range, and falls
+back to the existing quote match when the node is renamed/removed or the
+language/parse fails. Keep the fallback quote always stored and keep
+relocation behind one function (=relocate= in =repo.blood=) so the
+strategy can be swapped. Stored JSON additions must be optional/defaulted
+so existing branch state and sealed submissions still decode; old comments
+without semantic metadata keep relocating by quote. Relocation needs the
+file source snapshots (old/new), which =Review= currently does not carry;
+capture them per changed file during =load_review= and parse only changed
+files, once per reload.
 
 * 5. Submission contract
 
@@ -467,14 +475,22 @@ if unset, fuzzy PR picker, target→source diff), and =T= toggles PR/MR
 threads with author footers, configurable bulk reply indentation, collapse
 on =Enter=, reply on =R=, and edit own last comment on =E=.
 
-** Later — forge refinements and semantic anchors (stretch)
+** Next — semantic anchors (C)
+
+Add optional tree-sitter semantic anchors alongside quote fallback in
+=relocate=: compute enclosing node/name/range at comment creation (or first
+relocation), store it additively in branch state/submissions, and on reload
+prefer the enclosing node in the new snapshot before falling back to quoted
+lines, then stale. Existing quote-only comments must keep working. This also
+unlocks later tree-sitter highlighting/structural movement.
+
+** Later — forge refinements and polish (stretch)
 
 - Forge refinements: idempotent/retryable GitLab posting (a midway failure can
   duplicate already-posted notes), forge target selection beyond the current
   branch, richer Tangled per-file/per-revision comments when its CLI/API
-  exposes them.
-- Semantic anchors (C): tree-sitter node + range relocation with quote
-  fallback.
+  exposes them, thread resolve/unresolve, choosing among multiple own
+  comments.
 - Diff polish: side-by-side view, syntax highlighting (=pkg/syntax=).
 
 * 10. Project identity
@@ -512,9 +528,11 @@ on =Enter=, reply on =R=, and edit own last comment on =E=.
 - *Socket lifetime*: the TUI removes and rebinds the socket path on start;
   a second running bldiff on the same repo would take it over. Single
   instance is assumed; detection is not designed.
-- *Schema evolution*: state/submission JSON has no version field yet.
+- *Schema evolution*: state/submission JSON has no version field yet; new
+  semantic-anchor fields should be additive/defaulted so older state and
+  sealed submissions keep decoding.
 
-* 12. Implementation status (v0.1 + v0.2 + v0.2.1)
+* 12. Implementation status (v0.1 + v0.2 + v0.2.1 + post-v0.2.1 working tree)
 
 Built in Blood 0.0.25 alongside this document.
 
@@ -546,11 +564,12 @@ Built in Blood 0.0.25 alongside this document.
 ** Known gaps (not yet done)
 
 - Stale comments are shown and safe to send, but there is no manual re-anchor key; edit/delete the stale draft and recreate it on a live line.
+- Semantic anchors are not implemented yet (relocation is quote-only); they are the next task.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments are immutable; there is no retraction/editing path for a sealed submission.
 - Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet. Editor suspend/reopen is verified manually (the helper argv/process/temp-file path is tested with a fake editor; the host close/reopen itself needs a real terminal).
 - =package.lock= pins tag =v0.0.25= (commit =427981f4d5a53da52eaa1f70b75170bd23c2de46=); =blood pkg fetch= verified the pinned tree hashes on the networked checkout.
-- Config is a TOML subset (flat =[colors]= and =[keys]= tables, see §14); other settings and the full TOML surface can move to bundled =pkg/toml= when they grow.
+- Config is a TOML subset (flat =[colors]=, =[keys]=, and =[ui]= tables, see §14); other settings and the full TOML surface can move to bundled =pkg/toml= when they grow.
 
 * 13. Later exploration (ideas, not yet designed)
 

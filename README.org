@@ -13,7 +13,10 @@ submissions can go to GitHub or GitLab.
 Draft comments never leave the repo: state lives under =.git/bldiff/= and is
 never committed or pushed.
 
-* Status — v0.2.1
+* Status — post-v0.2.1 working tree
+
+The current tree includes the v0.2.1 tag plus the agent skill, forge review
+flow, PR scopes, and PR thread support (committed on main, not yet tagged).
 
 Works today:
 
@@ -46,11 +49,12 @@ Works today:
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
   and an example config.
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments
-cannot be re-anchored manually yet, sealed comments are immutable (drafts
-can be edited/deleted), and semantic anchors are later work. Tangled CLI
-comments are top-level (no inline/threaded PR comments yet), and GitLab
-draft posting is not retry-idempotent after a midway failure.
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): semantic anchors are
+the next task (relocation is quote-only for now), stale comments cannot be
+re-anchored manually yet, sealed comments are immutable (drafts can be
+edited/deleted), Tangled CLI comments are top-level (no inline/threaded PR
+comments yet), and GitLab draft posting is not retry-idempotent after a
+midway failure.
 
 * Requirements
 
