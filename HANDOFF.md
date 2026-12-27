@@ -44,7 +44,8 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   (pinned known table with file-type hints: typescript=`v0.23.2` → builds
   typescript + tsx; javascript=`v0.23.1`; python=`v0.23.6`; rust=`v0.23.2`;
   go=`v0.23.4`; c=`v0.24.1`; cpp=`v0.23.4`; blood=`main`; yaml=`v0.7.2`;
-  toml=`v0.7.0`; makefile=`v1.1.1` (grammar make); html=`v0.23.2`;
+  toml=`v0.7.0`; json=`v0.24.8`; jsonc=`v0.3.0` (GitLab WhyNotHugo);
+  makefile=`v1.1.1` (grammar make); html=`v0.23.2`;
   css=`v0.25.0`; markdown=`v0.5.4`; org=`v1.3.2`; bash=`v0.25.1`;
   zsh=`master`; fish=`3.7.0`; lua=`v0.5.0`), `grammar_install_source_tools`
   (repo URL or local path + inner path/ref), `grammar_install_with`

@@ -229,8 +229,9 @@ Command-palette grammar commands (no default keys):
 - Code: =typescript= (installs =typescript= and =tsx=), =javascript=, =python=,
   =rust=, =go=, =c=, =cpp= (=c++=/=cxx=), =blood=, =bash=, =zsh=, =fish=,
   =lua=.
-- Config/markup: =yaml= (=yml=), =toml=, =makefile= (=make=; installs grammar
-  =make=), =html=, =css=, =markdown=, =org= (nvim-orgmode/tree-sitter-org).
+- Config/markup: =yaml= (=yml=), =toml=, =json=, =jsonc=, =makefile= (=make=;
+  installs grammar =make=), =html=, =css=, =markdown=, =org=
+  (nvim-orgmode/tree-sitter-org).
 
 #+begin_src sh
 bldiff grammar install python          # clone pinned grammar + compile plugin

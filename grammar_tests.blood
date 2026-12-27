@@ -85,7 +85,7 @@ test "known grammar registry covers requested languages and aliases" {
     let names = known_grammar_names()
     for n in [
         "typescript", "javascript", "python", "rust", "go", "c", "cpp", "blood",
-        "yaml", "toml", "makefile", "html", "css", "markdown", "org",
+        "yaml", "toml", "json", "jsonc", "makefile", "html", "css", "markdown", "org",
         "bash", "zsh", "fish", "lua",
     ] {
         assert names.contains(n)

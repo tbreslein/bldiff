@@ -596,6 +596,8 @@ priv fn known_grammars() -> Vec<KnownGrammar> {
         KnownGrammar { name: "blood".clone(), repo: "https://github.com/anomalyco/tree-sitter-blood.git".clone(), ref_name: "main".clone(), file_types: ["blood".clone()] },
         KnownGrammar { name: "yaml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-yaml.git".clone(), ref_name: "v0.7.2".clone(), file_types: ["yml".clone(), "yaml".clone()] },
         KnownGrammar { name: "toml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-toml.git".clone(), ref_name: "v0.7.0".clone(), file_types: ["toml".clone()] },
+        KnownGrammar { name: "json".clone(), repo: "https://github.com/tree-sitter/tree-sitter-json.git".clone(), ref_name: "v0.24.8".clone(), file_types: ["json".clone()] },
+        KnownGrammar { name: "jsonc".clone(), repo: "https://gitlab.com/WhyNotHugo/tree-sitter-jsonc.git".clone(), ref_name: "v0.3.0".clone(), file_types: ["jsonc".clone()] },
         KnownGrammar { name: "makefile".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-make.git".clone(), ref_name: "v1.1.1".clone(), file_types: ["makefile".clone(), "gnumakefile".clone(), "mk".clone(), "mak".clone(), "dsp".clone()] },
         KnownGrammar { name: "html".clone(), repo: "https://github.com/tree-sitter/tree-sitter-html.git".clone(), ref_name: "v0.23.2".clone(), file_types: ["html".clone()] },
         KnownGrammar { name: "css".clone(), repo: "https://github.com/tree-sitter/tree-sitter-css.git".clone(), ref_name: "v0.25.0".clone(), file_types: ["css".clone()] },
@@ -609,7 +611,7 @@ priv fn known_grammars() -> Vec<KnownGrammar> {
 }
 
 pub fn known_grammar_names() -> str {
-    "typescript, javascript, python, rust, go, c, cpp, blood, yaml, toml, makefile, html, css, markdown, org, bash, zsh, fish, lua"
+    "typescript, javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile, html, css, markdown, org, bash, zsh, fish, lua"
 }
 
 @derive(std.Eq, std.Show)
