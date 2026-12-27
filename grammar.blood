@@ -9,6 +9,26 @@ pub struct GrammarMeta {
     pub symbol: str
     @std.Json(rename: "file_types") pub file_types: Vec<str> = []
     pub source: str = ""
+    /// Additive update metadata (missing in older meta.json; update falls back).
+    pub origin_kind: str = ""
+    pub origin_name: str = ""
+    pub repo: str = ""
+    pub path: str = "."
+    pub ref_name: str = ""
+}
+
+struct MetaOrigin {
+    pub kind: str = ""
+    pub key: str = ""
+    pub repo: str = ""
+    pub path: str = "."
+    pub ref_name: str = ""
+}
+
+pub struct UpdateOutcome {
+    pub ok: bool,
+    pub updated: Vec<str>,
+    pub errors: Vec<str>,
 }
 
 /// One configured grammar fetch override (`[grammars.<name>]` in config).
@@ -429,12 +449,21 @@ priv fn first_error_line(r: GrammarToolRun) -> str {
     ""
 }
 
+priv fn combine_rel(base: str, sub: str) -> str {
+    let b = norm_rel_path(base)
+    let s = norm_rel_path(sub)
+    if b == "." { return s }
+    if s == "." { return b }
+    "${b}/${s}"
+}
+
 priv fn build_one_grammar(
     source_dir: str,
     entry: TsGrammarEntry,
     cache_root: str,
     source_label: str,
     tools: GrammarTools,
+    origin: MetaOrigin,
 ) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let name = entry.name.clone()
     if !valid_grammar_name(name.clone()) { return (false, "invalid grammar name '${name}'") }
@@ -498,30 +527,53 @@ priv fn build_one_grammar(
         let _ = try { std.sys.Fs.remove(tmp_cleanup)? } catch { _ => () }
         return (false, "could not install compiled plugin for '${name}' in '${cache_dir}'")
     }
+    let effective_path = combine_rel(origin.path.clone(), entry.path.clone())
     let meta = GrammarMeta {
         name: name.clone(),
         symbol: symbol_for_name(name.clone()),
         file_types: entry.file_types.clone(),
         source: source_label.clone(),
+        origin_kind: origin.kind.clone(),
+        origin_name: origin.key.clone(),
+        repo: origin.repo.clone(),
+        path: effective_path,
+        ref_name: origin.ref_name.clone(),
     }
     let wrote: bool = try { std.sys.write_text(grammar_meta_path(cache_root, name.clone()), std.json.encode(meta))?; true } catch { _ => false }
     if !wrote { return (false, "could not write metadata for grammar '${name}'") }
     (true, "")
 }
 
-/// Builds every grammar listed in `source_dir/tree-sitter.json` or `package.json`.
-pub fn grammar_install_dir_tools(source_dir: str, cache_root: str, source_label: str, tools: GrammarTools) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn grammar_install_dir_origin(
+    source_dir: str,
+    cache_root: str,
+    source_label: str,
+    tools: GrammarTools,
+    origin: MetaOrigin,
+) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let installed: Vec<str> = []
     let (ok, err, entries) = load_manifest(source_dir.clone())
     if !ok { return InstallOutcome { ok: false, error: err, installed } }
     for e in entries {
-        let (built, build_err) = build_one_grammar(source_dir.clone(), e.clone(), cache_root.clone(), source_label.clone(), tools.clone())
+        let (built, build_err) = build_one_grammar(source_dir.clone(), e.clone(), cache_root.clone(), source_label.clone(), tools.clone(), origin.clone())
         if !built {
             return InstallOutcome { ok: false, error: build_err, installed }
         }
         installed.push(e.name.clone())
     }
     InstallOutcome { ok: true, error: "", installed }
+}
+
+/// Builds every grammar listed in `source_dir/tree-sitter.json` or `package.json`.
+pub fn grammar_install_dir_tools(source_dir: str, cache_root: str, source_label: str, tools: GrammarTools) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let origin = MetaOrigin {
+        kind: "path".clone(),
+        key: source_label.clone(),
+        repo: source_dir.clone(),
+        path: ".".clone(),
+        ref_name: "".clone(),
+    }
+    grammar_install_dir_origin(source_dir, cache_root, source_label, tools, origin)
 }
 
 pub fn grammar_install_dir(source_dir: str, cache_root: str, source_label: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
@@ -623,7 +675,14 @@ pub fn grammar_install_named_tools(name: str, cache_root: str, tools: GrammarToo
         }
     }
     let label = if known.ref_name.len() > 0u64 { "${known.name}@${known.ref_name}" } else { known.name.clone() }
-    let outcome = grammar_install_dir_tools(tmp.clone(), cache_root, label, tools)
+    let origin = MetaOrigin {
+        kind: "builtin".clone(),
+        key: known.name.clone(),
+        repo: known.repo.clone(),
+        path: ".".clone(),
+        ref_name: known.ref_name.clone(),
+    }
+    let outcome = grammar_install_dir_origin(tmp.clone(), cache_root, label, tools, origin)
     let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { _ => () }
     outcome
 }
@@ -687,8 +746,8 @@ priv fn cleanup_resolved(res: ResolvedSource) needs { std.sys.Fs } {
 }
 
 /// Installs a grammar from an explicit source (repo URL or local path) and optional
-/// path inside that source.
-pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_root: str, tools: GrammarTools) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+/// path inside that source. `origin_kind`/`origin_key` are stored in meta for update.
+pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_root: str, tools: GrammarTools, origin_kind: str, origin_key: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let installed: Vec<str> = []
     let resolved = resolve_source_root(src.clone(), tools.clone())
     if !resolved.ok {
@@ -696,15 +755,22 @@ pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_r
     }
     let label = source_label_for(src.clone())
     let inner = norm_rel_path(if src.path.len() > 0u64 { src.path.clone() } else { ".".clone() })
+    let origin_base = MetaOrigin {
+        kind: origin_kind.clone(),
+        key: origin_key.clone(),
+        repo: src.source.clone(),
+        path: ".".clone(),
+        ref_name: src.ref_name.clone(),
+    }
     let out: InstallOutcome = if inner == "." {
-        grammar_install_dir_tools(resolved.root.clone(), cache_root.clone(), label.clone(), tools.clone())
+        grammar_install_dir_origin(resolved.root.clone(), cache_root.clone(), label.clone(), tools.clone(), origin_base.clone())
     } else {
         // Prefer a root manifest entry whose path matches the configured inner path.
         let (mok, _, entries) = load_manifest(resolved.root.clone())
         let selected: Option<TsGrammarEntry> = .None
         if mok {
             for e in entries {
-                if norm_rel_path(e.path.clone()) == inner || (e.name == name && norm_rel_path(e.path.clone()) == ".") {
+                if norm_rel_path(e.path.clone()) == inner {
                     selected = .Some(e.clone())
                     break
                 }
@@ -712,7 +778,7 @@ pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_r
         }
         if selected is .Some(_) {
             let e = selected ?? TsGrammarEntry {}
-            let (built, err) = build_one_grammar(resolved.root.clone(), e.clone(), cache_root.clone(), label.clone(), tools.clone())
+            let (built, err) = build_one_grammar(resolved.root.clone(), e.clone(), cache_root.clone(), label.clone(), tools.clone(), origin_base.clone())
             if built {
                 let names: Vec<str> = [e.name.clone()]
                 InstallOutcome { ok: true, error: "", installed: names }
@@ -723,7 +789,14 @@ pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_r
             let sub = std.path.join(resolved.root.clone(), inner.clone())
             let (sok, _, _) = load_manifest(sub.clone())
             if sok {
-                grammar_install_dir_tools(sub, cache_root.clone(), label.clone(), tools.clone())
+                let sub_origin = MetaOrigin {
+                    kind: origin_kind.clone(),
+                    key: origin_key.clone(),
+                    repo: src.source.clone(),
+                    path: inner.clone(),
+                    ref_name: src.ref_name.clone(),
+                }
+                grammar_install_dir_origin(sub, cache_root.clone(), label.clone(), tools.clone(), sub_origin)
             } else {
                 InstallOutcome {
                     ok: false,
@@ -745,7 +818,14 @@ pub fn grammar_install_with(arg: str, cache_root: str, settings: GrammarSettings
     }
     let tools = settings.tools()
     if file_exists(arg.clone()) {
-        return grammar_install_dir_tools(arg.clone(), cache_root, arg, tools)
+        let origin = MetaOrigin {
+            kind: "path".clone(),
+            key: arg.clone(),
+            repo: arg.clone(),
+            path: ".".clone(),
+            ref_name: "".clone(),
+        }
+        return grammar_install_dir_origin(arg.clone(), cache_root, arg, tools, origin)
     }
     let known_opt = find_known(arg.clone())
     let canonical = match known_opt {
@@ -767,12 +847,13 @@ pub fn grammar_install_with(arg: str, cache_root: str, settings: GrammarSettings
                 }
             } else if src.ref_name.len() == 0u64 {
                 match known_opt {
-                    .Some(k) => src.ref_name = k.ref_name.clone(),
+                    .Some(k) => if src.source.trim() == k.repo.trim() { src.ref_name = k.ref_name.clone() },
                     .None => (),
                 }
             }
             let target_name = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
-            grammar_install_source_tools(target_name, src, cache_root, tools)
+            let origin_key = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
+            grammar_install_source_tools(target_name, src, cache_root, tools, "config".clone(), origin_key)
         },
         .None => {
             match known_opt {
@@ -808,6 +889,11 @@ priv fn grammar_installed_for(settings: GrammarSettings, installed: [GrammarMeta
             if src.source.len() == 0u64 {
                 match known {
                     .Some(k) => { src.source = k.repo.clone(); if src.ref_name.len() == 0u64 { src.ref_name = k.ref_name.clone() } },
+                    .None => (),
+                }
+            } else if src.ref_name.len() == 0u64 {
+                match known {
+                    .Some(k) => if src.source.trim() == k.repo.trim() { src.ref_name = k.ref_name.clone() },
                     .None => (),
                 }
             }
@@ -894,6 +980,95 @@ pub fn missing_grammar_for_paths(settings: GrammarSettings, installed: [GrammarM
         return .Some((name, ext))
     }
     .None
+}
+
+priv fn update_one(meta: GrammarMeta, cache_root: str, settings: GrammarSettings) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if meta.origin_kind == "builtin" && meta.origin_name.len() > 0u64 {
+        return grammar_install_with(meta.origin_name.clone(), cache_root, settings)
+    }
+    if meta.origin_kind == "config" && meta.origin_name.len() > 0u64 {
+        if settings.source_for(meta.origin_name.clone()) is .Some(_) {
+            return grammar_install_with(meta.origin_name.clone(), cache_root, settings)
+        }
+    }
+    if meta.repo.len() > 0u64 {
+        let src = GrammarSourceConfig {
+            name: meta.name.clone(),
+            source: meta.repo.clone(),
+            path: if meta.path.len() > 0u64 { meta.path.clone() } else { ".".clone() },
+            ref_name: meta.ref_name.clone(),
+            file_types: meta.file_types.clone(),
+        }
+        let kind = if meta.origin_kind.len() > 0u64 { meta.origin_kind.clone() } else { "path".clone() }
+        let key = if meta.origin_name.len() > 0u64 { meta.origin_name.clone() } else { meta.name.clone() }
+        return grammar_install_source_tools(meta.name.clone(), src, cache_root, settings.tools(), kind, key)
+    }
+    // Older meta.json without repo metadata: try builtin/config by name, then a recorded local path.
+    let attempt = grammar_install_with(meta.name.clone(), cache_root.clone(), settings.clone())
+    if attempt.ok { return attempt }
+    if meta.source.len() > 0u64 && file_exists(meta.source.clone()) {
+        let src = GrammarSourceConfig {
+            name: meta.name.clone(),
+            source: meta.source.clone(),
+            path: ".".clone(),
+            ref_name: "".clone(),
+            file_types: meta.file_types.clone(),
+        }
+        return grammar_install_source_tools(meta.name.clone(), src, cache_root, settings.tools(), "path".clone(), meta.source.clone())
+    }
+    let installed: Vec<str> = []
+    InstallOutcome {
+        ok: false,
+        error: "no update source recorded for '${meta.name}' — reinstall it with bldiff grammar install",
+        installed,
+    }
+}
+
+/// Updates installed grammars (`requested` empty = all): rebuilds from the current config
+/// source/builtin pins, or from the recorded source/path/ref when config no longer overrides it.
+pub fn grammar_update(settings: GrammarSettings, cache_root: str, requested: Vec<str>) -> UpdateOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let installed = installed_grammars(cache_root.clone())
+    let targets: Vec<GrammarMeta> = []
+    let errors: Vec<str> = []
+    if requested.len() == 0u64 {
+        for g in installed { targets.push(g.clone()) }
+    } else {
+        for name in requested {
+            let known = find_known(name.clone())
+            let expected = match known {
+                .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
+                .None => name.clone(),
+            }
+            let found: Option<GrammarMeta> = .None
+            for g in installed {
+                if g.name == name || g.name == expected { found = .Some(g.clone()); break }
+            }
+            match found {
+                .Some(meta) => targets.push(meta),
+                .None => errors.push("grammar '${name}' is not installed"),
+            }
+        }
+    }
+    let updated: Vec<str> = []
+    let seen: Vec<str> = []
+    for meta in targets {
+        let dedupe = if (meta.origin_kind == "builtin" || meta.origin_kind == "config") && meta.origin_name.len() > 0u64 {
+            "${meta.origin_kind}|${meta.origin_name}"
+        } else {
+            "${meta.origin_kind}|${meta.origin_name}|${meta.repo}|${meta.path}|${meta.ref_name}"
+        }
+        if seen.contains(dedupe.clone()) { continue }
+        seen.push(dedupe)
+        let outcome = update_one(meta.clone(), cache_root.clone(), settings.clone())
+        if !outcome.ok {
+            errors.push("${meta.name}: ${outcome.error}")
+        } else if outcome.installed.len() > 0u64 {
+            for n in outcome.installed { updated.push("updated ${n}") }
+        } else {
+            updated.push("updated ${meta.name}")
+        }
+    }
+    UpdateOutcome { ok: errors.len() == 0u64, updated, errors }
 }
 
 pub fn grammar_remove(cache_root: str, name: str) -> (bool, str) needs { std.sys.Fs } {

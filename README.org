@@ -104,6 +104,7 @@ bldiff wait [--json]          print the next sealed submission (blocks)
 bldiff submit [--gh|--glab|--tangled]  post the next sealed submission to a forge
 bldiff skill                   print the agent skill in markdown
 bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin
+bldiff grammar update [name...]  rebuild installed grammar plugins
 bldiff grammar list            list installed grammar plugins
 bldiff grammar remove <name>   remove an installed grammar plugin
 bldiff grammar doctor          check compiler/git/cache and installed plugins
@@ -225,6 +226,8 @@ the built-in structural scanner and quote fallback keep working.
 #+begin_src sh
 bldiff grammar install python          # clone pinned grammar + compile plugin
 bldiff grammar install ./my-grammar    # local grammar directory
+bldiff grammar update                  # rebuild all installed grammars
+bldiff grammar update python           # rebuild selected installed grammars
 bldiff grammar list
 bldiff grammar doctor                  # check compiler/git/cache/plugins
 bldiff grammar remove python
@@ -264,6 +267,13 @@ bldiff grammar remove python
   built-in structural scanner and quote relocation. Install/compile failures
   print a clear CLI error; =grammar doctor= reports missing =git=/=cc= (and
   honors configured tool paths).
+- =update= rebuilds all installed plugins (or the named ones): it uses the
+  current config source/path/ref when =[grammars.<name>]= is configured, else
+  the current builtin pin, else the source/path/ref recorded in the plugin's
+  =meta.json= at install time. Local sources recompile the current working
+  tree; branch refs (e.g. =master=, =main=) pick up the latest commit; pinned
+  tags rebuild that commit (update bldiff or change =ref= to move tags). A
+  failed compile leaves the previous plugin/meta untouched.
 - Grammar plugins are native code. Install only trusted local grammars or the
   pinned known repos; =install= does not auto-download on file open unless an
   explicit =auto_install= or =ask_install= choice requests it.

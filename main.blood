@@ -14,6 +14,7 @@ fn usage() -> str {
     s.push("  bldiff submit [--gh|--glab|--tangled]  post the next sealed submission to a forge\n")
     s.push("  bldiff skill           print the agent skill in markdown\n")
     s.push("  bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin\n")
+    s.push("  bldiff grammar update [name...]  rebuild installed grammar plugins\n")
     s.push("  bldiff grammar list    list installed grammar plugins\n")
     s.push("  bldiff grammar remove <name>  remove an installed grammar plugin\n")
     s.push("  bldiff grammar doctor  check compiler/git/cache and installed grammars\n")
@@ -29,6 +30,7 @@ fn grammar_usage() -> str {
     s.push("                                     known: typescript, javascript, python, rust, go, c, cpp,\n")
     s.push("                                            blood, yaml, toml, makefile, html, css, markdown,\n")
     s.push("                                            org, bash, zsh, fish, lua\n")
+    s.push("  bldiff grammar update [name...]    rebuild installed grammars from config/builtin/recorded source\n")
     s.push("  bldiff grammar list                list installed grammars\n")
     s.push("  bldiff grammar remove <name>       remove an installed grammar\n")
     s.push("  bldiff grammar doctor              check compiler, git, cache, and plugins\n")
@@ -56,6 +58,19 @@ fn run_grammar(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.
     if sub == "" || sub == "help" || sub == "--help" || sub == "-h" {
         write_out(grammar_usage())
         return 0
+    }
+    if sub == "update" {
+        let names: Vec<str> = []
+        for i in 1..args.len() { names.push(args[i].clone()) }
+        let root = grammar_cache_root()
+        let .Some(cache_root) = root else {
+            eprint("bldiff: no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
+            return 2
+        }
+        let outcome = grammar_update(settings.clone(), cache_root, names)
+        for line in outcome.updated { write_out("${line}\n") }
+        for e in outcome.errors { eprint("bldiff: ${e}") }
+        if outcome.ok { return 0 } else { return 1 }
     }
     if sub == "list" {
         let root = grammar_cache_root()

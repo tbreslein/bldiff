@@ -234,6 +234,10 @@ test "configured grammar source/path, auto_install, tool overrides, and prompt s
         let msgs = auto_install_grammars(settings.clone(), cache.clone())
         assert msgs.len() == 1u64 && msgs[0].contains("installed mini")
         assert try { std.sys.Fs.exists(grammar_plugin_path(cache.clone(), "mini".clone()))? } catch { _ => false }
+        let meta_text: str = try { std.sys.Fs.read_text(grammar_meta_path(cache.clone(), "mini".clone()))? } catch { _ => "".clone() }
+        let meta: GrammarMeta = std.json.decode<GrammarMeta>(meta_text)?
+        assert meta.origin_kind == "config" && meta.origin_name == "mini"
+        assert meta.repo == repo && meta.path == "grammars/mini" && meta.ref_name == ""
         // Second run sees it installed and does nothing.
         assert auto_install_grammars(settings.clone(), cache.clone()).len() == 0u64
         // disabled skips auto install.
@@ -317,6 +321,46 @@ test "load_review_with respects the treesitter enabled flag" {
             load_review_with(root.clone(), Scope.default(), false)?
         }
         assert off.contexts.len() == 1u64 && off.contexts[0].new_defs.len() == 0u64
+    }
+}
+
+test "grammar update rebuilds installed grammars and reports errors" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-update")?
+        defer t.close_quiet()
+        let cache = std.path.join(t.path(), "cache")
+        let source_cfg = GrammarSourceConfig {
+            name: "mini".clone(),
+            source: "tests/fixtures/mini-grammar".clone(),
+            path: ".".clone(),
+            file_types: ["mini".clone()],
+        }
+        let settings = GrammarSettings { sources: [source_cfg.clone()] }
+        let installed = grammar_install_with("mini".clone(), cache.clone(), settings.clone())
+        assert installed.ok
+        // Update from config source.
+        let up1 = grammar_update(settings.clone(), cache.clone(), [])
+        assert up1.ok && up1.updated.len() == 1u64 && up1.updated[0] == "updated mini"
+        // Update by explicit name.
+        let names: Vec<str> = ["mini".clone()]
+        let up2 = grammar_update(settings.clone(), cache.clone(), names)
+        assert up2.ok && up2.updated[0] == "updated mini"
+        // Config removed: fall back to recorded repo/path/ref metadata.
+        let no_cfg = GrammarSettings {}
+        let up3 = grammar_update(no_cfg, cache.clone(), [])
+        assert up3.ok && up3.updated.len() == 1u64
+        // Missing grammar / old metadata without source.
+        let missing_name: Vec<str> = ["nope".clone()]
+        let up_missing = grammar_update(settings.clone(), cache.clone(), missing_name)
+        assert !up_missing.ok && up_missing.errors.len() == 1u64 && up_missing.errors[0].contains("not installed")
+        let orphan_dir = grammar_dir(cache.clone(), "orphan".clone())
+        try { std.sys.Fs.make_dir_all(orphan_dir.clone())? } catch { _ => assert false }
+        try { std.sys.write_text(grammar_meta_path(cache.clone(), "orphan".clone()), "{\"name\":\"orphan\",\"symbol\":\"tree_sitter_orphan\",\"file_types\":[\"orp\"],\"source\":\"old\"}")? } catch { _ => assert false }
+        let up_orphan = grammar_update(GrammarSettings {}, cache.clone(), [])
+        assert !up_orphan.ok && up_orphan.errors.len() == 1u64 && up_orphan.errors[0].contains("no update source")
+        // Old meta json decodes with additive defaults.
+        let old_meta: GrammarMeta = std.json.decode<GrammarMeta>("{\"name\":\"old\",\"symbol\":\"tree_sitter_old\",\"file_types\":[\"old\"],\"source\":\"old\"}")?
+        assert old_meta.origin_kind == "" && old_meta.repo == "" && old_meta.path == "." && old_meta.ref_name == ""
     }
 }
 

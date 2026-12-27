@@ -50,6 +50,9 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   (repo URL or local path + inner path/ref), `grammar_install_with`
   (config override aware), `auto_install_grammars`,
   `configured_grammar_for_ext`/`missing_grammar_for_paths` (prompt selection),
+  `grammar_update`/`update_one` (rebuild installed grammars from config/builtin/
+  recorded meta). `GrammarMeta` gained additive `origin_kind`, `origin_name`,
+  `repo`, `path`, `ref_name` fields (old meta.json still decodes).
   `grammar_remove`, `grammar_run_cmd`/`grammar_git_cmd`/`grammar_cc_cmd`/
   `grammar_cxx_cmd`/`default_cc`/`command_available`.
 - `ffi/ts_shim.c` — C bridge compiled into bldiff: `dlopen`s a grammar plugin,
@@ -99,7 +102,7 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   tests provide these plus `SystemEnv` where they call roots. `relocate_all`
   refreshes/fills anchors; stale rows are `NO_ROW`.
 - `main.blood` — CLI (`show`, `next`, `wait [--json]`, `submit
-  [--gh|--glab|--tangled]`, `skill`, `grammar install|list|remove|doctor`,
+  [--gh|--glab|--tangled]`, `skill`, `grammar install|update|list|remove|doctor`,
   `--config`), TUI host loop. `main()` provides `TsPluginSys`; `run_tui` needs
   it and passes `loaded.grammar` to `open`. `grammar` commands load config
   (repo root or cwd) and use configured tools/sources; `doctor` shows resolved
@@ -113,7 +116,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 62 tests, all pass
+blood test           # 63 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -123,6 +126,8 @@ Grammar plugin manual checks (with temp cache, no changes to real home):
 
 ```sh
 BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar install tests/fixtures/mini-grammar
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar update
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar update mini
 BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar list
 BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar doctor
 BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar remove mini
