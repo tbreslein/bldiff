@@ -20,7 +20,7 @@ test "tui key flow: comment, send, reload through the pure Ui" {
         run_git_ok(root, ["commit", "-qm", "init"])
         let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\nTWO\nthree\n")? } catch { _ => assert false }
         let git_dir: str = std.path.join(root, ".git")
-        let ui: Ui = open(root, git_dir, Scope.default())
+        let ui: Ui = open(root, git_dir, Scope.default(), default_palette())
         assert ui.review.files.len() == 1u64
         // Move the cursor to the added line.
         let add_row: u64 = NO_ROW

@@ -1,0 +1,206 @@
+#+title: bldiff
+#+options: toc:nil
+
+/Terminal diff reviewer for agentic coding loops./
+
+bldiff (Blood Line Diff) sits in one terminal pane while a CLI agent
+(opencode, Claude Code, Codex, anything with a shell) works in the other.
+You review the diff, leave =todo= and =question= comments on it, and a
+separate key seals them into a submission the agent picks up with
+=bldiff wait= — nothing streams to the agent while you type. Later the same
+submissions can go to GitHub or GitLab.
+
+Draft comments never leave the repo: state lives under =.git/bldiff/= and is
+never committed or pushed.
+
+* Status — v0.1
+
+Works today:
+
+- TUI diff reviewer: continuous unified diff, j/k + page/hunk/top-bottom
+  movement, range selection with visible highlight, inline comment boxes
+  (todo / question) with readline editing and wrapping.
+- All eight review scopes through a fuzzy picker: uncommitted, unstaged,
+  staged, last commit, HEAD vs commit, commit A vs B, HEAD vs branch,
+  branch A vs B (branch comparisons use the merge-base).
+- Sealing drafts into immutable submissions, markdown/JSON rendering,
+  per-consumer cursors, =.git/bldiff/= storage.
+- Agent control: =bldiff show <path[:line]>= moves the running TUI,
+  =bldiff next= jumps to the next file, =bldiff wait= blocks for the next
+  submission.
+- Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
+  and an example config.
+
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): =e= and =Ctrl-o= do not
+spawn =$EDITOR=, =/= search is not implemented, stale comments are hidden
+rather than displayed, saved comments cannot be edited or deleted, the
+missing readline keys are deferred, and forge (=gh=/=glab=) submission and
+semantic anchors are later work.
+
+* Requirements
+
+- Nix with flakes (recommended). [[file:flake.nix][flake.nix]] pins the Blood
+  0.0.25 toolchain and a dev shell with git/curl.
+- Or Blood 0.0.25 on your PATH with Clang 16+ for native builds.
+- A git repository to review.
+
+* Build
+
+#+begin_src sh
+direnv allow          # or: nix develop
+blood pkg fetch       # once per checkout, installs package provenance receipts
+blood check
+blood test
+blood build -o bldiff
+#+end_src
+
+=package.lock= pins Blood's bundled packages (=tui=, =fuzzy=, =git= and
+their transitive dependencies) to tag =v0.0.25=.
+
+* Use
+
+Run =bldiff= in a repo with uncommitted changes; put your agent in the pane
+beside it.
+
+#+begin_src text
+bldiff [--config FILE]        review uncommitted changes in the TUI
+bldiff show <path[:line]>     move the running TUI to a file or line
+bldiff next                   move the running TUI to the next changed file
+bldiff wait [--json]          print the next sealed submission (blocks)
+bldiff --help | --version
+#+end_src
+
+The loop:
+
+1. The agent edits files and runs =bldiff show src/auth.ts:40= to point you
+   at the change.
+2. You review in bldiff; =t= adds a todo, =a= adds a question (optionally
+   after =v= over a range). =Ctrl-s= or =Enter= saves the comment box.
+3. =s= seals all drafts into a submission. They stay visible marked sent.
+4. The agent, blocked in =bldiff wait=, receives the submission as markdown
+   (or =--json=): it applies each =[todo]= and answers each =[question]=
+   without changing code for it. Re-running =wait= blocks again.
+5. The agent edits again; bldiff shows a dirty badge. =r= reloads and
+   relocates comments by their quoted lines.
+
+** TUI keys
+
+| Key | Action |
+|-----+--------|
+| =j= / =k=, =Up= / =Down= | move one line |
+| =Ctrl-d= / =Ctrl-u= | half page down / up |
+| =g= / =G= | top / bottom |
+| =[= / =]= | previous / next hunk |
+| =v= | start / cancel range selection, then move and press =t= or =a= |
+| =t= | comment as =todo= on the current line |
+| =a= | comment as =question= ("ask") |
+| =s= | send (seal) all drafts as one submission |
+| =r= | reload the diff; relocate comments, hide stale ones |
+| =d= | diff scope picker (fuzzy filter, commits, branches) |
+| =?= | toggle the key-hint footer |
+| =q=, =Ctrl-c= | close help first, then quit |
+| in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
+| in the comment box: =Ctrl-a/e/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z= / =Ctrl-y=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing |
+
+Not implemented yet: =/= search, =e= (open file in =$EDITOR=), =Ctrl-o=
+(edit comment body in =$EDITOR=) — they currently show a status message.
+
+** Pickers
+
+=d= opens a floating picker listing the eight scopes. Modes that compare
+refs open a second picker:
+
+- commits show short hash, subject, author and relative age (newest first,
+  up to 300 from HEAD and all branch tips);
+- branches list local branches first (current marked), then =origin/*=
+  remotes;
+- typing filters with fuzzy matching; =↑/↓= or =Ctrl-p/n= move, =Enter=
+  picks, =Esc= cancels.
+
+** Scopes
+
+| Mode | Base → Head |
+|------+-------------|
+| Uncommitted (default) | HEAD → worktree |
+| Unstaged | index → worktree |
+| Staged | HEAD → index |
+| Last commit | HEAD^ → HEAD |
+| HEAD vs commit | HEAD → picked commit |
+| Commit A vs B | A → B |
+| HEAD vs branch | merge-base(HEAD, branch) → branch |
+| Branch A vs B | merge-base(A, B) → B |
+
+* Configuration
+
+Colors live in a =Palette= loaded when the TUI starts:
+
+1. =<repo-root>/bldiff.toml= if present,
+2. else =$XDG_CONFIG_HOME/bldiff/config.toml= if set and present,
+3. else =~/.config/bldiff/config.toml=.
+
+First existing file wins. =bldiff --config FILE= (also =-c FILE=,
+=--config=FILE=) skips discovery and loads FILE on top of the defaults; an
+unreadable file exits 2. Without a config file the default palette uses the
+terminal's 16-color ANSI palette (muted text ANSI 8, adds green, deletes red,
+files blue, hunks magenta) with =comment_bg= at 256-color 237.
+
+Config is a TOML subset today: a flat =[colors]= table with
+=key = "value"= lines. Values are hex (=#RRGGBB=), ANSI names
+(=red=, =bright-blue=, =grey= = =bright-black=, …), =default=, or an index
+string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
+sections and keys are ignored. Keys:
+
+=fg=, =muted=, =file=, =hunk=, =add=, =del=, =todo=, =ask=, =editing=,
+=sent=, =panel_bg=, =panel_border=, =range_bg=, =comment_bg=.
+
+See [[file:example-config/bldiff.toml][example-config/bldiff.toml]] for the
+gruvsimple.nvim-based palette used in development; a test asserts that file
+lists every configurable color key.
+
+* Storage
+
+Everything is local to the checkout, inside the worktree's git dir
+(=<git-dir>/bldiff/=; a linked worktree gets its own):
+
+- =branches/<branch-key>.json= — drafts + sealed comments for the branch;
+- =submissions/<id>.json= — immutable submissions (JSON source of truth for
+  =wait --json= and later forge submission);
+- =consumers/<name>.cursor= — last submission id handed to each consumer
+  (=agent= today; =gh=/=glab= later).
+
+The control socket lives at =$TMPDIR/bldiff/<hash-of-git-dir>.sock= (kept
+out of =.git/= because of the short Unix socket path limit).
+
+* Development
+
+#+begin_src sh
+blood check
+blood test        # headless; no terminal or pty needed
+blood lint
+blood build -o bldiff
+#+end_src
+
+The suite covers markdown rendering, JSON round-trips, submission sealing and
+consumer cursors, git scope loading against a temporary repository, quote
+relocation, wrapping/caret placement, the palette config parser (including
+that =example-config/bldiff.toml= lists every key), and the TUI key flow
+driven headlessly through =Ui=.
+
+| File | Role |
+|------+------|
+| =model.blood= | comment/submission types, markdown renderer |
+| =repo.blood= | git scopes, row building, relocation, commit/branch lists |
+| =store.blood= | =.git/bldiff/= files and cursors |
+| =ipc.blood= | per-repo Unix socket and one-line commands |
+| =config.blood= | config discovery and =[colors]= parsing |
+| =app.blood= | TUI state, key handling, pickers, line building, painting |
+| =main.blood= | CLI verbs, =wait= loop, TUI host loop |
+
+- [[file:DESIGN.org][DESIGN.org]] — decisions, rationale, roadmap, open
+  questions, implementation status and config reference.
+- [[file:HANDOFF.md][HANDOFF.md]] — the next task for a fresh agent.
+
+* Neovim and the agent
+
+bldiff only needs a CLI harness that can run shell commands: =bldiff show=
+and =bldiff wait= are plain CLI. Anything that can call them works.

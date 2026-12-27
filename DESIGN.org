@@ -79,10 +79,12 @@ head side adds. First pick is base, second is head.
   table is covered without spawning git. If =pkg/git= hits a gap (submodules,
   odd worktree cases), shell out to =git= there; =gh=/=glab= stay subprocesses
   for the later forge sink.
-- *Reload is explicit.* A file watcher notices changes and shows a dirty
-  badge (=N files changed — r to reload=); the view never auto-refreshes
-  under the cursor. =r= snapshots the new state as the next round,
-  relocates comments by quote, marks those whose quote disappeared =stale=.
+- *Reload is explicit.* A 500 ms poll of the reviewed files' stat plus the
+  index notices changes and flips a dirty badge (=● changed — r reload=);
+  the view never auto-refreshes under the cursor. New untracked files
+  outside the loaded review are noticed only when =r= reloads. =r=
+  snapshots the new state as the next round, relocates comments by quote,
+  and hides those whose quote disappeared (stale; see §12).
 
 ** Picker
 
@@ -114,9 +116,10 @@ A comment = anchor + body:
 - *quote*: the text the comment pointed at (first/last lines, capped)
 - status: draft → sealed (in a submission); =stale= when relocation fails
 
-On reload, a comment relocates by searching for its quote near the old
-position. If the quote is gone or ambiguous, the comment is marked =stale=
-and still shows its quote so you can read what it meant.
+On reload, a comment relocates by finding the first quoted line on the same
+file and side (and the last quoted line for a range) and refreshing its line
+numbers. If the quote is gone, the comment is marked =stale=: it stays in
+state but is currently hidden in the view (open policy, §11).
 
 Why B: the quote is what survives edits, it needs no per-language parsing,
 and it is exactly what the agent needs to find the code again. The quote
@@ -137,9 +140,13 @@ in v1). JSON is the source of truth; markdown is a rendering of it.
 
 ** JSON (consumed by forge sinks, =wait --json=)
 
-Per comment: =file=, =side=, =start_line=, =end_line=, =kind=, =body=,
-=quote=, and the round's snapshot =base=/=head=. Per submission: an id, the
-round/snapshot, comments. Exact schema spelling is *Open*.
+- =Submission=: =id=, =branch= ("" when detached), =base=, =head=,
+  =head_short= (labels for the snapshot), =comments=.
+- =Comment=: =id=, =file=, =side= ("New" | "Old"), =start_line=, =end_line=,
+  =kind= ("Todo" | "Question"), =body=, =quote= (=Vec<str>=), =sealed=.
+- The snapshot lives on the submission, not on each comment. On disk:
+  =<git-dir>/bldiff/submissions/<6-digit id>.json= and per-branch state at
+  =<git-dir>/bldiff/branches/<branch-key>.json= (=next_id=, =comments=).
 
 ** Markdown (default output of =bldiff wait=)
 
@@ -174,17 +181,18 @@ submission can go to the agent and later to a forge.
 
 * 6. Transport
 
-- The *running TUI owns a Unix socket* per repo; the =bldiff= CLI
-  (=show=, =next=, =wait=, later =submit=) talks to it. Verbs outside
-  =show= / =next= / =wait= are *Open*.
-- =bldiff show <file>:<line>= makes the TUI jump to and highlight that
-  hunk; =bldiff next= advances.
-- =bldiff wait=: if an unconsumed submission is queued for this consumer,
-  print and exit; otherwise block until =s= seals one (or the socket goes
-  away). A durable submission file plus a socket wake means no polling and
-  no race between "agent is busy" and "you pressed send".
-- =s= writes a durable submission and wakes waiters; it never pushes into
-  the agent's pane (fragile, no forge path).
+- The *running TUI owns a Unix socket* per repo (=ipc.blood=) for moving
+  the viewer. The CLI sends one-line commands and gets a one-line reply:
+  =show <path[:line]>=, =next=, =ping=; replies start with =ok= or =err=.
+  No socket (TUI not running) prints a clear error and exits 1.
+- =bldiff show <file>[:<line>]= jumps the cursor to that file (and the
+  new-side line when given); =bldiff next= jumps to the next changed file
+  and wraps.
+- =bldiff wait= does not use the socket: it polls the submission files and
+  =consumers/agent.cursor= every 100 ms (blocking from the agent's point of
+  view), prints the next submission once, then advances the cursor.
+- =s= writes a durable submission file and updates state; it never pushes
+  into the agent's pane (fragile, no forge path).
 - Later sinks: =bldiff submit --gh|--glab= is another consumer of the same
   store, run explicitly.
 
@@ -217,10 +225,9 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   =bldiff.toml=; see §14). Foregrounds default to the terminal's 16-color
   ANSI palette: default fg, ANSI 8 muted text (status, hints, sent comments,
   backdrop while a picker is open), 2 green adds, 1 red deletes, 4 blue
-  files, 5 magenta hunk headers. The lifted backgrounds (floating picker,
-  range select, comment boxes) default to 256-color grays 236/237, because
-  ANSI 8 is a light beige-grey on common dark themes. Range select keeps
-  the cursor row reversed and gives the other selected rows the line's own
+  files, 5 magenta hunk headers. =panel_bg= and =range_bg= default to ANSI
+  8; =comment_bg= defaults to 256-color gray 237. Range select keeps the
+  cursor row reversed and gives the other selected rows the line's own
   foreground on =range_bg=.
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
@@ -234,7 +241,7 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   sides, the title in the top edge, the fuzzy filter query directly inside,
   results under it (selected row reversed, full width) and key hints in the
   bottom edge. While open, the diff behind is repainted in muted grey
-  (=Palette.muted=) and the panel uses =panel_bg= (default 236). Scope,
+  (=Palette.muted=) and the panel uses =panel_bg= (default ANSI 8). Scope,
   commit and branch pickers all go through it; a file picker later joins
   the same interface.
 - Comment entry =Ctrl-s= saves, =Esc= cancels, =Ctrl-o= inside the box
@@ -250,41 +257,43 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 - =e= from the diff opens the file at the cursor line in =$EDITOR=
   (lazygit-style shell-out).
 
-| Key | Action |
-|-----+--------|
-| =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move |
-| =[= / =]= | previous/next hunk or file |
-| =/= | search in the diff |
-| =v= then =t= / =a= | range comment (todo / ask) |
-| =t= | new todo on current line |
-| =a= | new question ("ask") on current line |
-| =s= | send (seal) all drafts as one submission |
-| =e= | open current file at cursor line in =$EDITOR= |
-| =r= | reload; relocate comments; mark stale |
-| =d= | diff scope picker |
-| =q= | quit |
-| =?= | help |
-| in input: =Ctrl-s= / =Esc= / =Ctrl-o= | save / cancel / body in =$EDITOR= |
+| Key | Action | Status |
+|-----+--------+--------|
+| =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move | done |
+| =[= / =]= | previous/next hunk | done |
+| =v= then =t= / =a= | range comment (todo / ask) | done |
+| =t= | new todo on current line | done |
+| =a= | new question ("ask") on current line | done |
+| =s= | send (seal) all drafts as one submission | done |
+| =r= | reload; relocate comments; hide stale | done |
+| =d= | diff scope picker | done |
+| =q=, =Ctrl-c= | close help first, then quit | done |
+| =?= | toggle the key-hint footer | done |
+| in input: =Enter= / =Ctrl-s=, =Esc= | save, cancel | done |
+| =/= | search in the diff | not yet |
+| =e= | open current file at cursor line in =$EDITOR= | stub (status message) |
+| in input: =Ctrl-o= | edit comment body in =$EDITOR= | stub (status message) |
 
 * 9. Roadmap
 
-** v1 — local review loop
+** v1 — local review loop (v0.1 ships most of this; gaps in §12)
 
 Done when: with any CLI agent harness in one pane (opencode in daily use)
 and =bldiff= in the other, in a repo with uncommitted agent edits:
 
 - the worktree-vs-HEAD diff renders and navigates;
 - the agent's =bldiff show <file>:<line>= moves the view;
-- =t= / =a= comments (line and range) save with the readline keys above,
-  and =e= opens the file in =$EDITOR= at the cursor line;
+- =t= / =a= comments (line and range) save with the built-in readline keys
+  (=e= / =$EDITOR= hand-off and missing readline extras still open);
 - =s= seals a submission; the agent's =bldiff wait= returns it and exits;
-- =r= reloads, relocates comments, marks stale;
+- =r= reloads and relocates comments (stale policy open);
 - the scope picker covers the eight modes with fuzzy commit/branch pickers;
 - state survives a TUI restart; tests cover storage, relocation, and the
-  loop headlessly (=tui.TestApp=).
+  key flow headlessly (driving =Ui= directly, not =tui.TestApp=).
 
-Out of v1: missing readline extras, forge submission, semantic anchors,
-side-by-side, syntax highlighting, subset-preview before sending, GUI.
+Out of v1: missing readline extras, =$EDITOR= hand-off, search, forge
+submission, semantic anchors, side-by-side, syntax highlighting,
+subset-preview before sending, GUI.
 
 ** First follow-up — readline completeness
 
@@ -318,16 +327,18 @@ Fill the gaps readline hands expect in the comment box: =Ctrl-b/f=,
 
 * 11. Open questions
 
-- *CLI verb set* beyond =show=, =next=, =wait=, =submit=; socket wire
-  framing; stale-socket handling when the TUI is not running.
 - *How the harness learns the loop*: any CLI harness can call =bldiff show=
   and =bldiff wait=; we supply a skill or AGENTS.md-style snippet (written
   for opencode first) explaining [todo] vs [question].
 - *Exact markdown header wording* (prompt-shaped; tune with real harnesses).
-- *Stale comments*: what happens if a stale draft is part of =s=, and
-  whether stale drafts can be edited or re-anchored manually.
-- *Editing/deleting saved drafts*: keys and flow are not designed yet.
-- *On-disk layout* inside =<git-dir>/bldiff/= and the JSON schema spellings.
+- *Stale comments*: what happens if a stale draft is part of =s= (today it
+  is still sent), and whether stale drafts should be shown with their quote,
+  edited or re-anchored manually.
+- *Editing/deleting saved comments*: keys and flow are not designed yet.
+- *Socket lifetime*: the TUI removes and rebinds the socket path on start;
+  a second running bldiff on the same repo would take it over. Single
+  instance is assumed; detection is not designed.
+- *Schema evolution*: state/submission JSON has no version field yet.
 
 * 12. v1 implementation status
 
@@ -339,15 +350,17 @@ Built in Blood 0.0.25 alongside this document.
 | =repo.blood= | scope table, =load_review= via bundled =pkg/git=, row building, =relocate=, commit/branch pickers |
 | =store.blood= | =.git/bldiff/= layout: branch-keyed drafts, =submissions/<id>.json=, =consumers/<name>.cursor= |
 | =ipc.blood= | =$TMPDIR/bldiff/<fnv(git-dir)>.sock=, nonblocking listener, one-line commands |
-| =app.blood= | =Ui= state, key handling, pure =build_lines=, =paint= into =terminal.Grid= using the =pkg/tui= runtime |
-| =main.blood= | CLI verbs, =wait= loop, the TUI host loop (alt screen, input decode, socket poll, dirty check) |
+| =app.blood= | =Ui= state, =Palette= defaults, key handling, pickers, =wrap_chunks=, =build_lines=, =paint= (=terminal.Grid= via the =pkg/tui= runtime) |
+| =config.blood= | =bldiff.toml= discovery, TOML-subset =[colors]= parser, =color_keys()= |
+| =main.blood= | CLI verbs and flags (=--config=), =wait= loop, the TUI host loop (alt screen, input decode, socket poll, dirty check) |
 
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: =j/k=, =Ctrl-d/u=, =g/G=, =[ ]= hunks, =v= range select, =t= todo, =a= ask, =s= send, =r= reload, =d= scope picker, =?= help, =q= quit. Composer: =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= is stubbed (message says not wired).
-- *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300).
+- *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
+- *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette and a test enforces that it lists every key in =color_keys()=.
 
 ** Known gaps in v1 (not yet done)
 
@@ -355,7 +368,7 @@ Built in Blood 0.0.25 alongside this document.
 - =/= search in the diff is not implemented; =?= toggles the key hint line only.
 - Stale comments: a comment whose quote vanishes is kept in state but hidden (=comment_rows= = NO_ROW); a stale draft is still included when =s= seals drafts. Decide whether send should skip stale drafts.
 - Saved comments cannot be edited or deleted from the TUI yet.
-- The TUI was only exercised through headless =Ui= tests; no interactive terminal run happened in the build sandbox (no pty available). Build and =wait= were exercised end to end.
+- Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet.
 - =package.lock= pins tag =v0.0.25= (commit =427981f4d5a53da52eaa1f70b75170bd23c2de46=); =blood pkg fetch= verified the pinned tree hashes on the networked checkout.
 - Config is a TOML subset (flat =[colors]= section, see §14); other settings and the full TOML surface can move to bundled =pkg/toml= when they grow.
 
@@ -383,6 +396,13 @@ Built in Blood 0.0.25 alongside this document.
   =$XDG_CONFIG_HOME/bldiff/config.toml=, then
   =~/.config/bldiff/config.toml=. First existing file wins (no merging
   between files).
+- *Force a file*: =bldiff --config FILE= (also =-c FILE=, =--config=FILE=)
+  skips discovery and loads FILE on top of the defaults; an unreadable file
+  exits 2 with a message.
+- *Example config*: =example-config/bldiff.toml= holds the gruvsimple-based
+  palette and lists every key in =color_keys()=. A test parses it and fails
+  if any configurable color key is missing or unknown, so the example
+  cannot drift from the schema.
 - *Format*: a TOML subset today — a flat =[colors]= table with
   =key = "value"= lines (=#= comments allowed). Unknown sections and keys
   are ignored so the file can grow.
@@ -394,9 +414,12 @@ Built in Blood 0.0.25 alongside this document.
 
 #+begin_src toml
 [colors]
-panel_bg = 235
-range_bg = 236
-comment_bg = 237
-add = "#b8bb26"
-todo = "bright-red"
+fg = "#d4be98"
+panel_bg = "#363636"
+range_bg = "#363636"
+comment_bg = "#363636"
+add = "#a9b665"
+todo = "#ea6962"
 #+end_src
+
+The complete file is =example-config/bldiff.toml=.

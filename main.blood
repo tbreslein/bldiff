@@ -7,7 +7,7 @@ fn usage() -> str {
     let s = "bldiff ${VERSION} — Blood Line Diff\n"
     s.push("\n")
     s.push("usage:\n")
-    s.push("  bldiff                 review uncommitted changes in the TUI\n")
+    s.push("  bldiff [--config FILE] review uncommitted changes in the TUI\n")
     s.push("  bldiff show <path[:line]>   move the running TUI to a file or line\n")
     s.push("  bldiff next            move the running TUI to the next changed file\n")
     s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
@@ -180,13 +180,23 @@ fn tui_config() -> tui.RunConfig {
     tui.RunConfig { alt_screen: true, mouse: true, kitty: true, probes: true, tick_ms: 0u64 }
 }
 
-fn run_tui() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup } {
+fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup } {
     let pair = find_repo()
     let .Some(rp) = pair else {
         eprint("bldiff: not inside a git repository")
         return 2
     }
     let (root, git_dir) = rp
+    let pal: Palette = match forced_config {
+        .Some(path) => match load_palette_at(path) {
+            .Some(p) => p,
+            .None => {
+                eprint("bldiff: cannot read config '${path}'")
+                return 2
+            },
+        },
+        .None => load_palette(root),
+    }
     let cfg: tui.RunConfig = tui_config()
     let host: terminal.Host = tui.open_host(cfg)
     if !host.is_tty() {
@@ -197,7 +207,7 @@ fn run_tui() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock
     let ws: terminal.Winsize = host.size()
     let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), cfg)
     rt.note_host_size(ws)
-    let ui: Ui = open(root, git_dir, Scope.default())
+    let ui: Ui = open(root, git_dir, Scope.default(), pal)
     ui.width = rt.cols.to_u64()
     ui.height = rt.rows.to_u64()
     let listener: Option<std.os.Fd> = listen(git_dir)
@@ -280,7 +290,27 @@ pub fn main() -> u8 {
         std.os.Libc,
         std.os.ExitCleanup,
     } {
-        let args: Vec<str> = std.os.args()
-        if args.len() > 0u64 { run_cli(args) } else { run_tui() }
+        let raw: Vec<str> = std.os.args()
+        let forced: Option<str> = .None
+        let rest: Vec<str> = []
+        let i: u64 = 0u64
+        while i < raw.len() {
+            let a: str = raw[i].clone()
+            if a == "--config" || a == "-c" {
+                if i + 1u64 >= raw.len() {
+                    eprint("bldiff: --config needs a FILE")
+                    return 2
+                }
+                forced = .Some(raw[i + 1u64].clone())
+                i += 2u64
+            } else if std.text.starts_with(a, "--config=") {
+                forced = .Some(a[9u64..a.len()].clone())
+                i += 1u64
+            } else {
+                rest.push(a)
+                i += 1u64
+            }
+        }
+        if rest.len() > 0u64 { run_cli(rest) } else { run_tui(forced) }
     }
 }

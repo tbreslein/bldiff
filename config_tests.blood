@@ -44,3 +44,16 @@ test "local bldiff.toml is discovered before user config" {
         assert pal.add == terminal.hex_color(0x123456u32)
     }
 }
+
+test "example config lists every configurable color key" {
+    provide { std.sys.SystemFs } {
+        let text: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
+        let have: Vec<str> = colors_section_keys(text.clone())
+        let keys: Vec<str> = color_keys()
+        assert have.len() == keys.len()
+        for k in keys { assert have.contains(k) }
+        // The example also has to parse and load as a real palette.
+        assert load_palette_at("example-config/bldiff.toml") is .Some(_)
+        assert load_palette_at("example-config/does-not-exist.toml") is .None
+    }
+}

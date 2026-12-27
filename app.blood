@@ -29,8 +29,8 @@ pub struct Palette {
 fn ansi(idx: u8) -> terminal.Color { terminal.Color.Ansi { idx } }
 fn indexed(idx: u8) -> terminal.Color { terminal.Color.Palette { idx } }
 
-/// Defaults: fg colors from the terminal's 16-color ANSI palette, background lifts from the
-/// 256-color grayscale ramp (236/237) because ANSI 8 is a light beige on many dark themes.
+/// Defaults: everything from the terminal's 16-color ANSI palette except comment_bg, which uses
+/// 256-color gray 237 so comment text stays readable on themes where ANSI 8 is light.
 pub fn default_palette() -> Palette {
     Palette {
         fg: terminal.Color.Default,
@@ -43,9 +43,9 @@ pub fn default_palette() -> Palette {
         ask: ansi(4u8),
         editing: ansi(2u8),
         sent: ansi(8u8),
-        panel_bg: indexed(236u8),
+        panel_bg: ansi(8u8),
         panel_border: ansi(7u8),
-        range_bg: indexed(236u8),
+        range_bg: ansi(8u8),
         comment_bg: indexed(237u8),
     }
 }
@@ -112,7 +112,7 @@ pub struct Ui {
     pub pal: Palette,
 }
 
-pub fn open(root: str, git_dir: str, scope: Scope) -> Ui needs { std.sys.Fs, std.sys.Env } {
+pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette) -> Ui needs { std.sys.Fs } {
     let ui = Ui {
         root: root.clone(),
         git_dir: git_dir.clone(),
@@ -131,7 +131,7 @@ pub fn open(root: str, git_dir: str, scope: Scope) -> Ui needs { std.sys.Fs, std
         width: 80u64,
         height: 24u64,
         work_sig: "",
-        pal: load_palette(root),
+        pal,
     }
     reload(mut ui)
     ui
@@ -858,8 +858,8 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     // Top border with the title.
     let title: str = " ${p.title} "
     let tw: u64 = title.str_width()
-    let top: str = if tw + 3u64 <= inner {
-        "┌─${title}${repeat_text("─", inner - 2u64 - tw)}┐"
+    let top: str = if tw + 3u64 <= box_w {
+        "┌─${title}${repeat_text("─", box_w - 3u64 - tw)}┐"
     } else {
         "┌${repeat_text("─", inner)}┐"
     }
@@ -892,8 +892,8 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     // Bottom border with hints.
     let hint: str = " ↑↓ move · Enter pick · Esc cancel "
     let hw: u64 = hint.str_width()
-    let bottom: str = if hw + 4u64 <= inner {
-        "└─${hint}${repeat_text("─", inner - 2u64 - hw)}┘"
+    let bottom: str = if hw + 3u64 <= box_w {
+        "└─${hint}${repeat_text("─", box_w - 3u64 - hw)}┘"
     } else {
         "└${repeat_text("─", inner)}┘"
     }

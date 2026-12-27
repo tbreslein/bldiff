@@ -1,0 +1,17 @@
+# bldiff colors — gruvsimple.nvim (Gruvbox-material-ish, dark) with lazygit-style roles:
+# green adds/editing, red deletes/todos, blue files/questions, grey muted/sent.
+[colors]
+fg = "#d4be98"
+muted = "#7c6f64"
+file = "#7daea3"
+hunk = "#d3869b"
+add = "#a9b665"
+del = "#ea6962"
+todo = "#ea6962"
+ask = "#7daea3"
+editing = "#a9b665"
+sent = "#7c6f64"
+panel_bg = "#363636"
+panel_border = "#d4be98"
+range_bg = "#363636"
+comment_bg = "#363636"
