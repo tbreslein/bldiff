@@ -131,9 +131,11 @@ file and side (and the last quoted line for a range) and refreshing its line
 numbers. If the quote is gone, the comment is marked =stale=: it stays in
 state and is shown at the bottom of the diff in a =stale comments= section
 with its original location and quote. Stale drafts can be selected and
-edited or deleted like live drafts, but =s= skips them (they stay unsealed)
-and reports how many were skipped; sealed stale comments stay visible but
-immutable. Manual re-anchoring is not implemented yet.
+edited, deleted, or manually re-anchored like live drafts, but =s= skips them
+(they stay unsealed) and reports how many were skipped; sealed stale comments
+stay visible but immutable. Re-anchoring (=A= on a stale draft, then navigate
+to a live row or =v= range and =Enter=; =Esc= cancels) refreshes file, side,
+lines, quote, and semantic anchor, persists, and clears stale status.
 
 Why B: the quote is what survives edits, it needs no per-language parsing,
 and it is exactly what the agent needs to find the code again. The quote
@@ -506,6 +508,7 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =c= | new general/forge comment on current line | done |
 | =Enter= on a selected draft | edit the draft in place | done |
 | =Enter= on a selected PR thread | collapse / expand replies | done |
+| =A= on a stale draft | re-anchor to a live row/range (=v= range, =Enter= confirms, =Esc= cancels) | done |
 | =x= on a selected draft | delete the draft | done |
 | =R= on a selected PR thread | reply to the thread | done |
 | =E= on a selected PR thread | edit your own last comment | done |
@@ -600,13 +603,13 @@ tree-sitter runtime + C bridge parses matching files and merges plugin
 definitions with the built-in structural scanner, with full fallback on
 missing tools/plugins/parse failures.
 
-** Next — manual re-anchoring for stale comments
+** v0.2.x — manual re-anchoring for stale comments (done)
 
-Stale comments stay visible in the bottom section; add a keyflow in the TUI to
-re-anchor a selected stale draft (and possibly sealed comment metadata? decide)
-to the current row/range, updating its file/side/lines/quote/anchor and
-clearing stale status. Keep =s= skipping still-stale drafts and keep sealed
-comments immutable unless a deliberate decision changes that.
+Stale drafts can be re-anchored in the TUI: select one, press =A=, move to a
+live diff row (optionally =v= for a range), and press =Enter= to update its
+file/side/lines/quote/semantic anchor, persist it, and clear stale status;
+=Esc= cancels. Sealed comments remain immutable and =s= still skips still-stale
+drafts.
 
 ** Later — forge refinements and polish (stretch)
 
@@ -638,8 +641,9 @@ comments immutable unless a deliberate decision changes that.
   with real harnesses.
 - *Exact markdown header wording* (prompt-shaped; tune with real harnesses).
 - *Stale comments*: settled for v0.2.1 — shown with location/quote,
-  editable/deletable as drafts, skipped by =s= and counted in the status.
-  Manual re-anchoring of a stale comment is still open.
+  editable/deletable as drafts, skipped by =s= and counted in the status;
+  manual re-anchoring landed with =A= (stale drafts only; sealed comments
+  stay immutable).
 - *PR threads and forge comments*: Tangled CLI 0.1.0 has no inline or
   threaded PR comments, no reviewer filter, and no review states; bldiff
   falls back to top-level comments/all open PRs. GitLab draft creation can
@@ -690,9 +694,9 @@ Built in Blood 0.0.25 alongside this document.
 
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
-- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
+- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds, grammar install) goes through =open_picker= / =paint_picker=.
-- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
+- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, =A= re-anchors a stale draft to a live row/range, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
 - *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =update [name...]=, =list=, =remove <name>=, =doctor=. =update= rebuilds installed grammars from current config source/path/ref, else current builtin pin, else recorded =meta.json= origin/repo/path/ref; local paths recompile working tree, branch refs pull latest, pinned tags rebuild same tag; failed compile keeps old plugin/meta. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + generated parser files. Configured =[treesitter]= (=enabled= default true, =auto_install=, =auto_update= default =[]= off / ="all_installed"= / list, =ask_install= default false, =git=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-update (configured installed names or all installed) runs before auto-install in a background startup job shown with the TUI spinner; ask-install shows a yes/no picker for configured missing grammars when a review file needs them (suppressed while a grammar job is running). Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
@@ -702,7 +706,6 @@ Built in Blood 0.0.25 alongside this document.
 
 ** Known gaps (not yet done)
 
-- Stale comments are shown and safe to send, but there is no manual re-anchor key yet; edit/delete the stale draft and recreate it on a live line.
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + generated parser files (source-only grammar checkouts need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments are immutable; there is no retraction/editing path for a sealed submission.

@@ -670,6 +670,132 @@ test "stale comments are visible, editable, and never sealed" {
 }
 
 
+test "manual re-anchor moves stale draft to a live row and range" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-reanchor")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1,2 +1,4 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Ctx, text: "const keep = 1", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "function newFn() {", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "  return 1", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "}", old_no: 0u64, new_no: 4u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.ts", status: "modified", added: 3u64, deleted: 0u64, row_start: 0u64, row_end: rows.len() }],
+            rows,
+            contexts: [FileContext {
+                path: "a.ts",
+                lang: "ts",
+                old_lines: ["const keep = 1", ""],
+                new_lines: ["const keep = 1", "function newFn() {", "  return 1", "}"],
+                old_defs: [],
+                new_defs: [Definition { kind: "function", name: "newFn", start_line: 2u64, end_line: 4u64 }],
+            }],
+        }
+        let state = StateData {
+            next_id: 4u64,
+            comments: [
+                Comment { id: 1u64, file: "a.ts", side: Side.New, start_line: 99u64, end_line: 99u64, kind: Kind.Todo, body: "row draft", quote: ["gone"], sealed: false },
+                Comment { id: 2u64, file: "a.ts", side: Side.New, start_line: 88u64, end_line: 88u64, kind: Kind.Question, body: "range draft", quote: ["gone too"], sealed: false },
+            ],
+        }
+        let ui = make_test_ui(root, root, rv, state, [NO_ROW, NO_ROW])
+        select_comment(mut ui, 0)
+        assert ui.cursor_comment is .Some(0)
+        let _ = on_key(mut ui, 'A', 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .Some(1u64)
+        assert ui.cursor_comment is .None && ui.visual is .None
+        assert ui.status.contains("re-anchoring draft #1")
+        // Non-diff row keeps the re-anchor pending.
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .Some(1u64) && ui.status.contains("move to a changed")
+        // Confirm on an added line.
+        ui.cursor = 3u64
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .None && ui.comment_rows[0] == 3u64
+        let c0 = ui.state.comments[0]
+        assert c0.file == "a.ts" && c0.side is Side.New
+        assert c0.start_line == 2u64 && c0.end_line == 2u64
+        assert c0.quote.len() == 1u64 && c0.quote[0] == "function newFn() {"
+        assert !c0.sealed && c0.body == "row draft" && c0.id == 1u64
+        if c0.anchor is .Some(a) {
+            assert a.lang == "ts" && a.node_kind == "function" && a.name == "newFn"
+            assert a.start_offset == 0u64 && a.end_offset == 0u64
+        } else { assert false }
+        assert ui.cursor == 3u64 && ui.cursor_comment is .Some(0)
+        let persisted = load_state(root, "main")
+        assert persisted.comments[0].start_line == 2u64 && persisted.comments[0].quote[0] == "function newFn() {"
+
+        // Re-anchor the second stale draft onto a range.
+        select_comment(mut ui, 1)
+        let _ = on_key(mut ui, 'A', 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .Some(2u64)
+        ui.cursor = 3u64
+        let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
+        assert ui.visual is .Some(3u64)
+        ui.cursor = 4u64
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .None && ui.visual is .None && ui.comment_rows[1] == 4u64
+        let c1 = ui.state.comments[1]
+        assert c1.start_line == 2u64 && c1.end_line == 3u64
+        assert c1.quote.len() == 2u64 && c1.quote[0] == "function newFn() {" && c1.quote[1] == "  return 1"
+        if c1.anchor is .Some(a) {
+            assert a.node_kind == "function" && a.name == "newFn"
+            assert a.start_offset == 0u64 && a.end_offset == 1u64
+        } else { assert false }
+    }
+}
+
+test "manual re-anchor cancels and refuses live or sealed drafts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-reanchor-refuse")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 2u64 }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 4u64,
+            comments: [
+                Comment { id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 1u64, kind: Kind.Todo, body: "live", quote: ["one"], sealed: false },
+                Comment { id: 2u64, file: "a.txt", side: Side.New, start_line: 99u64, end_line: 99u64, kind: Kind.Todo, body: "sealed stale", quote: ["gone"], sealed: true },
+                Comment { id: 3u64, file: "a.txt", side: Side.New, start_line: 98u64, end_line: 98u64, kind: Kind.Todo, body: "draft stale", quote: ["gone"], sealed: false },
+            ],
+        }
+        let ui = make_test_ui(root, root, rv, state, [1u64, NO_ROW, NO_ROW])
+        // Live draft is not stale.
+        select_comment(mut ui, 0)
+        let _ = on_key(mut ui, 'A', 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .None && ui.status.contains("only applies to stale drafts")
+        // Sealed stale comment is immutable.
+        select_comment(mut ui, 1)
+        let _ = on_key(mut ui, 'A', 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .None && ui.status.contains("sealed comments are immutable")
+        // Pending re-anchor blocks unrelated commands, then Esc cancels unchanged.
+        select_comment(mut ui, 2)
+        let _ = on_key(mut ui, 'A', 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .Some(3u64)
+        let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .Some(3u64) && ui.state.comments.len() == 3u64
+        assert ui.status.contains("re-anchor in progress")
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.reanchor is .None && ui.visual is .None
+        assert ui.status.contains("re-anchor cancelled")
+        assert ui.comment_rows[2] == NO_ROW && ui.state.comments[2].start_line == 98u64
+    }
+}
+
 test "PR threads render with authors, reply indentation, collapse, and actions" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")

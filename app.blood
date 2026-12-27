@@ -176,6 +176,8 @@ pub struct Ui {
     pub grammar_job: Option<GrammarJob> = .None,
     pub grammar_busy: str = "",
     pub grammar_frame: u64 = 0u64,
+    /// Stale draft id waiting for a live diff row/range to re-anchor onto.
+    pub reanchor: Option<u64> = .None,
 }
 
 pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: GrammarSettings = GrammarSettings {}, defer_auto: bool = false) -> Ui needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
@@ -219,6 +221,7 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         grammar_job: .None,
         grammar_busy: "",
         grammar_frame: 0u64,
+        reanchor: .None,
     }
     let auto_msgs: Vec<str> = []
     let has_auto: bool = grammar.enabled
@@ -1180,6 +1183,54 @@ fn jump_comment(mut ui: Ui, forward: bool, drafts_only: bool) {
     }
 }
 
+struct AnchorTarget {
+    row: u64
+    file: str
+    side: Side
+    start_line: u64
+    end_line: u64
+    quote: Vec<str>
+}
+
+fn selection_target(ui: Ui) -> Option<AnchorTarget> {
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n { return .None }
+    let row_idx: u64 = ui.cursor
+    let r = ui.review.rows[row_idx]
+    if r.file_index >= ui.review.files.len() { return .None }
+    let anchor = r.anchor()
+    let .Some((side, first_line)) = anchor else { return .None }
+    let start_row: u64 = ui.visual ?? row_idx
+    let (lo, hi) = if start_row <= row_idx { (start_row, row_idx) } else { (row_idx, start_row) }
+    let start_line: u64 = first_line
+    let end_line: u64 = first_line
+    let quote: Vec<str> = []
+    for i in lo..hi + 1u64 {
+        if i >= n { break }
+        let rr = ui.review.rows[i]
+        if rr.file_index != r.file_index { continue }
+        match rr.anchor() {
+            .Some((s, ln)) => {
+                if s == side {
+                    if quote.len() == 0u64 { start_line = ln }
+                    end_line = ln
+                    quote.push(rr.text.clone())
+                }
+            },
+            .None => (),
+        }
+    }
+    if quote.len() == 0u64 { return .None }
+    .Some(AnchorTarget {
+        row: row_idx,
+        file: ui.review.files[r.file_index].path.clone(),
+        side,
+        start_line,
+        end_line,
+        quote,
+    })
+}
+
 fn open_composer(mut ui: Ui, kind: Kind) {
     if selected_is_stale(ui) {
         set_status(mut ui, "stale comment selected — move to a diff line to comment")
@@ -1187,41 +1238,131 @@ fn open_composer(mut ui: Ui, kind: Kind) {
     }
     let n: u64 = ui.review.rows.len()
     if n == 0u64 || ui.cursor >= n { set_status(mut ui, "nothing to comment on"); return }
-    let row_idx: u64 = ui.cursor
-    let r = ui.review.rows[row_idx]
-    let anchor = r.anchor()
-    let .Some((first_side, first_line)) = anchor else {
-        set_status(mut ui, "move to a changed or context line to comment")
-        return
-    }
-    let start_row: u64 = ui.visual ?? row_idx
-    let (lo, hi) = if start_row <= row_idx { (start_row, row_idx) } else { (row_idx, start_row) }
-    let side: Side = first_side
-    let start_line: u64 = first_line
-    let end_line: u64 = first_line
-    let quote: Vec<str> = []
-    for i in lo..hi + 1u64 {
-        if i >= n { break }
-        match ui.review.rows[i].anchor() {
-            .Some((s, ln)) => {
-                if s == side {
-                    if quote.len() == 0u64 { start_line = ln }
-                    end_line = ln
-                    quote.push(ui.review.rows[i].text.clone())
-                }
-            },
-            .None => (),
-        }
+    let target = match selection_target(ui) {
+        .Some(t) => t,
+        .None => {
+            set_status(mut ui, "move to a changed or context line to comment")
+            return
+        },
     }
     ui.visual = .None
     ui.cursor_comment = .None
     ui.pending_keys.clear()
     ui.pending_clear = false
     ui.kill_ring.last_yank = false
-    let file: str = ui.review.files[r.file_index].path.clone()
+    let status_file: str = target.file.clone()
+    let status_line: u64 = target.start_line
     let text: tui.TextInputState = tui.TextInputState.multiline()
-    ui.input = .Some(Composer { kind, row: row_idx, file, side, start_line, end_line, quote, text, edit_id: .None, forge_action: .None })
-    set_status(mut ui, "${kind.tag()} on ${ui.review.files[r.file_index].path}:${start_line} — Ctrl-s saves, Esc cancels, Ctrl-o opens $$EDITOR")
+    ui.input = .Some(Composer {
+        kind,
+        row: target.row,
+        file: target.file,
+        side: target.side,
+        start_line: target.start_line,
+        end_line: target.end_line,
+        quote: target.quote,
+        text,
+        edit_id: .None,
+        forge_action: .None,
+    })
+    set_status(mut ui, "${kind.tag()} on ${status_file}:${status_line} — Ctrl-s saves, Esc cancels, Ctrl-o opens $$EDITOR")
+}
+
+fn start_reanchor(mut ui: Ui) {
+    if ui.reanchor is .Some(id) {
+        set_status(mut ui, "re-anchoring draft #${id}: move to a live line or range (v), Enter confirms, Esc cancels")
+        return
+    }
+    let sel: u64 = ui.cursor_comment ?? NO_ROW
+    if sel == NO_ROW || sel >= ui.state.comments.len() {
+        set_status(mut ui, "move to a stale draft to re-anchor it")
+        return
+    }
+    let c = ui.state.comments[sel].clone()
+    if c.sealed {
+        set_status(mut ui, "sealed comments are immutable")
+        return
+    }
+    if ui.comment_rows[sel] != NO_ROW {
+        set_status(mut ui, "re-anchor only applies to stale drafts")
+        return
+    }
+    ui.reanchor = .Some(c.id)
+    ui.cursor_comment = .None
+    ui.cursor_thread = .None
+    ui.visual = .None
+    ui.pending_clear = false
+    ui.pending_keys.clear()
+    set_status(mut ui, "re-anchoring draft #${c.id}: move to a live line or range (v), Enter confirms, Esc cancels")
+}
+
+fn confirm_reanchor(mut ui: Ui) needs { std.sys.Fs } {
+    let id: u64 = match ui.reanchor { .Some(x) => x, .None => return }
+    if ui.cursor_comment is .Some(_) || ui.cursor_thread is .Some(_) {
+        set_status(mut ui, "move to a live diff line (not a comment box) to re-anchor")
+        return
+    }
+    let target = match selection_target(ui) {
+        .Some(t) => t,
+        .None => {
+            set_status(mut ui, "move to a changed or context line to re-anchor")
+            return
+        },
+    }
+    let idx: u64 = NO_ROW
+    for i in 0..ui.state.comments.len() {
+        if ui.state.comments[i].id == id { idx = i; break }
+    }
+    if idx == NO_ROW {
+        ui.reanchor = .None
+        ui.visual = .None
+        set_status(mut ui, "draft no longer exists")
+        return
+    }
+    let c = ui.state.comments[idx].clone()
+    if c.sealed {
+        ui.reanchor = .None
+        ui.visual = .None
+        set_status(mut ui, "sealed comments are immutable")
+        return
+    }
+    if ui.comment_rows[idx] != NO_ROW {
+        ui.reanchor = .None
+        ui.visual = .None
+        set_status(mut ui, "draft is no longer stale")
+        return
+    }
+    let anchor = capture_anchor_for(ui.review, target.file.clone(), target.side, target.start_line, target.end_line)
+    let updated = Comment {
+        id: c.id,
+        file: target.file.clone(),
+        side: target.side,
+        start_line: target.start_line,
+        end_line: target.end_line,
+        kind: c.kind,
+        body: c.body.clone(),
+        quote: target.quote.clone(),
+        sealed: false,
+        anchor,
+    }
+    let loc: str = updated.location()
+    ui.state.comments[idx] = updated
+    ui.comment_rows[idx] = target.row
+    ui.reanchor = .None
+    ui.visual = .None
+    ui.cursor = target.row
+    ui.cursor_comment = .Some(idx)
+    ui.cursor_thread = .None
+    persist(mut ui)
+    set_status(mut ui, "re-anchored draft #${c.id} to ${loc}")
+}
+
+fn reanchor_allows(id: str) -> bool {
+    id == "move_down" || id == "move_up" || id == "page_down" || id == "page_up"
+        || id == "top" || id == "bottom" || id == "prev_file" || id == "next_file"
+        || id == "prev_hunk" || id == "next_hunk" || id == "center" || id == "toggle_range"
+        || id == "edit_draft" || id == "reanchor_stale" || id == "cancel"
+        || id == "help" || id == "quit"
 }
 
 fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
@@ -2254,6 +2395,10 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         ui.pending_clear = false
         set_status(mut ui, "")
     }
+    if ui.reanchor is .Some(_) && !reanchor_allows(id) {
+        set_status(mut ui, "re-anchor in progress — Enter confirms, Esc cancels")
+        return Outcome.Stay
+    }
     match id {
         "move_down" => scroll_by(mut ui, 1i64),
         "move_up" => scroll_by(mut ui, -1i64),
@@ -2291,16 +2436,21 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "new_question" => open_composer(mut ui, Kind.Question),
         "new_comment" => open_composer(mut ui, Kind.Comment),
         "edit_draft" => {
-            let sel: u64 = ui.cursor_thread ?? NO_ROW
-            if sel != NO_ROW && sel < ui.forge_threads.len() {
-                let th = ui.forge_threads[sel].clone()
-                let collapsed: bool = !th.collapsed
-                ui.forge_threads[sel] = ForgeThread { collapsed, ..th }
-                if collapsed { set_status(mut ui, "collapsed PR thread") } else { set_status(mut ui, "expanded PR thread") }
+            if ui.reanchor is .Some(_) {
+                confirm_reanchor(mut ui)
             } else {
-                edit_selected_comment(mut ui)
+                let sel: u64 = ui.cursor_thread ?? NO_ROW
+                if sel != NO_ROW && sel < ui.forge_threads.len() {
+                    let th = ui.forge_threads[sel].clone()
+                    let collapsed: bool = !th.collapsed
+                    ui.forge_threads[sel] = ForgeThread { collapsed, ..th }
+                    if collapsed { set_status(mut ui, "collapsed PR thread") } else { set_status(mut ui, "expanded PR thread") }
+                } else {
+                    edit_selected_comment(mut ui)
+                }
             }
         },
+        "reanchor_stale" => start_reanchor(mut ui),
         "delete_draft" => delete_selected_draft(mut ui),
         "send" => send_drafts(mut ui),
         "reload" => reload(mut ui),
@@ -2322,10 +2472,18 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         },
         "help" => ui.help = !ui.help,
         "cancel" => {
-            ui.visual = .None
-            ui.pending_clear = false
-            ui.pending_keys.clear()
-            set_status(mut ui, "")
+            if ui.reanchor is .Some(_) {
+                ui.reanchor = .None
+                ui.visual = .None
+                ui.pending_clear = false
+                ui.pending_keys.clear()
+                set_status(mut ui, "re-anchor cancelled")
+            } else {
+                ui.visual = .None
+                ui.pending_clear = false
+                ui.pending_keys.clear()
+                set_status(mut ui, "")
+            }
         },
         "quit" => {
             if ui.help { ui.help = false; return Outcome.Stay }
@@ -2684,7 +2842,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         return
     }
     if ui.help {
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  t todo  a ask  s send  r reload  d scope  e editor  / search  Enter edit  x delete  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  t todo  a ask  s send  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
         return
     }
     let busy: str = grammar_busy_status(ui)

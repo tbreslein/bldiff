@@ -29,7 +29,8 @@ Works today:
   the box and lets you edit or delete drafts. Comments also capture an
   optional semantic anchor (enclosing function/class/definition) and relocate
   inside it before falling back to quoted lines; stale comments stay visible
-  in a bottom section with their location and quote, and are skipped by send.
+  in a bottom section with their location and quote, can be re-anchored to a
+  live row or range with =A=, and are skipped by send.
   Semantic anchors use optional tree-sitter grammar plugins when installed
   and fall back to a built-in structural scanner otherwise.
 - Forge sinks: =bldiff submit [--gh|--glab|--tangled]= checks CLI auth,
@@ -63,11 +64,10 @@ back to the built-in scanner and quote relocation. Unsupported file types,
 top-level lines, renamed/removed symbols, and ranges that span nodes fall back
 to quote relocation (see DESIGN §4).
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments cannot
-be re-anchored manually yet, sealed comments are immutable (drafts can be
-edited/deleted), Tangled CLI comments are top-level (no inline/threaded PR
-comments yet), and GitLab draft posting is not retry-idempotent after a midway
-failure.
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments are
+immutable (drafts can be edited/deleted), Tangled CLI comments are top-level
+(no inline/threaded PR comments yet), and GitLab draft posting is not
+retry-idempotent after a midway failure.
 
 * Requirements
 
@@ -154,7 +154,8 @@ The loop:
 | =:= | open the command palette (fuzzy list of commands with configured keys) |
 | =/= | search the diff (case-insensitive) |
 | =n= / =N= | next / previous search match |
-| =Enter= | edit the selected draft; on a PR thread toggle collapse/expand |
+| =Enter= | edit the selected draft; on a PR thread toggle collapse/expand; confirm a pending re-anchor |
+| =A= | re-anchor the selected stale draft to the current live row or range (=v= selects a range, =Enter= confirms, =Esc= cancels) |
 | =x= | delete the selected draft |
 | =T= | toggle loading/visibility of the PR/MR comment threads |
 | =R= | reply to the selected PR thread |
@@ -167,8 +168,10 @@ The loop:
 All navigation wraps at the ends (files, hunks, threads, drafts, search
 matches). Stale comments (whose quoted line disappeared on reload) are shown
 in a bottom =stale comments= section with their original location and quote;
-they are selectable, drafts among them can be edited/deleted, and =s= skips
-them (leaving them as drafts) while reporting how many were skipped. Clearing
+they are selectable, drafts among them can be edited/deleted or re-anchored
+with =A= to a live line/range (updating file, side, lines, quote, and semantic
+anchor), and =s= skips them (leaving them as drafts) while reporting how many
+were skipped. Clearing
 with =C= removes the branch's comment state (drafts and sealed history);
 sealed submissions under =submissions/= are immutable and kept. The command
 palette also has a =List configured keybinds= command (no default keybinding)
@@ -483,8 +486,8 @@ fixture plugin compile/parse/enrichment, corrupt/missing plugin fallback,
 missing compiler/source errors, configure source/path overrides and tool
 paths, auto-install, ask-install prompt selection, treesitter enabled toggle,
 wrapping/caret placement, search and navigation prefixes,
-comment-box selection, draft edit/delete/clear, stale-comment visibility and
-send skipping, centering, configurable
+comment-box selection, draft edit/delete/clear, stale-comment visibility,
+manual re-anchoring (row/range/cancel/refusal) and send skipping, centering, configurable
 keybind chains and the command palette/keybind list, the readline helper and
 kill ring, editor selection/argv and the fake-editor temp-file roundtrip,
 the config parser (including that =example-config/bldiff.toml= lists every
