@@ -95,8 +95,16 @@ test "keybind table parses lists and example config mirrors all defaults" {
             .Some(c) => {
                 assert c.palette.cursor_bg == terminal.hex_color(0x3c3836)
                 assert c.keybinds.len() == defaults.len()
+                assert c.reply_indent == 4u64
             },
             .None => assert false,
         }
     }
+}
+
+test "ui reply_indent parses with default 4" {
+    assert parse_reply_indent("[ui]\nreply_indent = 2\n") == 2u64
+    assert parse_reply_indent("[ui]\nreply_indent = 0\n") == 0u64
+    assert parse_reply_indent("[ui]\nreply_indent = nope\n") == 4u64
+    assert parse_reply_indent("[colors]\nreply_indent = 9\n") == 4u64
 }

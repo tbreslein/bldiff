@@ -26,22 +26,30 @@ Repo layout (all Blood source at package root):
 - `app.blood` + `app_tests.blood` — `Ui`, data-driven key dispatch, command
   palette, keybind list, cursor selection of whole comment boxes, search,
   draft edit/delete/clear, stale-comment visibility and send skipping,
+  `[comment]` kind (`c`), PR scopes/forge/PR pickers, PR thread boxes with
+  author footers/collapse/reply/edit and configurable reply indent,
   centering (`z`), pickers, wrapping, `build_lines`, `paint`.
+- `skill.blood` + `skill_tests.blood` — embedded markdown agent skill
+  printed by `bldiff skill`.
+- `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled command
+  builders, auth/PR/thread/comment APIs, `bldiff submit` sinks, forge choice
+  persistence, review prompts/draft publishing, PR and thread JSON parsers.
 - `main.blood` — CLI verbs and TUI host loop; `run_tui` loads
   `ConfigFile` (palette + keybinds) and closes/reopens the host around an
   `EditorJob` with the same `Ui`.
 - `example-config/bldiff.toml` — gruvsimple palette (including
   `comment_bg = "#2e2e2e"`, `comment_selected_bg = "#363636"`,
-  `comment_selected_border = "#d4be98"`, `cursor_bg = "#3c3836"`) and a
-  `[keys]` table mirroring every default normal-mode keybind; the `[`/`]`
-  navigation bindings chain movement + `center`.
+  `comment_selected_border = "#d4be98"`, `comment = "#d8a657"`,
+  `cursor_bg = "#3c3836"`), `[ui] reply_indent = 4`, and a `[keys]` table
+  mirroring every default normal-mode keybind; the `[`/`]` navigation
+  bindings chain movement + `center`.
 
 Build and verify:
 
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 32 tests, all pass
+blood test           # 33 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 ```
@@ -54,12 +62,12 @@ Editor suspend/reopen was verified manually by the author.
 1. Manual re-anchoring for stale comments is still open (stale comments are
    now visible with location/quote, editable/deletable as drafts, and skipped
    by `s`; `DESIGN.org` §11/§12).
-2. A harness snippet (skill / AGENTS.md style) teaching an agent to call
-   `bldiff wait` and honour `[todo]` vs `[question]`; tune the markdown
-   header wording with real harnesses.
-3. Forge sinks: `bldiff submit --gh|--glab` as another consumer of the same
-   submissions (per-consumer cursor; map file/side/lines/body to PR/MR
-   inline comments from the merge-base snapshot).
+2. Tune the `bldiff skill` / markdown wording with real harnesses and add a
+   concrete slash-command example for opencode.
+3. Forge refinements: retry-idempotent GitLab posting, picking among multiple
+   own comments in a thread, resolving/unresolving threads, richer Tangled
+   comments if its CLI/API exposes inline/threaded commenting, and auth/CLI
+   integration tests against real logged-in tools.
 4. Semantic anchors (tree-sitter node + quote fallback), then tree-sitter
    highlighting and structural movement.
 5. File picker through the existing `Picker`/`open_picker`/`paint_picker`;

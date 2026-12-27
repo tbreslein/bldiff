@@ -1,0 +1,188 @@
+namespace bldiff
+
+priv fn forge_comment(id: u64, file: str, side: Side, start: u64, end: u64, body: str) -> Comment {
+    Comment {
+        id,
+        file: file.clone(),
+        side,
+        start_line: start,
+        end_line: end,
+        kind: Kind.Todo,
+        body: body.clone(),
+        quote: ["quoted line"],
+        sealed: true,
+    }
+}
+
+test "github review payload maps sides, lines, and ranges" {
+    let sub = Submission {
+        id: 1u64,
+        branch: "feature/x",
+        base: "main",
+        head: "abc",
+        head_short: "abc",
+        comments: [
+            forge_comment(1u64, "src/a.ts", Side.New, 42u64, 42u64, "single new"),
+            forge_comment(2u64, "src/a.ts", Side.New, 10u64, 12u64, "range new"),
+            forge_comment(3u64, "src/a.ts", Side.Old, 7u64, 7u64, "single old"),
+            forge_comment(4u64, "src/a.ts", Side.Old, 20u64, 22u64, "range old"),
+        ],
+    }
+    let payload: str = github_review_json(sub.clone(), ReviewState.Comment, "summary")
+    let bs: Vec<u8> = std.bytes.of_str(payload)
+    let c: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    assert c.str_or("event", "")? == "COMMENT"
+    assert c.str_or("body", "")? == "summary"
+    let comments: std.json.Cursor = c.field("comments")?
+    let c0 = comments.index(0u64)?
+    assert c0.str_or("path", "")? == "src/a.ts"
+    assert c0.str_or("body", "")? == "single new"
+    assert c0.u64_or("line", 0u64)? == 42u64
+    assert c0.str_or("side", "")? == "RIGHT"
+    assert c0.opt_u64("start_line")? is .None
+    assert c0.opt_str("start_side")? is .None
+    let c1 = comments.index(1u64)?
+    assert c1.u64_or("line", 0u64)? == 12u64
+    assert c1.u64_or("start_line", 0u64)? == 10u64
+    assert c1.str_or("side", "")? == "RIGHT"
+    assert c1.str_or("start_side", "")? == "RIGHT"
+    let c2 = comments.index(2u64)?
+    assert c2.u64_or("line", 0u64)? == 7u64
+    assert c2.str_or("side", "")? == "LEFT"
+    let c3 = comments.index(3u64)?
+    assert c3.u64_or("line", 0u64)? == 22u64
+    assert c3.u64_or("start_line", 0u64)? == 20u64
+    assert c3.str_or("side", "")? == "LEFT"
+    assert c3.str_or("start_side", "")? == "LEFT"
+    let approve = github_review_json(sub.clone(), ReviewState.Approve, "")
+    let bs2: Vec<u8> = std.bytes.of_str(approve)
+    let c4 = std.json.Cursor.new(bs2.view_of())
+    assert c4.str_or("event", "")? == "APPROVE"
+    assert c4.opt_str("body")? is .None
+    let changes = github_review_json(sub, ReviewState.RequestChanges, "needs work")
+    let bs3: Vec<u8> = std.bytes.of_str(changes)
+    let c5 = std.json.Cursor.new(bs3.view_of())
+    assert c5.str_or("event", "")? == "REQUEST_CHANGES"
+    assert c5.str_or("body", "")? == "needs work"
+}
+
+test "forge names, review states, and auth output parsing" {
+    assert parse_forge_name("gh") is .Some(Forge.GitHub)
+    assert parse_forge_name("github") is .Some(Forge.GitHub)
+    assert parse_forge_name("glab") is .Some(Forge.GitLab)
+    assert parse_forge_name("tangled") is .Some(Forge.Tangled)
+    assert parse_forge_name("nope") is .None
+    assert parse_review_state("") is .Some(ReviewState.Comment)
+    assert parse_review_state("approved") is .Some(ReviewState.Approve)
+    assert parse_review_state("request-changes") is .Some(ReviewState.RequestChanges)
+    assert parse_review_state("nope") is .None
+    assert tangled_auth_output_valid("[{\"valid\":true}]")
+    assert tangled_auth_output_valid("alice.tngl.sh did:plc:x oauth valid")
+    assert !tangled_auth_output_valid("[{\"valid\":false}]")
+    assert !tangled_auth_output_valid("alice.tngl.sh did:plc:x oauth unknown")
+}
+
+test "gitlab note argv maps new/old sides and ranges" {
+    let single_new = forge_comment(1u64, "src/a.ts", Side.New, 42u64, 42u64, "body")
+    assert std.text.join(glab_draft_create_args(single_new), " ") == "glab mr note draft create --file src/a.ts --line 42 --message=body"
+    let range_new = forge_comment(2u64, "src/a.ts", Side.New, 10u64, 12u64, "body")
+    assert std.text.join(glab_draft_create_args(range_new), " ") == "glab mr note draft create --file src/a.ts --line 10:12 --message=body"
+    let single_old = forge_comment(3u64, "src/a.ts", Side.Old, 7u64, 7u64, "body")
+    assert std.text.join(glab_draft_create_args(single_old), " ") == "glab mr note draft create --file src/a.ts --old-line 7 --message=body"
+    let range_old = forge_comment(4u64, "src/a.ts", Side.Old, 20u64, 22u64, "body")
+    assert std.text.join(glab_draft_create_args(range_old), " ") == "glab mr note draft create --file src/a.ts --old-line 22 --message=body"
+}
+
+test "tangled combined comment body and ticket id parsing" {
+    let sub = Submission {
+        id: 2u64,
+        branch: "feature/x",
+        base: "main",
+        head: "abc",
+        head_short: "abc",
+        comments: [
+            forge_comment(1u64, "src/a.ts", Side.New, 10u64, 12u64, "fix\nthis"),
+            forge_comment(2u64, "src/a.ts", Side.Old, 7u64, 7u64, "why?"),
+        ],
+    }
+    let body: str = tangled_comment_body(sub.clone())
+    assert body.contains("bldiff review — branch feature/x, HEAD abc (2 comment(s))")
+    assert body.contains("[todo] src/a.ts:10-12")
+    assert body.contains("  fix\n  this\n")
+    assert body.contains("  > quoted line\n")
+    assert body.contains("[todo] src/a.ts:~7")
+    let args: Vec<str> = tangled_comment_args("17", sub)
+    assert args[0] == "tangled" && args[1] == "comment" && args[2] == "create"
+    assert args[3] == "17" && args[4] == "--body=${body}"
+
+    assert (parse_tangled_ticket_id("{\"id\":\"17\"}") ?? "") == "17"
+    assert (parse_tangled_ticket_id("{\"id\":17}") ?? "") == "17"
+    assert (parse_tangled_ticket_id("{\"id\":{\"key\":\"3mzak\"}}") ?? "") == "3mzak"
+    assert (parse_tangled_ticket_id("{\"ticket\":{\"id\":\"42\"}}") ?? "") == "42"
+    assert (parse_tangled_ticket_id("{\"number\":8}") ?? "") == "8"
+    assert parse_tangled_ticket_id("not json") is .None
+    assert parse_tangled_ticket_id("{}") is .None
+}
+
+test "gitlab draft publish argv maps review states and message" {
+    assert std.text.join(glab_draft_publish_args(ReviewState.Comment, ""), " ") == "glab mr note draft publish --yes"
+    assert std.text.join(glab_draft_publish_args(ReviewState.Comment, "summary"), " ") == "glab mr note draft publish --yes --message=summary"
+    assert std.text.join(glab_draft_publish_args(ReviewState.RequestChanges, "blocking"), " ") == "glab mr note draft publish --yes --message=blocking --reviewer-state=requested_changes"
+    assert std.text.join(glab_draft_publish_args(ReviewState.Approve, ""), " ") == "glab mr note draft publish --yes"
+    assert std.text.join(glab_approve_args(), " ") == "glab mr approve"
+}
+
+test "pull request list parsers cover github, gitlab, and tangled" {
+    let gh_text = "[{\"number\":12,\"title\":\"Fix bug\",\"headRefName\":\"fix\",\"baseRefName\":\"main\",\"author\":{\"login\":\"alice\"}}]"
+    let gh = parse_gh_prs(gh_text) ?? { assert false; Vec.new<PullRequest>() }
+    assert gh.len() == 1u64
+    assert gh[0].id == "12" && gh[0].title == "Fix bug"
+    assert gh[0].source == "fix" && gh[0].target == "main" && gh[0].author == "alice"
+
+    let gl_text = "[{\"iid\":7,\"title\":\"MR\",\"source_branch\":\"feat\",\"target_branch\":\"develop\",\"author\":{\"username\":\"bob\"}}]"
+    let gl = parse_gl_prs(gl_text) ?? { assert false; Vec.new<PullRequest>() }
+    assert gl.len() == 1u64
+    assert gl[0].id == "7" && gl[0].title == "MR"
+    assert gl[0].source == "feat" && gl[0].target == "develop" && gl[0].author == "bob"
+
+    let tng_text = "[{\"id\":\"17\",\"title\":\"T\",\"source_branch\":\"feat\",\"target_branch\":\"main\",\"author\":{\"handle\":\"carol\"}}]"
+    let tng = parse_tangled_pr_array(tng_text) ?? { assert false; Vec.new<PullRequest>() }
+    assert tng.len() == 1u64
+    assert tng[0].id == "17" && tng[0].source == "feat" && tng[0].target == "main" && tng[0].author == "carol"
+}
+
+test "thread parsers group replies and map positions" {
+    let gh_text = "[{\"id\":1,\"body\":\"root\",\"path\":\"src/a.ts\",\"line\":12,\"start_line\":10,\"side\":\"RIGHT\",\"user\":{\"login\":\"alice\"}},{\"id\":2,\"body\":\"reply\",\"in_reply_to_id\":1,\"path\":\"src/a.ts\",\"line\":12,\"side\":\"RIGHT\",\"user\":{\"login\":\"me\"}}]"
+    let gh = parse_gh_threads(gh_text, "me") ?? { assert false; Vec.new<ForgeThread>() }
+    assert gh.len() == 1u64
+    assert gh[0].id == "1" && gh[0].file == "src/a.ts"
+    assert gh[0].side is Side.New && gh[0].start_line == 10u64 && gh[0].end_line == 12u64
+    assert gh[0].comments.len() == 2u64
+    assert gh[0].comments[0].author == "alice" && !gh[0].comments[0].mine
+    assert gh[0].comments[1].id == "2" && gh[0].comments[1].mine
+
+    let gl_text = "[{\"id\":\"disc1\",\"notes\":[{\"id\":11,\"body\":\"root\",\"author\":{\"username\":\"alice\"},\"position\":{\"new_path\":\"x.go\",\"new_line\":5}},{\"id\":12,\"body\":\"reply\",\"author\":{\"username\":\"me\"}},{\"id\":13,\"body\":\"sys\",\"system\":true}]}]"
+    let gl = parse_gl_threads(gl_text, "me") ?? { assert false; Vec.new<ForgeThread>() }
+    assert gl.len() == 1u64
+    assert gl[0].id == "disc1" && gl[0].file == "x.go" && gl[0].end_line == 5u64
+    assert gl[0].comments.len() == 2u64
+    assert gl[0].comments[0].author == "alice" && gl[0].comments[1].mine
+
+    let tng_text = "{\"comments\":[{\"id\":\"c1\",\"body\":\"hello\",\"author\":{\"handle\":\"me\"}},{\"id\":\"c2\",\"body\":\"too\",\"author\":{\"handle\":\"bob\"}}]}"
+    let tng = parse_tangled_threads(tng_text, "me") ?? { assert false; Vec.new<ForgeThread>() }
+    assert tng.len() == 2u64
+    assert tng[0].id == "c1" && tng[0].comments[0].mine && tng[0].comments[0].body == "hello"
+    assert tng[1].comments[0].author == "bob" && !tng[1].comments[0].mine
+}
+
+test "reply and edit argv for all forges" {
+    let pr = PullRequest { id: "12".clone(), title: "T".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() }
+    let comment = ForgeComment { id: "5".clone(), author: "me".clone(), body: "old".clone(), mine: true }
+    let thread = ForgeThread { id: "disc1".clone(), file: "a.ts".clone(), side: Side.New, start_line: 1u64, end_line: 1u64, collapsed: false, comments: [comment.clone()] }
+    assert std.text.join(reply_forge_argv(Forge.GitHub, pr.clone(), thread.clone(), "hi"), " ") == "gh api repos/{owner}/{repo}/pulls/12/comments/5/replies --method POST --raw-field body=hi"
+    assert std.text.join(reply_forge_argv(Forge.GitLab, pr.clone(), thread.clone(), "hi"), " ") == "glab mr note create 12 --reply disc1 --message=hi"
+    assert std.text.join(reply_forge_argv(Forge.Tangled, pr.clone(), thread.clone(), "hi"), " ") == "tangled comment create 12 --body=hi"
+    assert std.text.join(edit_forge_argv(Forge.GitHub, pr.clone(), comment.clone(), "new"), " ") == "gh api repos/{owner}/{repo}/pulls/comments/5 --method PATCH --raw-field body=new"
+    assert std.text.join(edit_forge_argv(Forge.GitLab, pr.clone(), comment.clone(), "new"), " ") == "glab mr note update 12 5 --message=new"
+    assert std.text.join(edit_forge_argv(Forge.Tangled, pr.clone(), comment.clone(), "new"), " ") == "tangled comment edit 5 --body=new"
+}

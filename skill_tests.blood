@@ -1,0 +1,15 @@
+namespace bldiff
+
+test "bldiff skill text teaches the review loop and CLI verbs" {
+    let s: str = skill_text()
+    assert std.text.starts_with(s, "# bldiff review skill")
+    assert s.contains("bldiff wait")
+    assert s.contains("bldiff wait --json")
+    assert s.contains("bldiff show")
+    assert s.contains("bldiff next")
+    assert s.contains("bldiff submit")
+    assert s.contains("[todo]")
+    assert s.contains("[question]")
+    assert s.contains("quoted lines")
+    assert s.ends_with("bldiff wait`.\n")
+}

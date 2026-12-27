@@ -6,10 +6,11 @@ namespace bldiff
 pub struct ConfigFile {
     pub palette: Palette
     pub keybinds: Vec<KeyBindSpec>
+    pub reply_indent: u64
 }
 
 pub fn default_config() -> ConfigFile {
-    ConfigFile { palette: default_palette(), keybinds: [] }
+    ConfigFile { palette: default_palette(), keybinds: [], reply_indent: 4u64 }
 }
 
 /// Repo-local `bldiff.toml`, else `$XDG_CONFIG_HOME/bldiff/config.toml`, else
@@ -37,7 +38,7 @@ fn exists_quiet(p: str) -> bool needs { std.sys.Fs } {
 /// Every key the `[colors]` table understands. The example config and its test track this list.
 pub fn color_keys() -> Vec<str> {
     [
-        "fg", "muted", "file", "hunk", "add", "del", "todo", "ask", "editing", "sent",
+        "fg", "muted", "file", "hunk", "add", "del", "todo", "ask", "comment", "editing", "sent",
         "panel_bg", "panel_border", "range_bg", "comment_bg",
         "comment_selected_bg", "comment_selected_border", "cursor_bg",
     ]
@@ -48,7 +49,8 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
     let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
     .Some(ConfigFile {
         palette: apply_palette_text(default_palette(), text.clone()),
-        keybinds: parse_keybind_specs(text),
+        keybinds: parse_keybind_specs(text.clone()),
+        reply_indent: parse_reply_indent(text),
     })
 }
 
@@ -163,6 +165,7 @@ pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette
         "del" => pal.del = color,
         "todo" => pal.todo = color,
         "ask" => pal.ask = color,
+        "comment" => pal.comment = color,
         "editing" => pal.editing = color,
         "sent" => pal.sent = color,
         "panel_bg" => pal.panel_bg = color,
@@ -252,6 +255,40 @@ pub fn parse_keybind_specs(text: str) -> Vec<KeyBindSpec> {
         out.push(KeyBindSpec { key, commands: parse_string_array(val) })
     }
     out
+}
+
+/// Reads `[ui] reply_indent = N`; 4 when absent or malformed.
+pub fn parse_reply_indent(text: str) -> u64 {
+    let section = ""
+    for raw in text.split("\n") {
+        let line: str = strip_comment(raw.clone()).trim().clone()
+        if line.len() == 0u64 { continue }
+        if line.byte(0u64) == '[' {
+            let close: u64 = line.len()
+            let scan: u64 = 1u64
+            while scan < line.len() {
+                if line.byte(scan) == ']' { close = scan; break }
+                scan += 1u64
+            }
+            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
+            continue
+        }
+        if section != "ui" { continue }
+        let eq: u64 = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == '=' { eq = i; break }
+        }
+        if eq >= line.len() { continue }
+        let key: str = unquote(line[0u64..eq].trim().clone())
+        if key != "reply_indent" { continue }
+        let val: str = unquote(line[eq + 1u64..line.len()].trim().clone())
+        let parsed: Option<u64> = try { Option<u64>.Some(std.num.parse_u64(val)?) } catch { _ => .None }
+        match parsed {
+            .Some(n) => return n,
+            .None => return 4u64,
+        }
+    }
+    4u64
 }
 
 /// Applies the `[colors]` section of a TOML document to `pal`. Unknown sections and keys are

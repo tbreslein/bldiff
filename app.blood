@@ -14,6 +14,15 @@ pub enum EditorJob {
     Body { text: str }
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum ForgePending { None, Prs(PrFilter), Threads }
+
+@derive(std.Eq, std.Show)
+pub enum ForgeAction { Reply { thread: u64 }, Edit { thread: u64, comment: str } }
+
+@derive(Copy, std.Eq)
+enum Stop { Row(u64), Comment(u64), Thread(u64) }
+
 /// 16-color default palette; a configurable palette comes later.
 @derive(Copy)
 pub struct Palette {
@@ -25,6 +34,7 @@ pub struct Palette {
     pub del: terminal.Color
     pub todo: terminal.Color
     pub ask: terminal.Color
+    pub comment: terminal.Color
     pub editing: terminal.Color
     pub sent: terminal.Color
     pub panel_bg: terminal.Color
@@ -51,6 +61,7 @@ pub fn default_palette() -> Palette {
         del: ansi(1u8),
         todo: ansi(1u8),
         ask: ansi(4u8),
+        comment: ansi(3u8),
         editing: ansi(2u8),
         sent: ansi(8u8),
         panel_bg: ansi(8u8),
@@ -74,10 +85,12 @@ pub struct Composer {
     pub text: tui.TextInputState
     /// Set when the composer edits an existing draft instead of creating a new one.
     pub edit_id: Option<u64>
+    /// Set for forge thread replies / own-comment edits instead of local comments.
+    pub forge_action: Option<ForgeAction>
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest }
 
 pub struct PickerItem { pub label: str, pub value: str }
 
@@ -96,7 +109,7 @@ pub struct Picker {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum VClass { File, Hunk, Ctx, Add, Del, Meta, CommentTodo, CommentAsk, CommentSealed, Composer }
+pub enum VClass { File, Hunk, Ctx, Add, Del, Meta, CommentTodo, CommentAsk, CommentNote, CommentSealed, ThreadComment, ThreadFooter, Composer }
 
 pub struct VLine {
     pub row: u64
@@ -106,6 +119,10 @@ pub struct VLine {
     pub cursor_col: u64
     /// Index in `state.comments` for a comment box line; NO_ROW for diff rows/composer.
     pub comment: u64
+    /// Index in `forge_threads` for a PR thread box line; NO_ROW otherwise.
+    pub thread: u64
+    /// Left indentation in cells for reply boxes.
+    pub indent: u64
 }
 
 pub struct Ui {
@@ -127,6 +144,14 @@ pub struct Ui {
     pub editor: Option<EditorJob>,
     pub kill_ring: KillRing,
     pub keymap: Vec<KeyBinding>,
+    pub reply_indent: u64,
+    pub pull: Option<PullRequest>,
+    pub pr_choices: Vec<PullRequest>,
+    pub forge_pending: ForgePending,
+    pub forge_threads: Vec<ForgeThread>,
+    pub thread_rows: Vec<u64>,
+    pub show_threads: bool,
+    pub cursor_thread: Option<u64>,
     /// Keys accumulated while matching a multi-key binding.
     pub pending_keys: Vec<KeyChord>,
     /// `C` pressed once; a second `C` clears the branch review state.
@@ -159,6 +184,14 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette) -> Ui needs { s
         editor: .None,
         kill_ring: KillRing.new(),
         keymap: keymap_with([]),
+        reply_indent: 4u64,
+        pull: .None,
+        pr_choices: [],
+        forge_pending: ForgePending.None,
+        forge_threads: [],
+        thread_rows: [],
+        show_threads: false,
+        cursor_thread: .None,
         pending_keys: [],
         pending_clear: false,
         visual: .None,
@@ -193,27 +226,39 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs } {
             ui.pending_clear = false
             ui.state = load_state(ui.git_dir, ui.review.branch.clone())
             relocate_all(mut ui)
-            if ui.review.rows.len() == 0u64 {
-                ui.cursor = 0u64
-                ui.cursor_comment = .None
-            } else {
-                match ui.cursor_comment {
+            relocate_threads(mut ui)
+            let n: u64 = ui.review.rows.len()
+            if n > 0u64 && ui.cursor >= n { ui.cursor = n - 1u64 }
+            match ui.cursor_thread {
+                .Some(t) => {
+                    if t < ui.forge_threads.len() && ui.show_threads {
+                        if ui.thread_rows[t] != NO_ROW {
+                            ui.cursor = ui.thread_rows[t]
+                        } else if n > 0u64 {
+                            ui.cursor = n - 1u64
+                        } else {
+                            ui.cursor = 0u64
+                        }
+                    } else {
+                        ui.cursor_thread = .None
+                    }
+                },
+                .None => match ui.cursor_comment {
                     .Some(k) => {
                         if k < ui.comment_rows.len() && k < ui.state.comments.len() {
                             if ui.comment_rows[k] != NO_ROW {
                                 ui.cursor = ui.comment_rows[k]
-                            } else if ui.review.rows.len() > 0u64 {
-                                ui.cursor = ui.review.rows.len() - 1u64
+                            } else if n > 0u64 {
+                                ui.cursor = n - 1u64
                             } else {
                                 ui.cursor = 0u64
                             }
                         } else {
                             ui.cursor_comment = .None
-                            if ui.cursor >= ui.review.rows.len() { ui.cursor = ui.review.rows.len() - 1u64 }
                         }
                     },
-                    .None => if ui.cursor >= ui.review.rows.len() { ui.cursor = ui.review.rows.len() - 1u64 },
-                }
+                    .None => (),
+                },
             }
             ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review)
             let n: u64 = ui.review.files.len()
@@ -239,6 +284,43 @@ fn relocate_all(mut ui: Ui) {
     }
 }
 
+fn thread_file_index(rv: Review, file: str) -> Option<u64> {
+    for fi in 0..rv.files.len() {
+        if rv.files[fi].path == file { return .Some(fi) }
+    }
+    .None
+}
+
+fn relocate_threads(mut ui: Ui) {
+    ui.thread_rows.clear()
+    for t in 0..ui.forge_threads.len() {
+        let th = ui.forge_threads[t].clone()
+        let row: u64 = find_thread_row(ui.review, th)
+        ui.thread_rows.push(row)
+    }
+}
+
+fn find_thread_row(rv: Review, th: ForgeThread) -> u64 {
+    if th.file.len() == 0u64 { return NO_ROW }
+    let fi: Option<u64> = thread_file_index(rv, th.file.clone())
+    let .Some(file_idx) = fi else { return NO_ROW }
+    let fp = rv.files[file_idx]
+    if th.start_line == 0u64 && th.end_line == 0u64 { return fp.row_start }
+    let i = fp.row_start
+    while i < fp.row_end {
+        match rv.rows[i].anchor() {
+            .Some((side, line)) => {
+                if side == th.side && line >= th.start_line && line <= th.end_line {
+                    return i
+                }
+            },
+            .None => (),
+        }
+        i += 1u64
+    }
+    NO_ROW
+}
+
 pub fn work_signature(root: str, git_dir: str, rv: Review) -> str needs { std.sys.Fs } {
     let out = ""
     for f in rv.files {
@@ -262,6 +344,12 @@ pub fn visible_rows(ui: Ui) -> u64 {
 }
 
 fn line_of_selection(lines: [VLine], ui: Ui) -> u64 {
+    let st: u64 = ui.cursor_thread ?? NO_ROW
+    if st != NO_ROW {
+        for i in 0..lines.len() {
+            if lines[i].thread == st { return i }
+        }
+    }
     let sel: u64 = ui.cursor_comment ?? NO_ROW
     if sel != NO_ROW {
         for i in 0..lines.len() {
@@ -378,6 +466,8 @@ fn comment_class(c: Comment) -> VClass {
         VClass.CommentSealed
     } else if c.kind is Kind.Question {
         VClass.CommentAsk
+    } else if c.kind is Kind.Comment {
+        VClass.CommentNote
     } else {
         VClass.CommentTodo
     }
@@ -397,11 +487,40 @@ fn append_composer_lines(mut out: Vec<VLine>, cp: Composer, body_w: u64) {
         } else {
             NO_ROW
         }
-        out.push(VLine { row: NO_ROW, text: content, class: VClass.Composer, cursor_col: ccol, comment: NO_ROW })
+        out.push(VLine { row: NO_ROW, text: content, class: VClass.Composer, cursor_col: ccol, comment: NO_ROW, thread: NO_ROW, indent: 0u64 })
     }
 }
 
-/// Flattens the review plus in-place comment boxes, stale comments, and composer into display lines.
+fn append_thread_lines(mut out: Vec<VLine>, th: ForgeThread, t: u64, reply_indent: u64, body_w: u64) {
+    let total: u64 = th.comments.len()
+    for ci in 0..total {
+        if th.collapsed && ci > 0u64 { break }
+        let c = th.comments[ci]
+        let ind: u64 = if ci == 0u64 { 0u64 } else { reply_indent }
+        let avail: u64 = if body_w > ind { body_w - ind } else { 4u64 }
+        let chunks: Vec<ChunkLine> = wrap_chunks(c.body, avail, avail, NO_ROW)
+        for j in 0..chunks.len() {
+            out.push(VLine {
+                row: NO_ROW, text: chunks[j].text.clone(), class: VClass.ThreadComment,
+                cursor_col: NO_ROW, comment: NO_ROW, thread: t, indent: ind,
+            })
+        }
+        let footer: str = if ci == 0u64 && th.collapsed && total > 1u64 {
+            "— ${c.author} · ${total - 1u64} replies collapsed"
+        } else {
+            "— ${c.author}"
+        }
+        let fchunks: Vec<ChunkLine> = wrap_chunks(footer, avail, avail, NO_ROW)
+        for j in 0..fchunks.len() {
+            out.push(VLine {
+                row: NO_ROW, text: fchunks[j].text.clone(), class: VClass.ThreadFooter,
+                cursor_col: NO_ROW, comment: NO_ROW, thread: t, indent: ind,
+            })
+        }
+    }
+}
+
+/// Flattens the review plus in-place comment boxes, PR threads, stale comments, and composer.
 pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let out: Vec<VLine> = []
     let editing_id: u64 = if ui.input is .Some(cp) { cp.edit_id ?? 0u64 } else { 0u64 }
@@ -425,7 +544,7 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
             _ => "",
         }
         let text: str = "${prefix}${row.text}"
-        out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW })
+        out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, thread: NO_ROW, indent: 0u64 })
         // Comment boxes anchored to this row.
         for k in 0..ui.state.comments.len() {
             if ui.comment_rows[k] == r {
@@ -438,7 +557,14 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                 let chunks: Vec<ChunkLine> = wrap_chunks(c.body, first_w, body_w, NO_ROW)
                 for j in 0..chunks.len() {
                     let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
-                    out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k })
+                    out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k, thread: NO_ROW, indent: 0u64 })
+                }
+            }
+        }
+        if ui.show_threads {
+            for t in 0..ui.forge_threads.len() {
+                if ui.thread_rows[t] == r {
+                    append_thread_lines(mut out, ui.forge_threads[t].clone(), t, ui.reply_indent, body_w)
                 }
             }
         }
@@ -460,6 +586,8 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
             class: VClass.Meta,
             cursor_col: NO_ROW,
             comment: NO_ROW,
+            thread: NO_ROW,
+            indent: 0u64,
         })
         for k in 0..ui.state.comments.len() {
             if ui.comment_rows[k] != NO_ROW { continue }
@@ -474,6 +602,8 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                 class: VClass.Meta,
                 cursor_col: NO_ROW,
                 comment: NO_ROW,
+                thread: NO_ROW,
+                indent: 0u64,
             })
             let cls: VClass = comment_class(c)
             let tag: str = "[${c.kind.tag()}] "
@@ -482,13 +612,35 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
             let chunks: Vec<ChunkLine> = wrap_chunks(c.body, first_w, body_w, NO_ROW)
             for j in 0..chunks.len() {
                 let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
-                out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k })
+                out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k, thread: NO_ROW, indent: 0u64 })
             }
             for q in c.quote {
                 let qchunks: Vec<ChunkLine> = wrap_chunks("> ${q}", body_w, body_w, NO_ROW)
                 for qc in qchunks {
-                    out.push(VLine { row: NO_ROW, text: qc.text.clone(), class: cls, cursor_col: NO_ROW, comment: k })
+                    out.push(VLine { row: NO_ROW, text: qc.text.clone(), class: cls, cursor_col: NO_ROW, comment: k, thread: NO_ROW, indent: 0u64 })
                 }
+            }
+        }
+    }
+    if ui.show_threads {
+        let unanchored: u64 = 0u64
+        for t in 0..ui.thread_rows.len() {
+            if ui.thread_rows[t] == NO_ROW { unanchored += 1u64 }
+        }
+        if unanchored > 0u64 {
+            out.push(VLine {
+                row: NO_ROW, text: "PR threads (${unanchored})", class: VClass.Meta,
+                cursor_col: NO_ROW, comment: NO_ROW, thread: NO_ROW, indent: 0u64,
+            })
+            for t in 0..ui.forge_threads.len() {
+                if ui.thread_rows[t] == NO_ROW {
+                    append_thread_lines(mut out, ui.forge_threads[t].clone(), t, ui.reply_indent, body_w)
+                }
+            }
+        }
+        if ui.input is .Some(cp) {
+            if cp.forge_action is .Some(_) && cp.row == NO_ROW {
+                append_composer_lines(mut out, cp, body_w)
             }
         }
     }
@@ -507,6 +659,7 @@ fn ctrl(code: u32, mods: u8, ch: u32) -> bool {
 fn select_row(mut ui: Ui, row: u64) {
     ui.cursor = row
     ui.cursor_comment = .None
+    ui.cursor_thread = .None
 }
 
 fn select_comment(mut ui: Ui, k: u64) {
@@ -520,6 +673,20 @@ fn select_comment(mut ui: Ui, k: u64) {
         ui.cursor = 0u64
     }
     ui.cursor_comment = .Some(k)
+    ui.cursor_thread = .None
+}
+
+fn select_thread(mut ui: Ui, t: u64) {
+    if t >= ui.forge_threads.len() { return }
+    if t < ui.thread_rows.len() && ui.thread_rows[t] != NO_ROW {
+        ui.cursor = ui.thread_rows[t]
+    } else if ui.review.rows.len() > 0u64 {
+        ui.cursor = ui.review.rows.len() - 1u64
+    } else {
+        ui.cursor = 0u64
+    }
+    ui.cursor_thread = .Some(t)
+    ui.cursor_comment = .None
 }
 
 fn is_stale_comment(ui: Ui, k: u64) -> bool {
@@ -603,94 +770,89 @@ fn prev_comment_at(ui: Ui, row: u64, before: u64) -> Option<u64> {
     found
 }
 
-fn move_down(mut ui: Ui) -> bool {
-    let n: u64 = ui.review.rows.len()
-    match ui.cursor_comment {
-        .Some(k) => {
-            if k >= ui.comment_rows.len() {
-                ui.cursor_comment = .None
-                return false
+fn all_stops(ui: Ui) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for r in 0..ui.review.rows.len() {
+        out.push(Stop.Row(r))
+        for k in 0..ui.state.comments.len() {
+            if ui.comment_rows[k] == r { out.push(Stop.Comment(k)) }
+        }
+        if ui.show_threads {
+            for t in 0..ui.forge_threads.len() {
+                if t < ui.thread_rows.len() && ui.thread_rows[t] == r { out.push(Stop.Thread(t)) }
             }
-            let row: u64 = ui.comment_rows[k]
-            if row == NO_ROW {
-                match next_stale_after(ui, k) {
-                    .Some(nk) => { select_comment(mut ui, nk); true },
-                    .None => false,
-                }
-            } else {
-                match next_comment_at(ui, row, k) {
-                    .Some(nk) => { select_comment(mut ui, nk); true },
-                    .None => {
-                        if row + 1u64 < n {
-                            select_row(mut ui, row + 1u64)
-                            true
-                        } else {
-                            match first_stale_comment(ui) {
-                                .Some(sk) => { select_comment(mut ui, sk); true },
-                                .None => false,
-                            }
-                        }
-                    },
+        }
+    }
+    for k in 0..ui.state.comments.len() {
+        if ui.comment_rows[k] == NO_ROW { out.push(Stop.Comment(k)) }
+    }
+    if ui.show_threads {
+        for t in 0..ui.forge_threads.len() {
+            if t >= ui.thread_rows.len() || ui.thread_rows[t] == NO_ROW { out.push(Stop.Thread(t)) }
+        }
+    }
+    out
+}
+
+fn current_stop_index(ui: Ui, stops: [Stop]) -> Option<u64> {
+    match ui.cursor_thread {
+        .Some(t) => {
+            for i in 0..stops.len() {
+                match stops[i] {
+                    .Thread(tt) => if tt == t { return .Some(i) },
+                    _ => (),
                 }
             }
         },
-        .None => {
-            match first_comment_at(ui, ui.cursor) {
-                .Some(k) => { select_comment(mut ui, k); true },
-                .None => {
-                    if ui.cursor + 1u64 < n {
-                        select_row(mut ui, ui.cursor + 1u64)
-                        true
-                    } else {
-                        match first_stale_comment(ui) {
-                            .Some(sk) => { select_comment(mut ui, sk); true },
-                            .None => false,
-                        }
+        .None => match ui.cursor_comment {
+            .Some(k) => {
+                for i in 0..stops.len() {
+                    match stops[i] {
+                        .Comment(kk) => if kk == k { return .Some(i) },
+                        _ => (),
                     }
-                },
-            }
+                }
+            },
+            .None => {
+                for i in 0..stops.len() {
+                    match stops[i] {
+                        .Row(rr) => if rr == ui.cursor { return .Some(i) },
+                        _ => (),
+                    }
+                }
+            },
         },
+    }
+    .None
+}
+
+fn select_stop(mut ui: Ui, s: Stop) {
+    match s {
+        Stop.Row(r) => select_row(mut ui, r),
+        Stop.Comment(k) => select_comment(mut ui, k),
+        Stop.Thread(t) => select_thread(mut ui, t),
+    }
+}
+
+fn move_down(mut ui: Ui) -> bool {
+    let stops: Vec<Stop> = all_stops(ui)
+    if stops.len() == 0u64 { return false }
+    match current_stop_index(ui, stops.view_of()) {
+        .Some(i) => {
+            if i + 1u64 < stops.len() { select_stop(mut ui, stops[i + 1u64]); true } else { false }
+        },
+        .None => false,
     }
 }
 
 fn move_up(mut ui: Ui) -> bool {
-    let n: u64 = ui.review.rows.len()
-    match ui.cursor_comment {
-        .Some(k) => {
-            if k >= ui.comment_rows.len() {
-                ui.cursor_comment = .None
-                return false
-            }
-            let row: u64 = ui.comment_rows[k]
-            if row == NO_ROW {
-                match prev_stale_before(ui, k) {
-                    .Some(pk) => { select_comment(mut ui, pk); true },
-                    .None => {
-                        if n == 0u64 { return false }
-                        match last_comment_at(ui, n - 1u64) {
-                            .Some(lk) => select_comment(mut ui, lk),
-                            .None => select_row(mut ui, n - 1u64),
-                        }
-                        true
-                    },
-                }
-            } else {
-                match prev_comment_at(ui, row, k) {
-                    .Some(pk) => select_comment(mut ui, pk),
-                    .None => select_row(mut ui, row),
-                }
-                true
-            }
+    let stops: Vec<Stop> = all_stops(ui)
+    if stops.len() == 0u64 { return false }
+    match current_stop_index(ui, stops.view_of()) {
+        .Some(i) => {
+            if i > 0u64 { select_stop(mut ui, stops[i - 1u64]); true } else { false }
         },
-        .None => {
-            if ui.cursor == 0u64 { return false }
-            let prev: u64 = ui.cursor - 1u64
-            match last_comment_at(ui, prev) {
-                .Some(pk) => select_comment(mut ui, pk),
-                .None => select_row(mut ui, prev),
-            }
-            true
-        },
+        .None => false,
     }
 }
 
@@ -856,16 +1018,62 @@ fn open_composer(mut ui: Ui, kind: Kind) {
     ui.kill_ring.last_yank = false
     let file: str = ui.review.files[r.file_index].path.clone()
     let text: tui.TextInputState = tui.TextInputState.multiline()
-    ui.input = .Some(Composer { kind, row: row_idx, file, side, start_line, end_line, quote, text, edit_id: .None })
+    ui.input = .Some(Composer { kind, row: row_idx, file, side, start_line, end_line, quote, text, edit_id: .None, forge_action: .None })
     set_status(mut ui, "${kind.tag()} on ${ui.review.files[r.file_index].path}:${start_line} — Ctrl-s saves, Esc cancels, Ctrl-o opens $$EDITOR")
 }
 
-fn submit_composer(mut ui: Ui) needs { std.sys.Fs } {
+fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
     let cp = match move ui.input { .Some(c) => c, .None => { ui.input = .None; return } }
     let body: str = cp.text.text().trim().clone()
     if body.len() == 0u64 {
         ui.input = .Some(cp)
         set_status(mut ui, "empty comment — Esc cancels")
+        return
+    }
+    let forge_action: Option<ForgeAction> = cp.forge_action.clone()
+    if forge_action is .Some(action) {
+        ui.input = .Some(cp)
+        let forge_opt: Option<Forge> = configured_forge(ui)
+        let pull_opt: Option<PullRequest> = ui.pull.clone()
+        let .Some(forge) = forge_opt else {
+            set_status(mut ui, "no forge configured")
+            return
+        }
+        let .Some(pr) = pull_opt else {
+            set_status(mut ui, "no pull request selected")
+            return
+        }
+        let err: Option<str> = match action {
+            ForgeAction.Reply { thread } => {
+                if thread >= ui.forge_threads.len() {
+                    .Some("thread no longer exists".clone())
+                } else {
+                    reply_forge_thread(forge, ui.root.clone(), pr, ui.forge_threads[thread].clone(), body.clone())
+                }
+            },
+            ForgeAction.Edit { thread, comment } => {
+                let target: Option<ForgeComment> = .None
+                if thread < ui.forge_threads.len() {
+                    for fc in ui.forge_threads[thread].comments {
+                        if fc.id.len() == comment.len() && fc.id.starts_with(comment.clone()) { target = .Some(fc.clone()) }
+                    }
+                }
+                match target {
+                    .Some(fc) => edit_forge_comment(forge, ui.root.clone(), pr, fc, body.clone()),
+                    .None => .Some("comment no longer exists".clone()),
+                }
+            },
+        }
+        match err {
+            .Some(msg) => {
+                set_status(mut ui, "forge failed: ${msg}")
+            },
+            .None => {
+                ui.input = .None
+                refresh_forge_threads(mut ui)
+                if action is .Reply { set_status(mut ui, "replied to PR thread") } else { set_status(mut ui, "updated PR comment") }
+            },
+        }
         return
     }
     if cp.edit_id is .Some(edit_id) {
@@ -949,6 +1157,7 @@ fn edit_selected_comment(mut ui: Ui) {
         quote,
         text,
         edit_id: .Some(c.id),
+        forge_action: .None,
     })
     if row != NO_ROW {
         ui.cursor = row
@@ -1047,7 +1256,7 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
     }
 }
 
-fn handle_composer(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs } {
+fn handle_composer(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs, std.sys.Process } {
     if kind == terminal.KEY_RELEASE { return }
     let cp = match move ui.input { .Some(c) => c, .None => { ui.input = .None; return } }
     if ctrl(code, mods, 's') {
@@ -1074,7 +1283,7 @@ fn handle_composer(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs
 // Pickers
 // ---------------------------------------------------------------------------------------------
 
-const SCOPE_LABELS: [(str, str); 8] = [
+const SCOPE_LABELS: [(str, str); 11] = [
     ("uncommitted", "Uncommitted changes (HEAD → worktree)"),
     ("unstaged", "Unstaged changes (index → worktree)"),
     ("staged", "Staged changes (HEAD → index)"),
@@ -1083,6 +1292,9 @@ const SCOPE_LABELS: [(str, str); 8] = [
     ("commit_pair", "Commit A vs commit B"),
     ("head_branch", "HEAD vs branch (merge-base)"),
     ("branch_pair", "Branch A vs branch B (merge-base)"),
+    ("pr_mine", "My pull requests (authored by me)"),
+    ("pr_review", "My pull request reviews (requested of me)"),
+    ("pr_any", "Any pull request"),
 ]
 
 fn scope_mode_of(key: str) -> Option<ScopeMode> {
@@ -1170,6 +1382,170 @@ fn refilter(mut ui: Ui) {
     ui.picker = .Some(p)
 }
 
+fn configured_forge(ui: Ui) -> Option<Forge> needs { std.sys.Fs } {
+    match load_forge_choice(ui.git_dir) {
+        .Some(name) => parse_forge_name(name),
+        .None => .None,
+    }
+}
+
+fn open_forge_picker(mut ui: Ui, pending: ForgePending) {
+    ui.forge_pending = pending
+    let items: Vec<PickerItem> = [
+        PickerItem { label: "GitHub (gh)".clone(), value: "gh".clone() },
+        PickerItem { label: "GitLab (glab)".clone(), value: "glab".clone() },
+        PickerItem { label: "Tangled (tangled)".clone(), value: "tangled".clone() },
+    ]
+    open_picker(mut ui, PickKind.Forge, "Choose forge", items, ScopeMode.Uncommitted, "")
+}
+
+fn open_pr_picker(mut ui: Ui, forge: Forge, filter: PrFilter) needs { std.sys.Process } {
+    let res = list_pull_requests(forge, ui.root.clone(), filter)
+    if res.error.len() > 0u64 {
+        set_status(mut ui, "could not load PRs: ${res.error}")
+        return
+    }
+    if res.items.len() == 0u64 {
+        set_status(mut ui, "no pull requests found")
+        return
+    }
+    ui.pr_choices = res.items
+    let items: Vec<PickerItem> = []
+    for pr in ui.pr_choices {
+        items.push(PickerItem {
+            label: "#${pr.id}  ${pr.title}  (${pr.source} → ${pr.target})  @${pr.author}",
+            value: pr.id.clone(),
+        })
+    }
+    open_picker(mut ui, PickKind.PullRequest, "Pull requests", items, ScopeMode.Uncommitted, "")
+}
+
+fn start_pr_scope(mut ui: Ui, filter: PrFilter) needs { std.sys.Fs, std.sys.Process } {
+    match configured_forge(ui) {
+        .Some(f) => open_pr_picker(mut ui, f, filter),
+        .None => open_forge_picker(mut ui, ForgePending.Prs(filter)),
+    }
+}
+
+fn load_threads_into_ui(mut ui: Ui, forge: Forge, pr: PullRequest) needs { std.sys.Process } {
+    let res = load_forge_threads(forge, ui.root.clone(), pr.clone())
+    if res.error.len() > 0u64 {
+        set_status(mut ui, "could not load PR threads: ${res.error}")
+        return
+    }
+    ui.forge_threads = res.items
+    relocate_threads(mut ui)
+    ui.show_threads = true
+    ui.cursor_thread = .None
+    set_status(mut ui, "loaded ${ui.forge_threads.len()} PR thread(s) from #${pr.id}")
+}
+
+fn toggle_forge_threads(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
+    if ui.show_threads {
+        ui.show_threads = false
+        if ui.cursor_thread is .Some(_) { ui.cursor_thread = .None }
+        set_status(mut ui, "PR threads hidden")
+        return
+    }
+    let forge_opt: Option<Forge> = configured_forge(ui)
+    let .Some(forge) = forge_opt else {
+        open_forge_picker(mut ui, ForgePending.Threads)
+        return
+    }
+    let pr_opt: Option<PullRequest> = ui.pull.clone()
+    let .Some(pr) = pr_opt else {
+        match current_pull_request(forge, ui.root.clone()) {
+            .Some(found) => {
+                ui.pull = .Some(found.clone())
+                load_threads_into_ui(mut ui, forge, found)
+            },
+            .None => set_status(mut ui, "no open PR for this branch"),
+        }
+        return
+    }
+    load_threads_into_ui(mut ui, forge, pr)
+}
+
+fn refresh_forge_threads(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
+    let forge_opt: Option<Forge> = configured_forge(ui)
+    let .Some(forge) = forge_opt else { return }
+    let pr_opt: Option<PullRequest> = ui.pull.clone()
+    let .Some(pr) = pr_opt else { return }
+    let res = load_forge_threads(forge, ui.root.clone(), pr)
+    if res.error.len() == 0u64 {
+        ui.forge_threads = res.items
+        relocate_threads(mut ui)
+    }
+}
+
+fn reply_selected_thread(mut ui: Ui) {
+    let sel: u64 = ui.cursor_thread ?? NO_ROW
+    if sel == NO_ROW || sel >= ui.forge_threads.len() {
+        set_status(mut ui, "move to a PR thread to reply")
+        return
+    }
+    let th = ui.forge_threads[sel].clone()
+    let row: u64 = if sel < ui.thread_rows.len() { ui.thread_rows[sel] } else { NO_ROW }
+    let text: tui.TextInputState = tui.TextInputState.multiline()
+    ui.input = .Some(Composer {
+        kind: Kind.Comment, row, file: th.file.clone(), side: th.side,
+        start_line: th.start_line, end_line: th.end_line, quote: [], text,
+        edit_id: .None, forge_action: .Some(ForgeAction.Reply { thread: sel }),
+    })
+    if row != NO_ROW {
+        ui.cursor = row
+    } else if ui.review.rows.len() > 0u64 {
+        ui.cursor = ui.review.rows.len() - 1u64
+    } else {
+        ui.cursor = 0u64
+    }
+    ui.cursor_thread = .None
+    ui.cursor_comment = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    ui.kill_ring.last_yank = false
+    set_status(mut ui, "replying to PR thread — Ctrl-s sends, Esc cancels")
+}
+
+fn edit_selected_forge_comment(mut ui: Ui) {
+    let sel: u64 = ui.cursor_thread ?? NO_ROW
+    if sel == NO_ROW || sel >= ui.forge_threads.len() {
+        set_status(mut ui, "move to a PR thread to edit your comment")
+        return
+    }
+    let th = ui.forge_threads[sel].clone()
+    let own: Option<ForgeComment> = .None
+    for c in th.comments {
+        if c.mine { own = .Some(c.clone()) }
+    }
+    let .Some(comment) = own else {
+        set_status(mut ui, "no comment of yours in this thread")
+        return
+    }
+    let row: u64 = if sel < ui.thread_rows.len() { ui.thread_rows[sel] } else { NO_ROW }
+    let text: tui.TextInputState = tui.TextInputState.multiline().with_text(comment.body.clone())
+    ui.input = .Some(Composer {
+        kind: Kind.Comment, row, file: th.file.clone(), side: th.side,
+        start_line: th.start_line, end_line: th.end_line, quote: [], text,
+        edit_id: .None, forge_action: .Some(ForgeAction.Edit { thread: sel, comment: comment.id.clone() }),
+    })
+    if row != NO_ROW {
+        ui.cursor = row
+    } else if ui.review.rows.len() > 0u64 {
+        ui.cursor = ui.review.rows.len() - 1u64
+    } else {
+        ui.cursor = 0u64
+    }
+    ui.cursor_thread = .None
+    ui.cursor_comment = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    ui.kill_ring.last_yank = false
+    set_status(mut ui, "editing PR comment — Ctrl-s saves, Esc cancels")
+}
+
 fn open_scope_picker(mut ui: Ui) {
     let items: Vec<PickerItem> = []
     for kv in SCOPE_LABELS {
@@ -1202,20 +1578,28 @@ fn finish_scope(mut ui: Ui, move scope: Scope) needs { std.sys.Fs } {
     ui.scope = scope
     ui.cursor = 0u64
     ui.cursor_comment = .None
+    ui.cursor_thread = .None
     ui.scroll = 0u64
     ui.visual = .None
     ui.pending_keys.clear()
     ui.pending_clear = false
+    ui.pull = .None
+    ui.show_threads = false
+    ui.forge_threads.clear()
+    ui.thread_rows.clear()
     reload(mut ui)
 }
 
-fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let p = match ui.picker { .Some(p) => p.clone(), .None => return Outcome.Stay }
     if p.shown.len() == 0u64 || p.sel >= p.shown.len() { ui.picker = .None; return Outcome.Stay }
     let item = p.items[p.shown[p.sel]]
     let value: str = item.value.clone()
     match p.kind {
         PickKind.Scope => {
+            if value == "pr_mine" { ui.picker = .None; start_pr_scope(mut ui, PrFilter.Mine); return Outcome.Stay }
+            if value == "pr_review" { ui.picker = .None; start_pr_scope(mut ui, PrFilter.Review); return Outcome.Stay }
+            if value == "pr_any" { ui.picker = .None; start_pr_scope(mut ui, PrFilter.Any); return Outcome.Stay }
             let .Some(mode) = scope_mode_of(value) else { ui.picker = .None; return Outcome.Stay }
             match mode {
                 ScopeMode.Uncommitted | ScopeMode.Unstaged | ScopeMode.Staged | ScopeMode.LastCommit => {
@@ -1248,11 +1632,40 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
             ui.picker = .None
             return Outcome.Stay
         },
+        PickKind.Forge => {
+            ui.picker = .None
+            let .Some(f) = parse_forge_name(value) else { return Outcome.Stay }
+            let _ = try { save_forge_choice(ui.git_dir, forge_consumer(f))? } catch { _ => () }
+            let pending: ForgePending = ui.forge_pending
+            ui.forge_pending = ForgePending.None
+            match pending {
+                ForgePending.Prs(filter) => open_pr_picker(mut ui, f, filter),
+                ForgePending.Threads => toggle_forge_threads(mut ui),
+                ForgePending.None => (),
+            }
+            return Outcome.Stay
+        },
+        PickKind.PullRequest => {
+            ui.picker = .None
+            let chosen: Option<PullRequest> = .None
+            for pr in ui.pr_choices {
+                if pr.id.len() == value.len() && pr.id.starts_with(value.clone()) { chosen = .Some(pr.clone()) }
+            }
+            let .Some(pr) = chosen else { return Outcome.Stay }
+            finish_scope(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: pr.target.clone(), b: pr.source.clone() })
+            ui.pull = .Some(pr.clone())
+            ui.show_threads = false
+            ui.forge_threads.clear()
+            ui.thread_rows.clear()
+            ui.cursor_thread = .None
+            set_status(mut ui, "PR #${pr.id} — ${pr.title} (${pr.source} → ${pr.target})")
+            return Outcome.Stay
+        },
     }
     Outcome.Stay
 }
 
-fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
     let p = match move ui.picker { .Some(p) => p, .None => { ui.picker = .None; return Outcome.Stay } }
     let n: u64 = p.shown.len()
@@ -1484,7 +1897,7 @@ fn open_keybind_list(mut ui: Ui) {
     open_picker(mut ui, PickKind.Keybinds, "Keybinds", items, ScopeMode.Uncommitted, "")
 }
 
-fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if ui.pending_clear && id != "clear_state" {
         ui.pending_clear = false
         set_status(mut ui, "")
@@ -1494,20 +1907,13 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "move_up" => scroll_by(mut ui, -1i64),
         "page_down" => scroll_by(mut ui, visible_rows(ui).to_i64() / 2i64),
         "page_up" => scroll_by(mut ui, -(visible_rows(ui).to_i64() / 2i64)),
-        "top" => if ui.review.rows.len() > 0u64 { select_row(mut ui, 0u64) },
+        "top" => {
+            let stops: Vec<Stop> = all_stops(ui)
+            if stops.len() > 0u64 { select_stop(mut ui, stops[0]) }
+        },
         "bottom" => {
-            match last_stale_comment(ui) {
-                .Some(k) => select_comment(mut ui, k),
-                .None => {
-                    let n: u64 = ui.review.rows.len()
-                    if n > 0u64 {
-                        match last_comment_at(ui, n - 1u64) {
-                            .Some(k) => select_comment(mut ui, k),
-                            .None => select_row(mut ui, n - 1u64),
-                        }
-                    }
-                },
-            }
+            let stops: Vec<Stop> = all_stops(ui)
+            if stops.len() > 0u64 { select_stop(mut ui, stops[stops.len() - 1u64]) }
         },
         "prev_file" => jump_file(mut ui, false),
         "next_file" => jump_file(mut ui, true),
@@ -1531,7 +1937,18 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         },
         "new_todo" => open_composer(mut ui, Kind.Todo),
         "new_question" => open_composer(mut ui, Kind.Question),
-        "edit_draft" => edit_selected_comment(mut ui),
+        "new_comment" => open_composer(mut ui, Kind.Comment),
+        "edit_draft" => {
+            let sel: u64 = ui.cursor_thread ?? NO_ROW
+            if sel != NO_ROW && sel < ui.forge_threads.len() {
+                let th = ui.forge_threads[sel].clone()
+                let collapsed: bool = !th.collapsed
+                ui.forge_threads[sel] = ForgeThread { collapsed, ..th }
+                if collapsed { set_status(mut ui, "collapsed PR thread") } else { set_status(mut ui, "expanded PR thread") }
+            } else {
+                edit_selected_comment(mut ui)
+            }
+        },
         "delete_draft" => delete_selected_draft(mut ui),
         "send" => send_drafts(mut ui),
         "reload" => reload(mut ui),
@@ -1540,6 +1957,9 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "search" => open_search(mut ui),
         "search_next" => jump_search(mut ui, true),
         "search_prev" => jump_search(mut ui, false),
+        "toggle_threads" => toggle_forge_threads(mut ui),
+        "reply_thread" => reply_selected_thread(mut ui),
+        "edit_forge_comment" => edit_selected_forge_comment(mut ui),
         "clear_state" => {
             if ui.pending_clear {
                 clear_review_state(mut ui)
@@ -1566,7 +1986,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
     Outcome.Stay
 }
 
-fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let to_run: Vec<str> = ui.keymap[idx].commands.clone()
     for c in to_run {
         if run_command(mut ui, c) is Outcome.Quit { return Outcome.Quit }
@@ -1574,7 +1994,7 @@ fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Cloc
     Outcome.Stay
 }
 
-fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let chord = KeyChord { code, mods: mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT) }
     let seq: Vec<KeyChord> = []
     for k in ui.pending_keys { seq.push(k) }
@@ -1605,7 +2025,7 @@ fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs,
     Outcome.Stay
 }
 
-pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock } {
+pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
     if ui.picker is .Some(_) { return handle_picker(mut ui, code, mods, kind) }
     if ui.input is .Some(_) { handle_composer(mut ui, code, mods, kind); return Outcome.Stay }
@@ -1631,7 +2051,10 @@ fn style_class(pal: Palette, c: VClass) -> terminal.Style {
         VClass.Meta => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.CommentTodo => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.CommentAsk => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.CommentNote => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.CommentSealed => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.ThreadComment => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.ThreadFooter => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.Composer => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
     }
 }
@@ -1640,7 +2063,10 @@ fn border_color(pal: Palette, c: VClass) -> terminal.Color {
     match c {
         VClass.CommentTodo => pal.todo,
         VClass.CommentAsk => pal.ask,
+        VClass.CommentNote => pal.comment,
         VClass.CommentSealed => pal.sent,
+        VClass.ThreadComment => pal.ask,
+        VClass.ThreadFooter => pal.ask,
         VClass.Composer => pal.editing,
         _ => pal.muted,
     }
@@ -1804,6 +2230,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let pal: Palette = ui.pal
     let picking: bool = ui.picker is .Some(_)
     let selected_comment: u64 = ui.cursor_comment ?? NO_ROW
+    let selected_thread: u64 = ui.cursor_thread ?? NO_ROW
     // Header.
     let head: str = if ui.dirty { "${ui.review.summary}   ● changed — r reload" } else { ui.review.summary.clone() }
     let head_style: terminal.Style = if picking {
@@ -1825,23 +2252,35 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     while y < body_h && i < lines.len() {
         let ln = lines[i]
         let y_abs: u64 = body_top + y
-        let is_comment: bool = ln.class is .CommentTodo || ln.class is .CommentAsk || ln.class is .CommentSealed || ln.class is .Composer
+        let is_comment: bool = ln.class is .CommentTodo || ln.class is .CommentAsk || ln.class is .CommentNote || ln.class is .CommentSealed || ln.class is .ThreadComment || ln.class is .ThreadFooter || ln.class is .Composer
         if is_comment {
             let content: str = ln.text.clone()
-            let is_selected: bool = selected_comment != NO_ROW && ln.comment != NO_ROW && ln.comment == selected_comment
+            let is_selected: bool = (selected_comment != NO_ROW && ln.comment != NO_ROW && ln.comment == selected_comment)
+                || (selected_thread != NO_ROW && ln.thread != NO_ROW && ln.thread == selected_thread)
             let is_composer: bool = ln.class is .Composer
             let bcol: terminal.Color = if is_selected { pal.comment_selected_border } else { border_color(pal, ln.class) }
-            let text_fg: terminal.Color = if ln.class is .CommentSealed { pal.muted } else { pal.fg }
+            let text_fg: terminal.Color = if ln.class is .CommentSealed || ln.class is .ThreadFooter { pal.muted } else { pal.fg }
             let bg: terminal.Color = if is_selected || is_composer { pal.comment_selected_bg } else { pal.comment_bg }
+            let ind: u64 = ln.indent
             if picking {
-                let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${content}", muted_style(pal))
+                let pad: str = repeat_text(" ", ind)
+                let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${pad}${content}", muted_style(pal))
             } else {
-                // The comment box is an overlay on the diff: lift the whole row's background.
-                let _ = terminal.put_str(mut g, 0u64, y_abs, repeat_text(" ", w), make_style(text_fg, bg, terminal.ATTR_NONE))
-                let _ = terminal.put_str(mut g, 2u64, y_abs, "▌", make_style(bcol, bg, terminal.ATTR_NONE))
-                let _ = terminal.put_str_clipped(mut g, 4u64, y_abs, if w > 4u64 { w - 4u64 } else { 1u64 }, content.clone(), make_style(text_fg, bg, terminal.ATTR_NONE))
+                // The comment box is an overlay on the diff: lift the row's background.
+                if w > ind {
+                    let _ = terminal.put_str(mut g, ind, y_abs, repeat_text(" ", w - ind), make_style(text_fg, bg, terminal.ATTR_NONE))
+                }
+                let bx: u64 = 2u64 + ind
+                let cx: u64 = 4u64 + ind
+                if bx < w {
+                    let _ = terminal.put_str(mut g, bx, y_abs, "▌", make_style(bcol, bg, terminal.ATTR_NONE))
+                }
+                if cx < w {
+                    let cw: u64 = w - cx
+                    let _ = terminal.put_str_clipped(mut g, cx, y_abs, cw, content.clone(), make_style(text_fg, bg, terminal.ATTR_NONE))
+                }
                 if ln.class is .Composer && ln.cursor_col != NO_ROW {
-                    let x: u64 = 4u64 + ln.cursor_col
+                    let x: u64 = cx + ln.cursor_col
                     if x < w {
                         let _ = terminal.put_str(mut g, x, y_abs, cell_at(content.clone(), ln.cursor_col), reverse_style())
                     }
@@ -1851,7 +2290,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             let base: terminal.Style = style_class(pal, ln.class)
             let style: terminal.Style = if picking {
                 muted_style(pal)
-            } else if selected_comment == NO_ROW && ln.row != NO_ROW && ln.row == ui.cursor {
+            } else if selected_comment == NO_ROW && selected_thread == NO_ROW && ln.row != NO_ROW && ln.row == ui.cursor {
                 make_style(base.fg, pal.cursor_bg, base.attr)
             } else if has_range && ln.row != NO_ROW && ln.row >= vis_lo && ln.row <= vis_hi {
                 // Range highlight: keep the line's own foreground, lift the background.

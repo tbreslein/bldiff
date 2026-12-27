@@ -36,7 +36,8 @@ Concrete run:
 
 1. Agent finishes edits and runs =bldiff show src/auth.ts:40= — the running
    TUI jumps to that hunk.
-2. You leave a =todo= on lines 42–44 and a =question= on line 47.
+2. You leave a =todo= on lines 42–44, a =question= on line 47, or a general
+   forge =comment= (key =c=) for the PR review.
 3. You press =s=. Drafts are *sealed into a submission*: not streamed, not
    sent anywhere yet, still visible in the diff with a sent/sealed tag.
 4. The agent — blocked in =bldiff wait= through its shell tool — receives
@@ -44,8 +45,8 @@ Concrete run:
    without touching code for it.
 5. Agent edits again. bldiff shows a dirty badge; =r= reloads as the next
    round and relocates comments by their quotes.
-6. Later, =bldiff submit --gh= / =--glab= can post the same submission to a
-   PR/MR instead of (or after) the agent.
+6. Later, =bldiff submit --gh= / =--glab= / =--tangled= can post the same
+   submission to a PR/MR instead of (or after) the agent.
 
 * 3. Diff scope
 
@@ -69,6 +70,13 @@ head side adds. First pick is base, second is head.
   Rationale: bldiff is a local stand-in for a PR review.
 - Staged and unstaged are separate scopes; uncommitted collapses the working
   tree against HEAD (partial staging is lazygit's problem).
+- *PR scopes*: three picker entries — My pull requests (author =you), My
+  pull request reviews (reviewer =you), and Any pull request — all open the
+  same fuzzy PR picker, filtered differently upstream (GitHub/GitLab CLI
+  filters; Tangled has no reviewer filter so shows all for review/any).
+  If no forge is configured in =.git/bldiff/forge=, the forge picker opens
+  first; selecting a PR loads a merge-base diff from its target→source
+  branches (=ScopeMode.BranchVsBranch=) and stores the chosen PR on the UI.
 - *Local git access uses the bundled =pkg/git=* — no =git= subprocess for
   diffs, log, refs or merge-base: =git.discover= / =open=, =refs= (=read_head=,
   =head_branch=, =list_branches=, =list_refs=), =rev= (=rev_parse=,
@@ -156,7 +164,7 @@ in v1). JSON is the source of truth; markdown is a rendering of it.
 
 ```text
 bldiff review — branch main, HEAD 4f2a1c9 (+3 files)
-Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.
+Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Treat each [comment] as a general note; do not change code for it unless it clearly asks. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.
 
 1. [todo] src/auth.ts:42-44
    handle the undefined token before decoding
@@ -178,13 +186,44 @@ Apply each [todo] to the code. Answer each [question] in your reply without chan
 
 ** Consumers and cursors
 
-Submissions are append-only records. Each consumer (the agent harness,
-later =gh=/=glab=) has its own cursor; =wait= hands each submission out
-exactly once per consumer. Sealing in the TUI is not consumption — the same
-submission can go to the agent and later to a forge.
+Submissions are append-only records. Each consumer (the agent harness, and
+the =gh= / =glab= / =tangled= forge sinks) has its own cursor; =wait= hands
+each submission out exactly once per consumer, and =submit= does the same
+one-at-a-time for its forge and advances the cursor only after the forge CLI
+succeeds. Sealing in the TUI is not consumption — the same submission can go
+to the agent and later to each forge.
+
+** Forge config, auth, and review publishing
+
+- The chosen forge is persisted at =.git/bldiff/forge= (=gh=, =glab=, or
+  =tangled=). =bldiff submit= with no flag uses/saves the persisted forge;
+  on first use it prompts for one (an explicit =--gh|--glab|--tangled= flag
+  is also accepted and saved).
+- Every =submit= checks CLI auth first (=gh auth status= / =glab auth
+  status= / =tangled auth status --template json=) and exits with the login
+  hint on failure before touching the forge.
+- GitHub and GitLab prompt for a review state (=comment=, =approved=,
+  =request-changes=) and an optional review comment. GitHub creates one
+  review via =gh api .../pulls/<n>/reviews= with =event= =COMMENT= /
+  =APPROVE= / =REQUEST_CHANGES=, optional =body=, and all inline comments.
+  GitLab adds comments through =glab mr note draft create=, publishes the
+  whole pending review in bulk with =glab mr note draft publish --yes=
+  (=--reviewer-state=requested_changes= for request-changes, =--message= for
+  the summary), and runs =glab mr approve= for approved.
+- Tangled has no review state/approval/threading in its CLI 0.1.0; =submit=
+  posts one combined markdown comment via =tangled comment create <id>
+  --body=..., with each comment carrying its file/side/lines/body/quote.
+- =[comment]= is a third local comment kind (=c=, yellow border in the
+  example config) for general/forge review comments, alongside agent-facing
+  =[todo]= and =[question]=.
 
 * 6. Transport
 
+- The *agent skill*: =bldiff skill= prints a self-contained markdown skill to
+  stdout without needing a git repo; users can wire it into a harness as a
+  slash command/skill that tells the agent to read it, then enter the review
+  loop with =bldiff wait=. It documents =[todo]= vs =[question]=, quoted-line
+  matching, =show=/=next=, =--json=, and cursor consumption.
 - The *running TUI owns a Unix socket* per repo (=ipc.blood=) for moving
   the viewer. The CLI sends one-line commands and gets a one-line reply:
   =show <path[:line]>=, =next=, =ping=; replies start with =ok= or =err=.
@@ -197,8 +236,18 @@ submission can go to the agent and later to a forge.
   view), prints the next submission once, then advances the cursor.
 - =s= writes a durable submission file and updates state; it never pushes
   into the agent's pane (fragile, no forge path).
-- Later sinks: =bldiff submit --gh|--glab= is another consumer of the same
-  store, run explicitly.
+- Forge sinks: =bldiff submit [--gh|--glab|--tangled]= is another consumer
+  of the same store, run explicitly. The chosen forge persists in
+  =.git/bldiff/forge=; first use prompts for one. Each submit checks CLI auth
+  first, then prompts review state/comment on GitHub/GitLab. GitHub builds
+  one PR review through =gh api= (event/body/inline comments); GitLab adds
+  comments as a draft review (=glab mr note draft create=), publishes them
+  in bulk (=glab mr note draft publish --yes=, optional message/reviewer
+  state), and approves via =glab mr approve= when requested; Tangled has no
+  inline CLI comment in 0.1.0, so =tangled comment create <pr> --body= posts
+  one combined markdown comment containing file, side, lines, body, and
+  quote. Each forge needs its CLI installed and authenticated; the target
+  PR/MR is the current branch's unless selected via a PR picker scope.
 
 * 7. Storage
 
@@ -238,17 +287,30 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
   the state color (green while editing, red for a drafted todo, blue for a
-  drafted question, grey for sent), then the text, wrapped by cells; the
-  first line carries the =[todo]= / =[question]= tag. There is no separate
-  footer input: the composer is the same box in place, with the caret drawn
-  as a reversed cell. The cursor traverses diff rows and whole comment boxes
-  (never individual wrapped lines of a box); when a comment box is selected,
-  its background switches to =comment_selected_bg= and its border to
+  drafted question, yellow for a general/forge comment, grey for sent), then
+  the text, wrapped by cells; the first line carries the =[todo]= /
+  =[question]= / =[comment]= tag. There is no separate footer input: the
+  composer is the same box in place, with the caret drawn as a reversed cell.
+  The cursor traverses diff rows and whole comment boxes (never individual
+  wrapped lines of a box); when a comment box is selected, its background
+  switches to =comment_selected_bg= and its border to
   =comment_selected_border=, while the diff row under it loses the reverse
   cursor highlight. In the example config the regular box background is
   =#2e2e2e= (opencode top box), the selected box background is =#363636=
-  (opencode prompt box), and the selected border is =#d4be98= (=fg=). The
-  cursor line background is =#3c3836= (a brighter cursorline).
+  (opencode prompt box), the selected border is =#d4be98= (=fg=), the
+  general-comment border is =#d8a657= (yellow), and the cursor line
+  background is =#3c3836= (a brighter cursorline).
+- *Forge threads*: =T= toggles loading PR/MR comment threads (current branch
+  PR or the PR picked by a PR scope) from the configured forge. Threads whose
+  file/side/line match the review anchor inline under that row; others appear
+  in a bottom =PR threads= section. Each comment box carries a
+  =— author= footer. The first comment looks like a normal box; all replies
+  as one bulk are indented right by =[ui] reply_indent= (default 4, not
+  cumulative per reply). =Enter= on a thread toggles collapse (collapsed
+  root footer shows the reply count), =R= opens the composer to reply to the
+  thread, and =E= edits the last comment authored by you in that thread.
+  Replies/edits run the forge CLI and refresh the thread list; Tangled CLI
+  cannot thread PR comments, so a Tangled reply is another top-level comment.
 - *The picker is a reusable floating widget* (=Picker=, =open_picker=,
   =paint_picker=): centred box with a full single-line border on all four
   sides, the title in the top edge, the fuzzy filter query directly inside,
@@ -316,14 +378,19 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 
 | Key | Action | Status |
 |-----+--------+--------|
-| =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move (rows and comment boxes) | done |
+| =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move (rows, comment boxes, PR threads) | done |
 | =[= then =f/h/t/d=, =]= then =f/h/t/d= | previous/next file, hunk, thread, draft | done |
 | =z= | center selected line in viewport (selection stays) | done |
 | =v= then =t= / =a= | range comment (todo / ask) | done |
 | =t= | new todo on current line | done |
 | =a= | new question ("ask") on current line | done |
+| =c= | new general/forge comment on current line | done |
 | =Enter= on a selected draft | edit the draft in place | done |
+| =Enter= on a selected PR thread | collapse / expand replies | done |
 | =x= on a selected draft | delete the draft | done |
+| =R= on a selected PR thread | reply to the thread | done |
+| =E= on a selected PR thread | edit your own last comment | done |
+| =T= | toggle loading PR/MR threads | done |
 | =C= then =C= | clear branch comment state (=Esc= cancels) | done |
 | =s= | send (seal) all drafts as one submission | done |
 | =r= | reload; relocate comments; hide stale | done |
@@ -370,7 +437,11 @@ is restored while the editor owns it and the =Ui= survives. Also in v0.2:
 cursor selection of whole comment boxes with selected-box colors, draft
 editing (=Enter=) / deletion (=x=), =C C= branch-state clear, configurable
 normal-mode keybinds with command chains, =z= viewport centering, and the =:=
-command palette plus =keybind_list= floating window.
+command palette plus =keybind_list= floating window. Also in the post-v0.2.1
+working tree: the =[comment]= kind (=c=, yellow border), persisted forge
+config + auth checks + review state/comment prompts + GitLab draft publish in
+bulk, PR/MR thread loading/collapse/replies/edits with author footers and
+configurable reply indent, and three PR scopes with a fuzzy PR picker.
 
 ** v0.2.1 — stale-comment policy (done)
 
@@ -380,12 +451,28 @@ can be edited/deleted. =s= seals only live drafts, leaves stale drafts
 unsealed, and reports the number skipped; a send with only stale drafts
 seals nothing. Sealed stale comments are visible but immutable.
 
-** Later — forge sinks and semantic anchors (stretch)
+** v0.2.x — forge sinks, PR pickers, threads (done)
 
-- =bldiff submit --gh|--glab=: a forge consumer of the same submissions;
-  map file/side/start_line/end_line/body onto PR/MR inline comments and
-  submit from the same merge-base snapshot. Snapshot and quoted lines give
-  the forge anchors.
+=bldiff submit [--gh|--glab|--tangled]= persists the forge, checks auth,
+prompts review state/optional comment on GitHub/GitLab, and posts the next
+pending submission through the forge CLI, advancing the consumer cursor only
+on success: GitHub via =gh api= PR review (=COMMENT=/=APPROVE=/
+=REQUEST_CHANGES=) with inline comments/ranges; GitLab via draft comments
+(=glab mr note draft create=) published in bulk (=glab mr note draft
+publish --yes=, optional message/requested-changes, separate approve);
+Tangled via =tangled comment create= as one combined markdown comment.
+Also: =c= adds a =[comment]= kind (yellow border), the scope picker gains
+My pull requests / My pull request reviews / Any pull request (forge prompt
+if unset, fuzzy PR picker, target→source diff), and =T= toggles PR/MR
+threads with author footers, configurable bulk reply indentation, collapse
+on =Enter=, reply on =R=, and edit own last comment on =E=.
+
+** Later — forge refinements and semantic anchors (stretch)
+
+- Forge refinements: idempotent/retryable GitLab posting (a midway failure can
+  duplicate already-posted notes), forge target selection beyond the current
+  branch, richer Tangled per-file/per-revision comments when its CLI/API
+  exposes them.
 - Semantic anchors (C): tree-sitter node + range relocation with quote
   fallback.
 - Diff polish: side-by-side view, syntax highlighting (=pkg/syntax=).
@@ -405,13 +492,19 @@ seals nothing. Sealed stale comments are visible but immutable.
 
 * 11. Open questions
 
-- *How the harness learns the loop*: any CLI harness can call =bldiff show=
-  and =bldiff wait=; we supply a skill or AGENTS.md-style snippet (written
-  for opencode first) explaining [todo] vs [question].
+- *How the harness learns the loop*: settled in v0.2.1+ with =bldiff skill=
+  printing a self-contained markdown skill (cover =[todo]= vs =[question]=,
+  quotes, =show=/=next=, =--json=). The exact wording remains open to tune
+  with real harnesses.
 - *Exact markdown header wording* (prompt-shaped; tune with real harnesses).
 - *Stale comments*: settled for v0.2.1 — shown with location/quote,
   editable/deletable as drafts, skipped by =s= and counted in the status.
   Manual re-anchoring of a stale comment is still open.
+- *PR threads and forge comments*: Tangled CLI 0.1.0 has no inline or
+  threaded PR comments, no reviewer filter, and no review states; bldiff
+  falls back to top-level comments/all open PRs. GitLab draft creation can
+  leave unsubmitted drafts or duplicate notes on retry after a midway
+  failure.
 - *Editing/deleting saved comments*: settled for v0.2 — drafts edit with
   =Enter= and delete with =x=, sealed comments are immutable, and =C C=
   clears the branch state file. Whether sealed submissions ever need a
@@ -436,19 +529,24 @@ Built in Blood 0.0.25 alongside this document.
 | =keys.blood= | command registry, default keymap, key-token parsing/matching, config chains |
 | =input.blood= | readline keymap layer, word classes, kill ring, yank/yank-pop |
 | =editor.blood= | =$EDITOR= selection, argv splitting, inherited-stdio launch, temp-file body roundtrip |
-| =main.blood= | CLI verbs and flags (=--config=), =wait= loop, the TUI host loop (alt screen, input decode, socket poll, dirty check, editor suspend/reopen) |
+| =skill.blood= | embedded markdown agent skill printed by =bldiff skill= |
+| =forge.blood= | GitHub/GitLab/Tangled auth, PR listing, thread load/reply/edit builders, review submission, and =bldiff submit= sinks |
+| =main.blood= | CLI verbs and flags (=--config=, =skill=, =submit=), =wait= loop, the TUI host loop (alt screen, input decode, socket poll, dirty check, editor suspend/reopen) |
 
-- *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor).
+- *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =Enter= edit draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list= is unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
+- *Forge sinks*: =bldiff submit [--gh|--glab|--tangled]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=.
+- *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).
 - *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()= and every binding in =default_keybind_specs()=.
 
 ** Known gaps (not yet done)
 
 - Stale comments are shown and safe to send, but there is no manual re-anchor key; edit/delete the stale draft and recreate it on a live line.
+- Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments are immutable; there is no retraction/editing path for a sealed submission.
 - Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet. Editor suspend/reopen is verified manually (the helper argv/process/temp-file path is tested with a fake editor; the host close/reopen itself needs a real terminal).
 - =package.lock= pins tag =v0.0.25= (commit =427981f4d5a53da52eaa1f70b75170bd23c2de46=); =blood pkg fetch= verified the pinned tree hashes on the networked checkout.
@@ -485,16 +583,18 @@ Built in Blood 0.0.25 alongside this document.
   palette and mirrors every default keybind. Tests parse it and fail if any
   configurable color key or default keybind is missing, so the example
   cannot drift from the schema.
-- *Format*: a TOML subset today — a flat =[colors]= table with
-  =key = "value"= lines and a =[keys]= table with
-  ="sequence" = ["command", ...]= lines (=#= comments allowed). Unknown
-  sections and keys are ignored so the file can grow.
+- *Format*: a TOML subset today — =[colors]= (=key = "value"=), =[keys]=
+  (="sequence" = ["command", ...]=), and =[ui]= (=reply_indent = N=) tables
+  (=#= comments allowed). Unknown sections and keys are ignored so the file
+  can grow.
 - *Values*: hex ="#RRGGBB"=, ANSI names =black red green yellow blue magenta
   cyan white= and =bright-*= variants (=grey=/=gray= = =bright-black=),
   ="default"=, or an index string ("0"–"15" ANSI, "16"–"255" palette).
-- *Color keys*: =fg muted file hunk add del todo ask editing sent panel_bg
-  panel_border range_bg comment_bg comment_selected_bg
+- *Color keys*: =fg muted file hunk add del todo ask comment editing sent
+  panel_bg panel_border range_bg comment_bg comment_selected_bg
   comment_selected_border cursor_bg=.
+- *UI keys*: =[ui] reply_indent = 4= — spaces the bulk of PR-thread replies
+  is indented under the first comment.
 
 #+begin_src toml
 [colors]
@@ -507,10 +607,16 @@ comment_selected_border = "#d4be98"
 cursor_bg = "#3c3836"
 add = "#a9b665"
 todo = "#ea6962"
+comment = "#d8a657"
+
+[ui]
+reply_indent = 4
 
 [keys]
 "z" = ["center"]
 "] f" = ["next_file", "center"]
+"c" = ["new_comment"]
+"T" = ["toggle_threads"]
 #+end_src
 
 The complete file is =example-config/bldiff.toml=.

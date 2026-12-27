@@ -6,6 +6,7 @@ namespace bldiff
 pub enum Kind {
     Todo
     Question
+    Comment
 }
 
 /// Which side of the diff a line number refers to.
@@ -55,6 +56,7 @@ pub fn Kind.tag(k: Kind) -> str {
     match k {
         Kind.Todo => "todo",
         Kind.Question => "question",
+        Kind.Comment => "comment",
     }
 }
 
@@ -63,6 +65,7 @@ pub fn Kind.marker(k: Kind) -> str {
     match k {
         Kind.Todo => "T",
         Kind.Question => "?",
+        Kind.Comment => "C",
     }
 }
 
@@ -97,7 +100,7 @@ pub fn render_markdown(s: Submission) -> str {
     let where: str = if s.branch == "" { "detached HEAD" } else { "branch ${s.branch}" }
     let files: u64 = distinct_files(s.comments)
     out.push("bldiff review — ${where}, HEAD ${s.head_short} (+${files} files)\n")
-    out.push("Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.\n")
+    out.push("Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Treat each [comment] as a general note; do not change code for it unless it clearly asks. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.\n")
     let n: u64 = 0
     for c in s.comments {
         n += 1

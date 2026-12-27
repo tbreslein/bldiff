@@ -47,6 +47,22 @@ pub fn clear_state(git_dir: str, branch: str) needs { std.sys.Fs } {
     }
 }
 
+/// The persisted forge choice (`gh`, `glab`, or `tangled`) for this worktree.
+pub fn forge_path(git_dir: str) -> str {
+    std.path.join(root_dir(git_dir), "forge")
+}
+
+pub fn load_forge_choice(git_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(forge_path(git_dir))? } catch { _ => return .None }
+    let name: str = text.trim().clone()
+    if name.len() == 0u64 { return .None }
+    .Some(name)
+}
+
+pub fn save_forge_choice(git_dir: str, forge: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file_atomic(forge_path(git_dir), "${forge}\n")?
+}
+
 pub fn submission_path(git_dir: str, id: u64) -> str {
     std.path.join(submissions_dir(git_dir), "${id_text(id)}.json")
 }

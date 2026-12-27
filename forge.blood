@@ -1,0 +1,1015 @@
+/// Forge sinks: post sealed submissions to GitHub, GitLab, or Tangled through their CLIs.
+namespace bldiff
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Forge { GitHub, GitLab, Tangled }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ReviewState { Comment, Approve, RequestChanges }
+
+@derive(std.Eq, std.Show)
+pub struct ReviewMeta { pub state: ReviewState, pub body: str }
+
+pub fn forge_consumer(f: Forge) -> str {
+    match f {
+        Forge.GitHub => "gh".clone(),
+        Forge.GitLab => "glab".clone(),
+        Forge.Tangled => "tangled".clone(),
+    }
+}
+
+pub fn parse_forge_name(name: str) -> Option<Forge> {
+    match name.trim().clone() {
+        "gh" | "github" | "GitHub" => .Some(Forge.GitHub),
+        "glab" | "gitlab" | "GitLab" => .Some(Forge.GitLab),
+        "tangled" | "Tangled" => .Some(Forge.Tangled),
+        _ => .None,
+    }
+}
+
+pub fn parse_review_state(text: str) -> Option<ReviewState> {
+    match text.trim().clone() {
+        "" | "comment" | "c" => .Some(ReviewState.Comment),
+        "approve" | "approved" | "a" => .Some(ReviewState.Approve),
+        "request-changes" | "request_changes" | "request changes" | "changes" | "r" => .Some(ReviewState.RequestChanges),
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+pub struct GhReviewComment {
+    pub path: str
+    pub body: str
+    pub line: u64
+    pub side: str
+    @std.Json(omit_empty)
+    pub start_line: Option<u64>
+    @std.Json(omit_empty)
+    pub start_side: Option<str>
+}
+
+@derive(std.Json)
+pub struct GhReviewPayload {
+    @std.Json(omit_empty)
+    pub body: str
+    pub event: str
+    pub comments: Vec<GhReviewComment>
+}
+
+fn gh_event(state: ReviewState) -> str {
+    match state {
+        ReviewState.Comment => "COMMENT".clone(),
+        ReviewState.Approve => "APPROVE".clone(),
+        ReviewState.RequestChanges => "REQUEST_CHANGES".clone(),
+    }
+}
+
+pub fn github_review_json(sub: Submission, state: ReviewState, body: str) -> str {
+    let comments: Vec<GhReviewComment> = []
+    for c in sub.comments {
+        let side: str = if c.side is .Old { "LEFT" } else { "RIGHT" }
+        let is_range: bool = c.start_line != c.end_line
+        comments.push(GhReviewComment {
+            path: c.file.clone(),
+            body: c.body.clone(),
+            line: c.end_line,
+            side: side.clone(),
+            start_line: if is_range { .Some(c.start_line) } else { .None },
+            start_side: if is_range { .Some(side.clone()) } else { .None },
+        })
+    }
+    std.json.encode(GhReviewPayload {
+        body: body.trim().clone(),
+        event: gh_event(state),
+        comments,
+    })
+}
+
+/// `glab mr note draft create` argv for one comment. GitLab's `--line` takes `start:end` for
+/// new-side ranges and `--old-line` only accepts one old-side line, so old ranges use
+/// `end_line` as the anchor while the body carries the user's text.
+pub fn glab_draft_create_args(c: Comment) -> Vec<str> {
+    let out: Vec<str> = ["glab", "mr", "note", "draft", "create", "--file", c.file.clone()]
+    if c.side is .Old {
+        out.push("--old-line")
+        out.push("${c.end_line}")
+    } else {
+        out.push("--line")
+        if c.start_line != c.end_line {
+            out.push("${c.start_line}:${c.end_line}")
+        } else {
+            out.push("${c.end_line}")
+        }
+    }
+    out.push("--message=${c.body}")
+    out
+}
+
+pub fn glab_draft_publish_args(state: ReviewState, body: str) -> Vec<str> {
+    let out: Vec<str> = ["glab", "mr", "note", "draft", "publish", "--yes"]
+    if body.trim().len() > 0u64 { out.push("--message=${body.trim()}") }
+    if state is ReviewState.RequestChanges { out.push("--reviewer-state=requested_changes") }
+    out
+}
+
+pub fn glab_approve_args() -> Vec<str> {
+    ["glab", "mr", "approve"]
+}
+
+/// Tangled CLI comments are top-level / revision-pinned, not inline file:line; one combined
+/// markdown comment carries every bldiff comment with its file, side, lines, and quote.
+pub fn tangled_comment_body(sub: Submission) -> str {
+    let where: str = if sub.branch == "" { "detached HEAD" } else { "branch ${sub.branch}" }
+    let out = "bldiff review — ${where}, HEAD ${sub.head_short} (${sub.comments.len()} comment(s))\n"
+    for c in sub.comments {
+        out.push("\n[${c.kind.tag()}] ${c.location()}\n")
+        for line in c.body.split("\n") {
+            out.push("  ${line}\n")
+        }
+        for q in c.quote {
+            out.push("  > ${q}\n")
+        }
+    }
+    out
+}
+
+pub fn tangled_comment_args(ticket: str, sub: Submission) -> Vec<str> {
+    ["tangled", "comment", "create", ticket.clone(), "--body=${tangled_comment_body(sub)}"]
+}
+
+fn scalar_id(v: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    match v.kind()? {
+        .Str => {
+            let t: str = v.as_str()?.trim().clone()
+            if t.len() > 0u64 { .Some(t) } else { .None }
+        },
+        .Number => {
+            let n: Option<u64> = try { .Some(v.as_u64()?) } catch { _ => .None }
+            match n {
+                .Some(x) => .Some("${x}"),
+                .None => .None,
+            }
+        },
+        .Object => match v.opt_field("key")? {
+            .Some(k) => scalar_id(k)?,
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+fn ticket_id_from(c: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    match c.opt_field("id")? {
+        .Some(v) => match scalar_id(v)? {
+            .Some(id) => return .Some(id),
+            .None => (),
+        },
+        .None => (),
+    }
+    match c.opt_field("number")? {
+        .Some(v) => match scalar_id(v)? {
+            .Some(id) => return .Some(id),
+            .None => (),
+        },
+        .None => (),
+    }
+    match c.opt_field("ticket")? {
+        .Some(inner) => match ticket_id_from(inner)? {
+            .Some(id) => return .Some(id),
+            .None => (),
+        },
+        .None => (),
+    }
+    .None
+}
+
+/// Pulls the ticket id out of `tangled pull view --template json` output.
+pub fn parse_tangled_ticket_id(text: str) -> Option<str> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    try { ticket_id_from(cur)? } catch { _ => .None }
+}
+
+@derive(std.Eq, std.Show)
+pub struct ToolRun {
+    pub ok: bool
+    pub stdout: str
+    pub stderr: str
+}
+
+fn forge_say(text: str) needs { std.sys.Stdio } {
+    let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { _ => () }
+}
+
+fn forge_err(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+}
+
+pub struct Prompter { pub pending: Vec<u8> }
+
+pub fn Prompter.new() -> Prompter {
+    Prompter { pending: [] }
+}
+
+fn prompter_byte(mut p: Prompter) -> Option<u8> needs { std.sys.Stdio } {
+    if p.pending.len() == 0u64 {
+        let into: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256)
+        let n: u64 = try { std.sys.Stdio.read_in(mut into)? } catch { _ => return .None }
+        if n == 0u64 { return .None }
+        let seen: [u8] = into.view_of()
+        for b in seen { p.pending.push(b) }
+    }
+    if p.pending.len() == 0u64 { return .None }
+    let b: u8 = p.pending[0]
+    let rest: Vec<u8> = []
+    for i in 1..p.pending.len() { rest.push(p.pending[i]) }
+    p.pending = rest
+    .Some(b)
+}
+
+fn prompt_line(mut p: Prompter, prompt: str) -> Option<str> needs { std.sys.Stdio } {
+    forge_err(prompt)
+    let bytes: Vec<u8> = []
+    loop {
+        match prompter_byte(mut p) {
+            .Some(b) => {
+                if b == 10u8 { break }
+                bytes.push(b)
+            },
+            .None => break,
+        }
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
+    for b in bytes { buf.push_byte(b) }
+    let text: str = std.bytes.Bytes.into_str_lossy(move buf)
+    .Some(text.trim().clone())
+}
+
+pub fn prompt_forge_choice(mut p: Prompter) -> Option<Forge> needs { std.sys.Stdio } {
+    loop {
+        forge_err("Choose a forge: gh (GitHub), glab (GitLab), or tangled (Tangled)")
+        let line = prompt_line(mut p, "forge> ") ?? return .None
+        match parse_forge_name(line) {
+            .Some(f) => return .Some(f),
+            .None => forge_err("bldiff: unknown forge '${line}' (use gh, glab, or tangled)"),
+        }
+    }
+}
+
+fn prompt_review_meta(mut p: Prompter, forge: Forge) -> ReviewMeta needs { std.sys.Stdio } {
+    if forge is Forge.Tangled {
+        return ReviewMeta { state: ReviewState.Comment, body: "" }
+    }
+    let state: ReviewState = loop {
+        forge_err("Review state: comment, approved, or request-changes (default: comment)")
+        let line: str = prompt_line(mut p, "state> ") ?? ""
+        match parse_review_state(line) {
+            .Some(s) => break s,
+            .None => forge_err("bldiff: unknown review state (use comment, approved, or request-changes)"),
+        }
+    }
+    let body: str = prompt_line(mut p, "Review comment (optional): ") ?? ""
+    ReviewMeta { state, body }
+}
+
+pub fn tangled_auth_output_valid(text: str) -> bool {
+    if text.contains("\"valid\":true") || text.contains("\"valid\": true") { return true }
+    if text.contains("\"status\":\"valid\"") || text.contains("\"status\": \"valid\"") { return true }
+    for line in text.split("\n") {
+        for tok in line.split(" ") {
+            let t: str = tok.trim().clone()
+            let clean = ""
+            for i in 0..t.len() {
+                let b: u8 = t.byte(i)
+                if b >= 'a' && b <= 'z' { clean.push(t[i..i + 1u64].clone()) }
+            }
+            if clean == "valid" { return true }
+        }
+    }
+    false
+}
+
+fn check_forge_auth(forge: Forge, root: str) -> bool needs { std.sys.Stdio, std.sys.Process } {
+    match forge {
+        Forge.GitHub => {
+            let r = run_tool(root, ["gh", "auth", "status"])
+            if r.ok { return true }
+            forge_err("bldiff: gh is not authenticated — run 'gh auth login' and retry")
+            false
+        },
+        Forge.GitLab => {
+            let r = run_tool(root, ["glab", "auth", "status"])
+            if r.ok { return true }
+            forge_err("bldiff: glab is not authenticated — run 'glab auth login' and retry")
+            false
+        },
+        Forge.Tangled => {
+            let r = run_tool(root, ["tangled", "auth", "status", "--template", "json"])
+            if r.ok && tangled_auth_output_valid(r.stdout.clone()) { return true }
+            forge_err("bldiff: tangled is not logged in — run 'tangled auth login <handle>' and retry")
+            false
+        },
+    }
+}
+
+fn run_tool(cwd: str, argv: Vec<str>) -> ToolRun needs { std.sys.Process } {
+    if argv.len() == 0u64 {
+        return ToolRun { ok: false, stdout: "", stderr: "empty command" }
+    }
+    let cmd: std.sys.Command = std.sys.command(argv[0].clone())
+    if cwd.len() > 0u64 { std.sys.in_dir(mut cmd, cwd) }
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    let o: std.sys.BytesOutput = try { std.sys.run_bytes(cmd, 0u64)? } catch {
+        _ => return ToolRun { ok: false, stdout: "", stderr: "could not run ${argv[0]}" },
+    }
+    let out: str = std.text.from_utf8_lossy(o.stdout.view_of()).clone()
+    let err: str = std.text.from_utf8_lossy(o.stderr.view_of()).clone()
+    let ok: bool = match o.status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+    ToolRun { ok, stdout: out, stderr: err }
+}
+
+fn report_tool_error(what: str, run: ToolRun) needs { std.sys.Stdio } {
+    let detail: str = if run.stderr.trim().len() > 0u64 { run.stderr.trim().clone() } else { run.stdout.trim().clone() }
+    if detail.len() > 0u64 {
+        forge_err("bldiff: ${what} failed: ${detail}")
+    } else {
+        forge_err("bldiff: ${what} failed")
+    }
+}
+
+fn forge_temp_path(sub_id: u64) -> str needs { std.sys.Env, std.sys.Process } {
+    std.path.join(std.sys.temp_dir(), "bldiff-gh-review-${std.sys.Process.pid()}-${sub_id}.json")
+}
+
+fn submit_github(root: str, sub: Submission, state: ReviewState, body: str) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let view_cmd: Vec<str> = ["gh", "pr", "view", "--json", "number", "--jq", ".number"]
+    let view = run_tool(root, view_cmd)
+    if !view.ok {
+        report_tool_error("gh pr view", view)
+        return false
+    }
+    let num_text: str = view.stdout.trim().clone()
+    let number: Option<u64> = try { .Some(std.num.parse_u64(num_text.clone())?) } catch { _ => .None }
+    let .Some(pr_number) = number else {
+        forge_err("bldiff: gh pr view did not return a pull request number for this branch")
+        return false
+    }
+    let payload: str = github_review_json(sub.clone(), state, body)
+    let tmp: str = forge_temp_path(sub.id)
+    let wrote: bool = try { std.sys.write_text(tmp, payload)?; true } catch { _ => false }
+    if !wrote {
+        forge_err("bldiff: could not write temporary GitHub review payload")
+        return false
+    }
+    let endpoint: str = "repos/{owner}/{repo}/pulls/${pr_number}/reviews"
+    let api_cmd: Vec<str> = ["gh", "api", endpoint, "--method", "POST", "--input", tmp.clone()]
+    let res = run_tool(root, api_cmd)
+    let _ = try { std.sys.Fs.remove(tmp)? } catch { _ => () }
+    if !res.ok {
+        report_tool_error("gh api review create", res)
+        return false
+    }
+    true
+}
+
+fn submit_gitlab(root: str, sub: Submission, state: ReviewState, body: str) -> bool needs { std.sys.Stdio, std.sys.Process } {
+    for c in sub.comments {
+        let run = run_tool(root, glab_draft_create_args(c.clone()))
+        if !run.ok {
+            report_tool_error("glab mr note draft create (${c.file})", run)
+            return false
+        }
+    }
+    let published = run_tool(root, glab_draft_publish_args(state, body))
+    if !published.ok {
+        report_tool_error("glab mr note draft publish", published)
+        return false
+    }
+    if state is ReviewState.Approve {
+        let approved = run_tool(root, glab_approve_args())
+        if !approved.ok {
+            report_tool_error("glab mr approve", approved)
+            return false
+        }
+    }
+    true
+}
+
+fn submit_tangled(root: str, sub: Submission) -> bool needs { std.sys.Stdio, std.sys.Process } {
+    let view_cmd: Vec<str> = ["tangled", "pull", "view", "--template", "json", "--no-patch"]
+    let view = run_tool(root, view_cmd)
+    if !view.ok {
+        report_tool_error("tangled pull view", view)
+        return false
+    }
+    let ticket: Option<str> = parse_tangled_ticket_id(view.stdout.clone())
+    let .Some(tid) = ticket else {
+        forge_err("bldiff: tangled pull view did not include a pull request id")
+        return false
+    }
+    let run = run_tool(root, tangled_comment_args(tid, sub))
+    if !run.ok {
+        report_tool_error("tangled comment create", run)
+        return false
+    }
+    true
+}
+
+pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if !check_forge_auth(forge, root) { return 1 }
+    let consumer: str = forge_consumer(forge)
+    let pending: Option<Submission> = next_pending(git_dir, consumer.clone())
+    let .Some(sub) = pending else {
+        forge_err("bldiff: no pending submission for ${consumer}")
+        return 1
+    }
+    let meta: ReviewMeta = prompt_review_meta(mut prompter, forge)
+    let ok: bool = match forge {
+        Forge.GitHub => submit_github(root, sub.clone(), meta.state, meta.body),
+        Forge.GitLab => submit_gitlab(root, sub.clone(), meta.state, meta.body),
+        Forge.Tangled => submit_tangled(root, sub.clone()),
+    }
+    if !ok { return 1 }
+    let advanced: bool = try { write_cursor(git_dir, consumer.clone(), sub.id)?; true } catch { _ => false }
+    if !advanced {
+        forge_err("bldiff: posted submission #${sub.id} to ${consumer}, but could not advance its cursor")
+        return 1
+    }
+    forge_say("bldiff: submitted submission #${sub.id} to ${consumer} (${sub.comments.len()} comment(s))\n")
+    0
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pull requests, threads, replies, and edits
+// ---------------------------------------------------------------------------------------------
+
+@derive(Copy, std.Eq, std.Show)
+pub enum PrFilter { Mine, Review, Any }
+
+@derive(std.Eq, std.Show)
+pub struct PullRequest {
+    pub id: str
+    pub title: str
+    pub source: str
+    pub target: str
+    pub author: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct ForgeComment {
+    pub id: str,
+    pub author: str,
+    pub body: str,
+    pub mine: bool,
+}
+
+@derive(std.Eq, std.Show)
+pub struct ForgeThread {
+    pub id: str,
+    pub file: str,
+    pub side: Side,
+    pub start_line: u64,
+    pub end_line: u64,
+    pub collapsed: bool,
+    pub comments: Vec<ForgeComment>,
+}
+
+pub struct PrListResult {
+    pub items: Vec<PullRequest>
+    pub error: str
+}
+
+pub struct ThreadLoadResult {
+    pub items: Vec<ForgeThread>
+    pub error: str
+}
+
+@derive(std.Json)
+struct GhLoginJson { login: str = "" }
+
+@derive(std.Json)
+struct GhPrJson {
+    number: u64 = 0
+    title: str = ""
+    headRefName: str = ""
+    baseRefName: str = ""
+    author: Option<GhLoginJson>
+}
+
+@derive(std.Json)
+struct GlUserJson { username: str = "" }
+
+@derive(std.Json)
+struct GlMrJson {
+    iid: u64 = 0
+    title: str = ""
+    source_branch: str = ""
+    target_branch: str = ""
+    author: Option<GlUserJson>
+}
+
+@derive(std.Json)
+struct GhCommentJson {
+    id: u64 = 0
+    body: str = ""
+    path: str = ""
+    line: Option<u64>
+    original_line: Option<u64>
+    start_line: Option<u64>
+    side: str = ""
+    in_reply_to_id: Option<u64>
+    user: Option<GhLoginJson>
+}
+
+@derive(std.Json)
+struct GlPosJson {
+    new_path: str = ""
+    old_path: str = ""
+    new_line: Option<u64>
+    old_line: Option<u64>
+}
+
+@derive(std.Json)
+struct GlNoteJson {
+    id: u64 = 0
+    body: str = ""
+    author: Option<GlUserJson>
+    position: Option<GlPosJson>
+    system: bool = false
+}
+
+@derive(std.Json)
+struct GlDiscussionJson {
+    id: str = ""
+    notes: Vec<GlNoteJson> = []
+}
+
+pub fn parse_gh_prs(text: str) -> Option<Vec<PullRequest>> {
+    let rows: Vec<GhPrJson> = try { std.json.decode<Vec<GhPrJson>>(text)? } catch { _ => return .None }
+    let out: Vec<PullRequest> = []
+    for p in rows {
+        let author: str = match p.author { .Some(a) => a.login.clone(), .None => "".clone() }
+        out.push(PullRequest {
+            id: "${p.number}",
+            title: p.title.clone(),
+            source: p.headRefName.clone(),
+            target: p.baseRefName.clone(),
+            author,
+        })
+    }
+    .Some(out)
+}
+
+pub fn parse_gl_prs(text: str) -> Option<Vec<PullRequest>> {
+    let rows: Vec<GlMrJson> = try { std.json.decode<Vec<GlMrJson>>(text)? } catch { _ => return .None }
+    let out: Vec<PullRequest> = []
+    for p in rows {
+        let author: str = match p.author { .Some(a) => a.username.clone(), .None => "".clone() }
+        out.push(PullRequest {
+            id: "${p.iid}",
+            title: p.title.clone(),
+            source: p.source_branch.clone(),
+            target: p.target_branch.clone(),
+            author,
+        })
+    }
+    .Some(out)
+}
+
+fn cursor_str(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .Some(v) => match v.kind()? {
+            .Str => v.as_str()?,
+            .Number => {
+                let n: Option<u64> = try { .Some(v.as_u64()?) } catch { _ => .None }
+                match n { .Some(x) => "${x}", .None => "" }
+            },
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+fn cursor_handle(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    match c.opt_field(key)? {
+        .Some(v) => match v.kind()? {
+            .Str => v.as_str()?,
+            .Object => {
+                let h: str = cursor_str(v, "handle")?
+                if h.len() > 0u64 { h } else { cursor_str(v, "username")? }
+            },
+            _ => "",
+        },
+        .None => "",
+    }
+}
+
+fn cursor_id(c: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    match c.opt_field("id")? {
+        .Some(v) => match scalar_id(v)? {
+            .Some(id) => if id.len() > 0u64 { .Some(id) } else { .None },
+            .None => .None,
+        },
+        .None => .None,
+    }
+}
+
+fn parse_tangled_pr_cursor(c: std.json.Cursor) -> PullRequest fails { std.json.Bad } {
+    let id: str = match cursor_id(c)? { .Some(x) => x, .None => "" }
+    let maybe_key: str = cursor_str(c, "rkey")?
+    let final_id: str = if id.len() > 0u64 { id } else { maybe_key }
+    PullRequest {
+        id: final_id,
+        title: cursor_str(c, "title")?,
+        source: cursor_str(c, "source_branch")?,
+        target: cursor_str(c, "target_branch")?,
+        author: cursor_handle(c, "author")?,
+    }
+}
+
+fn parse_tangled_pr_array(text: str) -> Option<Vec<PullRequest>> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let out: Vec<PullRequest> = []
+    let it = cur
+    loop {
+        let el = try { it.next_elem()? } catch { _ => return .None }
+        let .Some(e) = el else { break }
+        let pr: PullRequest = try { parse_tangled_pr_cursor(e)? } catch { _ => return .None }
+        if pr.id.len() > 0u64 { out.push(pr) }
+    }
+    .Some(out)
+}
+
+fn parse_tangled_pr_single(text: str) -> Option<PullRequest> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let pr: PullRequest = try { parse_tangled_pr_cursor(cur)? } catch { _ => return .None }
+    if pr.id.len() > 0u64 { .Some(pr) } else { .None }
+}
+
+pub fn parse_gh_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
+    let rows: Vec<GhCommentJson> = decode_gh_comments(text) ?? return .None
+    let out: Vec<ForgeThread> = []
+    let index: Map<u64, u64> = Map.new<u64, u64>()
+    for r in rows {
+        let author: str = match r.user { .Some(u) => u.login.clone(), .None => "".clone() }
+        let mine: bool = login.len() > 0u64 && author == login
+        let fc = ForgeComment { id: "${r.id}", author, body: r.body.clone(), mine }
+        match r.in_reply_to_id {
+            .Some(root_id) => match index.lookup(root_id) {
+                .Some(ti) => out[ti].comments.push(fc),
+                .None => {
+                    // Reply without a root in this page: make it a root so it stays visible.
+                    let line: u64 = match r.line { .Some(n) => n, .None => match r.original_line { .Some(n) => n, .None => 0u64 } }
+                    let start: u64 = match r.start_line { .Some(n) => n, .None => line }
+                    let side: Side = if r.side == "LEFT" { Side.Old } else { Side.New }
+                    let ti: u64 = out.len()
+                    out.push(ForgeThread {
+                        id: "${r.id}", file: r.path.clone(), side, start_line: start,
+                        end_line: if line == 0u64 { start } else { line }, collapsed: false, comments: [fc],
+                    })
+                    index.insert(r.id, ti)
+                },
+            },
+            .None => {
+                let line: u64 = match r.line { .Some(n) => n, .None => match r.original_line { .Some(n) => n, .None => 0u64 } }
+                let start: u64 = match r.start_line { .Some(n) => n, .None => line }
+                let side: Side = if r.side == "LEFT" { Side.Old } else { Side.New }
+                let ti: u64 = out.len()
+                out.push(ForgeThread {
+                    id: "${r.id}", file: r.path.clone(), side, start_line: start,
+                    end_line: if line == 0u64 { start } else { line }, collapsed: false, comments: [fc],
+                })
+                index.insert(r.id, ti)
+            },
+        }
+    }
+    .Some(out)
+}
+
+pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
+    let rows: Vec<GlDiscussionJson> = decode_gl_discussions(text) ?? return .None
+    let out: Vec<ForgeThread> = []
+    for d in rows {
+        let comments: Vec<ForgeComment> = []
+        let file = ""
+        let side: Side = Side.New
+        let line: u64 = 0u64
+        for n in d.notes {
+            if n.system { continue }
+            let author: str = match n.author { .Some(u) => u.username.clone(), .None => "".clone() }
+            let mine: bool = login.len() > 0u64 && author == login
+            if comments.len() == 0u64 {
+                match n.position {
+                    .Some(pos) => {
+                        if pos.new_path.len() > 0u64 || pos.old_path.len() > 0u64 {
+                            file = if pos.new_path.len() > 0u64 { pos.new_path.clone() } else { pos.old_path.clone() }
+                        }
+                        match pos.new_line {
+                            .Some(ln) => { side = Side.New; line = ln },
+                            .None => match pos.old_line {
+                                .Some(ln) => { side = Side.Old; line = ln },
+                                .None => (),
+                            },
+                        }
+                    },
+                    .None => (),
+                }
+            }
+            comments.push(ForgeComment { id: "${n.id}", author, body: n.body.clone(), mine })
+        }
+        if comments.len() == 0u64 { continue }
+        let tid: str = if d.id.len() > 0u64 { d.id.clone() } else { comments[0].id.clone() }
+        out.push(ForgeThread {
+            id: tid, file: file.clone(), side, start_line: line, end_line: line,
+            collapsed: false, comments,
+        })
+    }
+    .Some(out)
+}
+
+pub fn parse_tangled_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let root: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let out: Vec<ForgeThread> = []
+    let comments_opt: Option<std.json.Cursor> = try { root.opt_field("comments")? } catch { _ => return .None }
+    let .Some(comments) = comments_opt else { return .Some(out) }
+    let it = comments
+    loop {
+        let el = try { it.next_elem()? } catch { _ => return .None }
+        let .Some(e) = el else { break }
+        let cid: Option<str> = try { cursor_id(e)? } catch { _ => .None }
+        let id: str = match cid { .Some(x) => x, .None => "".clone() }
+        let body: str = try { cursor_str(e, "body")? } catch { _ => "".clone() }
+        let author: str = try { cursor_handle(e, "author")? } catch { _ => "".clone() }
+        if body.len() == 0u64 { continue }
+        let mine: bool = login.len() > 0u64 && author == login
+        out.push(ForgeThread {
+            id: if id.len() > 0u64 { id.clone() } else { "${out.len()}" },
+            file: "", side: Side.New, start_line: 0u64, end_line: 0u64, collapsed: false,
+            comments: [ForgeComment { id, author, body, mine }],
+        })
+    }
+    .Some(out)
+}
+
+fn tangled_current_handle(text: str) -> str {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let kind: std.json.Kind = try { cur.kind()? } catch { _ => return "".clone() }
+    let target: std.json.Cursor = cur
+    if kind is std.json.Kind.Array {
+        let it = cur
+        let first: Option<std.json.Cursor> = try { it.next_elem()? } catch { _ => .None }
+        let .Some(t) = first else { return "".clone() }
+        let h1: str = try { cursor_handle(t, "handle")? } catch { _ => "".clone() }
+        if h1.len() > 0u64 { return h1 }
+        let u1: Option<std.json.Cursor> = try { t.opt_field("user")? } catch { _ => .None }
+        let .Some(u) = u1 else { return "".clone() }
+        let h2: str = try { cursor_handle(u, "handle")? } catch { _ => "".clone() }
+        return h2
+    }
+    let h1: str = try { cursor_handle(target, "handle")? } catch { _ => "".clone() }
+    if h1.len() > 0u64 { return h1 }
+    let u1: Option<std.json.Cursor> = try { target.opt_field("user")? } catch { _ => .None }
+    let .Some(u) = u1 else { return "".clone() }
+    let h2: str = try { cursor_handle(u, "handle")? } catch { _ => "".clone() }
+    h2
+}
+
+fn decode_gh_comments(text: str) -> Option<Vec<GhCommentJson>> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let out: Vec<GhCommentJson> = []
+    let it = cur
+    loop {
+        let doc = try { it.next_doc()? } catch { _ => return .None }
+        let .Some(d) = doc else { break }
+        let k: std.json.Kind = try { d.kind()? } catch { _ => return .None }
+        if k is std.json.Kind.Array {
+            let els = d
+            loop {
+                let el = try { els.next_elem()? } catch { _ => return .None }
+                let .Some(e) = el else { break }
+                let item: GhCommentJson = try { std.json.Cursor.decode<GhCommentJson>(e)? } catch { _ => return .None }
+                out.push(item)
+            }
+        } else if k is std.json.Kind.Object {
+            let item: GhCommentJson = try { std.json.Cursor.decode<GhCommentJson>(d)? } catch { _ => return .None }
+            out.push(item)
+        } else {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+fn decode_gl_discussions(text: str) -> Option<Vec<GlDiscussionJson>> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let out: Vec<GlDiscussionJson> = []
+    let it = cur
+    loop {
+        let doc = try { it.next_doc()? } catch { _ => return .None }
+        let .Some(d) = doc else { break }
+        let k: std.json.Kind = try { d.kind()? } catch { _ => return .None }
+        if k is std.json.Kind.Array {
+            let els = d
+            loop {
+                let el = try { els.next_elem()? } catch { _ => return .None }
+                let .Some(e) = el else { break }
+                let item: GlDiscussionJson = try { std.json.Cursor.decode<GlDiscussionJson>(e)? } catch { _ => return .None }
+                out.push(item)
+            }
+        } else if k is std.json.Kind.Object {
+            let item: GlDiscussionJson = try { std.json.Cursor.decode<GlDiscussionJson>(d)? } catch { _ => return .None }
+            out.push(item)
+        } else {
+            return .None
+        }
+    }
+    .Some(out)
+}
+
+fn current_login(forge: Forge, root: str) -> str needs { std.sys.Process } {
+    match forge {
+        Forge.GitHub => {
+            let r = run_tool(root, ["gh", "api", "user", "--jq", ".login"])
+            if r.ok { r.stdout.trim().clone() } else { "".clone() }
+        },
+        Forge.GitLab => {
+            let r = run_tool(root, ["glab", "api", "user", "--jq", ".username"])
+            if r.ok { r.stdout.trim().clone() } else { "".clone() }
+        },
+        Forge.Tangled => {
+            let r = run_tool(root, ["tangled", "auth", "status", "--template", "json"])
+            if !r.ok { return "".clone() }
+            tangled_current_handle(r.stdout.clone())
+        },
+    }
+}
+
+fn str_eq(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a.byte(i) != b.byte(i) { return false }
+    }
+    true
+}
+
+pub fn list_pull_requests(forge: Forge, root: str, filter: PrFilter) -> PrListResult needs { std.sys.Process } {
+    match forge {
+        Forge.GitHub => {
+            let args: Vec<str> = ["gh", "pr", "list", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName,author"]
+            if filter is PrFilter.Mine { args.push("--author"); args.push("@me") }
+            else if filter is PrFilter.Review { args.push("--review-requested"); args.push("@me") }
+            let r = run_tool(root, args)
+            if !r.ok { return PrListResult { items: [], error: tool_error_text("gh pr list", r) } }
+            match parse_gh_prs(r.stdout) {
+                .Some(items) => PrListResult { items, error: "" },
+                .None => PrListResult { items: [], error: "could not parse gh pr list output".clone() },
+            }
+        },
+        Forge.GitLab => {
+            let args: Vec<str> = ["glab", "mr", "list", "--output", "json", "--per-page", "100"]
+            if filter is PrFilter.Mine { args.push("--author=@me") }
+            else if filter is PrFilter.Review { args.push("--reviewer=@me") }
+            let r = run_tool(root, args)
+            if !r.ok { return PrListResult { items: [], error: tool_error_text("glab mr list", r) } }
+            match parse_gl_prs(r.stdout) {
+                .Some(items) => PrListResult { items, error: "" },
+                .None => PrListResult { items: [], error: "could not parse glab mr list output".clone() },
+            }
+        },
+        Forge.Tangled => {
+            let r = run_tool(root, ["tangled", "pull", "list", "--state", "open", "--limit", "100", "--template", "json"])
+            if !r.ok { return PrListResult { items: [], error: tool_error_text("tangled pull list", r) } }
+            let parsed = parse_tangled_pr_array(r.stdout)
+            let .Some(all) = parsed else {
+                return PrListResult { items: [], error: "could not parse tangled pull list output".clone() }
+            }
+            let filtered: Vec<PullRequest> = []
+            if filter is PrFilter.Mine {
+                let login: str = current_login(forge, root)
+                for p in all {
+                    let pr = PullRequest {
+                        id: p.id.clone(), title: p.title.clone(), source: p.source.clone(),
+                        target: p.target.clone(), author: p.author.clone(),
+                    }
+                    if login.len() == 0u64 || str_eq(pr.author, login.clone()) { filtered.push(pr) }
+                }
+            } else {
+                // Tangled has no reviewer filter in its CLI; review/any both show all open PRs.
+                for p in all {
+                    filtered.push(PullRequest {
+                        id: p.id.clone(), title: p.title.clone(), source: p.source.clone(),
+                        target: p.target.clone(), author: p.author.clone(),
+                    })
+                }
+            }
+            PrListResult { items: filtered, error: "" }
+        },
+    }
+}
+
+pub fn current_pull_request(forge: Forge, root: str) -> Option<PullRequest> needs { std.sys.Process } {
+    match forge {
+        Forge.GitHub => {
+            let r = run_tool(root, ["gh", "pr", "view", "--json", "number,title,headRefName,baseRefName,author"])
+            if !r.ok { return .None }
+            let p: GhPrJson = try { std.json.decode<GhPrJson>(r.stdout.clone())? } catch { _ => return .None }
+            let author: str = match p.author { .Some(a) => a.login.clone(), .None => "".clone() }
+            .Some(PullRequest {
+                id: "${p.number}", title: p.title.clone(),
+                source: p.headRefName.clone(), target: p.baseRefName.clone(), author,
+            })
+        },
+        Forge.GitLab => {
+            let r = run_tool(root, ["glab", "mr", "view", "--output", "json"])
+            if !r.ok { return .None }
+            let p: GlMrJson = try { std.json.decode<GlMrJson>(r.stdout.clone())? } catch { _ => return .None }
+            let author: str = match p.author { .Some(a) => a.username.clone(), .None => "".clone() }
+            .Some(PullRequest {
+                id: "${p.iid}", title: p.title.clone(),
+                source: p.source_branch.clone(), target: p.target_branch.clone(), author,
+            })
+        },
+        Forge.Tangled => {
+            let r = run_tool(root, ["tangled", "pull", "view", "--template", "json", "--no-patch"])
+            if !r.ok { return .None }
+            parse_tangled_pr_single(r.stdout)
+        },
+    }
+}
+
+pub fn load_forge_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoadResult needs { std.sys.Process } {
+    let login: str = current_login(forge, root)
+    match forge {
+        Forge.GitHub => {
+            let endpoint: str = "repos/{owner}/{repo}/pulls/${pr.id}/comments"
+            let r = run_tool(root, ["gh", "api", endpoint, "--paginate"])
+            if !r.ok { return ThreadLoadResult { items: [], error: tool_error_text("gh api pulls comments", r) } }
+            match parse_gh_threads(r.stdout, login) {
+                .Some(items) => ThreadLoadResult { items, error: "" },
+                .None => ThreadLoadResult { items: [], error: "could not parse GitHub pull request comments".clone() },
+            }
+        },
+        Forge.GitLab => {
+            let endpoint: str = "projects/:fullpath/merge_requests/${pr.id}/discussions"
+            let r = run_tool(root, ["glab", "api", endpoint, "--paginate"])
+            if !r.ok { return ThreadLoadResult { items: [], error: tool_error_text("glab api merge request discussions", r) } }
+            match parse_gl_threads(r.stdout, login) {
+                .Some(items) => ThreadLoadResult { items, error: "" },
+                .None => ThreadLoadResult { items: [], error: "could not parse GitLab merge request discussions".clone() },
+            }
+        },
+        Forge.Tangled => {
+            let r = run_tool(root, ["tangled", "pull", "view", pr.id.clone(), "--template", "json", "--comments", "--no-patch"])
+            if !r.ok { return ThreadLoadResult { items: [], error: tool_error_text("tangled pull view --comments", r) } }
+            match parse_tangled_threads(r.stdout, login) {
+                .Some(items) => ThreadLoadResult { items, error: "" },
+                .None => ThreadLoadResult { items: [], error: "could not parse Tangled pull request comments".clone() },
+            }
+        },
+    }
+}
+
+pub fn reply_forge_argv(forge: Forge, pr: PullRequest, thread: ForgeThread, body: str) -> Vec<str> {
+    match forge {
+        Forge.GitHub => {
+            let root_id: str = if thread.comments.len() > 0u64 { thread.comments[0].id.clone() } else { thread.id.clone() }
+            ["gh", "api", "repos/{owner}/{repo}/pulls/${pr.id}/comments/${root_id}/replies", "--method", "POST", "--raw-field", "body=${body}"]
+        },
+        Forge.GitLab => ["glab", "mr", "note", "create", pr.id.clone(), "--reply", thread.id.clone(), "--message=${body}"],
+        Forge.Tangled => ["tangled", "comment", "create", pr.id.clone(), "--body=${body}"],
+    }
+}
+
+pub fn edit_forge_argv(forge: Forge, pr: PullRequest, comment: ForgeComment, body: str) -> Vec<str> {
+    match forge {
+        Forge.GitHub => ["gh", "api", "repos/{owner}/{repo}/pulls/comments/${comment.id}", "--method", "PATCH", "--raw-field", "body=${body}"],
+        Forge.GitLab => ["glab", "mr", "note", "update", pr.id.clone(), comment.id.clone(), "--message=${body}"],
+        Forge.Tangled => ["tangled", "comment", "edit", comment.id.clone(), "--body=${body}"],
+    }
+}
+
+pub fn reply_forge_thread(forge: Forge, root: str, pr: PullRequest, thread: ForgeThread, body: str) -> Option<str> needs { std.sys.Process } {
+    let r = run_tool(root, reply_forge_argv(forge, pr, thread, body))
+    if !r.ok { return .Some(tool_error_text("reply to thread", r)) }
+    .None
+}
+
+pub fn edit_forge_comment(forge: Forge, root: str, pr: PullRequest, comment: ForgeComment, body: str) -> Option<str> needs { std.sys.Process } {
+    let r = run_tool(root, edit_forge_argv(forge, pr, comment, body))
+    if !r.ok { return .Some(tool_error_text("edit forge comment", r)) }
+    .None
+}
+
+fn tool_error_text(what: str, run: ToolRun) -> str {
+    let detail: str = if run.stderr.trim().len() > 0u64 { run.stderr.trim().clone() } else { run.stdout.trim().clone() }
+    if detail.len() > 0u64 { "${what} failed: ${detail}" } else { "${what} failed".clone() }
+}

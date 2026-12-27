@@ -14,18 +14,18 @@ priv fn make_test_ui(root: str, git_dir: str, rv: Review, state: StateData, rows
         cursor: 0u64, cursor_comment: .None, scroll: 0u64, state: state.clone(),
         comment_rows: rows.clone(), input: .None,
         picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-        pending_keys: [], keymap: keymap_with([]), pending_clear: false, visual: .None,
+        pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, forge_threads: [], thread_rows: [], show_threads: false, cursor_thread: .None, pending_clear: false, visual: .None,
         dirty: false, status: "", help: false, width: 80u64, height: 30u64, work_sig: "",
         pal: default_palette(),
     }
 }
 
-priv fn press_nav(mut ui: Ui, prefix: u32, key: u32) needs { std.sys.Fs, std.sys.Clock } {
+priv fn press_nav(mut ui: Ui, prefix: u32, key: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     let _ = on_key(mut ui, prefix, 0u8, terminal.KEY_PRESS)
     let _ = on_key(mut ui, key, 0u8, terminal.KEY_PRESS)
 }
 
-priv fn press_text(mut ui: Ui, text: str) needs { std.sys.Fs, std.sys.Clock } {
+priv fn press_text(mut ui: Ui, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     for c in text.chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
 }
 
@@ -85,10 +85,10 @@ test "tui key flow: comment, send, reload through the pure Ui" {
         assert ui.comment_rows.len() == 1u64
         assert ui.comment_rows[0] != NO_ROW
 
-        // 'd' opens the scope picker with 8 modes; fuzzy filter narrows it.
+        // 'd' opens the scope picker with 11 modes; fuzzy filter narrows it.
         let _ = on_key(mut ui, 'd', 0u8, terminal.KEY_PRESS)
         assert ui.picker is .Some(_)
-        if ui.picker is .Some(p) { assert p.shown.len() == 8u64 } else { assert false }
+        if ui.picker is .Some(p) { assert p.shown.len() == 11u64 } else { assert false }
         // The picker query gets the same readline layer (Ctrl-w push, Ctrl-y yank).
         for c in "uncomm".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
         let _ = on_key(mut ui, 'w', terminal.MOD_CTRL, terminal.KEY_PRESS)
@@ -99,7 +99,7 @@ test "tui key flow: comment, send, reload through the pure Ui" {
 }
 
 test "editor key integration: e selects file and line, Ctrl-o hands off body" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let old: [u8] = std.bytes.of_str("a\nb\nc\nd\n")
         let new: [u8] = std.bytes.of_str("a\nc\nd\nX\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -112,7 +112,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
             root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
             cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
             picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-            pending_keys: [], keymap: keymap_with([]), pending_clear: false, visual: .None, dirty: false, status: "", help: false,
+            pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, forge_threads: [], thread_rows: [], show_threads: false, cursor_thread: .None, pending_clear: false, visual: .None, dirty: false, status: "", help: false,
             width: 60u64, height: 20u64, work_sig: "", pal: default_palette(),
         }
         let add_row: u64 = NO_ROW
@@ -152,7 +152,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
         }
         ui.input = .Some(Composer {
             kind: Kind.Todo, row: add_row, file: "a.txt", side: Side.New, start_line: 4u64, end_line: 4u64,
-            quote: [], text: tui.TextInputState.multiline().with_text("old body"), edit_id: .None,
+            quote: [], text: tui.TextInputState.multiline().with_text("old body"), edit_id: .None, forge_action: .None,
         })
         apply_body_edit(mut ui, Option<str>.Some("new text"))
         if ui.input is .Some(cp) {
@@ -170,7 +170,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
 
 
 test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let old: [u8] = std.bytes.of_str("one\ntwo\nthree\n")
         let new: [u8] = std.bytes.of_str("one\nNeedle\ntwo\nthree\nneedle\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -220,7 +220,7 @@ test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
 }
 
 test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear state" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bldiff-nav")?
         defer t.close_quiet()
         let root: str = t.path()
@@ -358,7 +358,7 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
 
 
 test "z centers selected line; configured keybind chains move and center" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let rows: Vec<Row> = []
         for i in 0..30u64 {
             rows.push(Row { kind: RowKind.Add, text: "line ${i}", old_no: 0u64, new_no: i + 1u64, file_index: 0u64 })
@@ -403,7 +403,7 @@ test "z centers selected line; configured keybind chains move and center" {
 }
 
 test "command palette runs commands and keybind list shows configured bindings" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
         let new: [u8] = std.bytes.of_str("one\nTWO\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -450,7 +450,7 @@ test "command palette runs commands and keybind list shows configured bindings" 
 
 
 test "picker scroll stays put while moving inside the visible window" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
         let new: [u8] = std.bytes.of_str("one\nTWO\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -480,13 +480,13 @@ test "picker scroll stays put while moving inside the visible window" {
         if ui.picker is .Some(p) { assert p.sel == 1u64 && p.scroll == 1u64 } else { assert false }
         // Wrapping up to the end scrolls to the bottom window.
         for _ in 0..2u64 { let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS) }
-        if ui.picker is .Some(p) { assert p.sel == 7u64 && p.scroll == 4u64 } else { assert false }
+        if ui.picker is .Some(p) { assert p.sel == 10u64 && p.scroll == 7u64 } else { assert false }
     }
 }
 
 
 test "stale comments are visible, editable, and never sealed" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bldiff-stale")?
         defer t.close_quiet()
         let root: str = t.path()
@@ -568,6 +568,115 @@ test "stale comments are visible, editable, and never sealed" {
     }
 }
 
+
+test "PR threads render with authors, reply indentation, collapse, and actions" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let old: [u8] = std.bytes.of_str("one\ntwo\n")
+        let new: [u8] = std.bytes.of_str("one\nTWO\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let add_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is .Add { add_row = i }
+        }
+        assert add_row != NO_ROW
+        ui.forge_threads = [
+            ForgeThread {
+                id: "t1".clone(), file: "a.txt".clone(), side: Side.New,
+                start_line: 2u64, end_line: 2u64, collapsed: false,
+                comments: [
+                    ForgeComment { id: "c1".clone(), author: "alice".clone(), body: "root comment".clone(), mine: false },
+                    ForgeComment { id: "c2".clone(), author: "me".clone(), body: "reply body".clone(), mine: true },
+                ],
+            },
+        ]
+        ui.thread_rows = [add_row]
+        ui.show_threads = true
+        let lines: Vec<VLine> = build_lines(ui)
+        let saw_root: bool = false
+        let saw_reply: bool = false
+        let saw_alice: bool = false
+        let saw_me: bool = false
+        let mut_reply_indent: u64 = 99u64
+        for ln in lines {
+            if ln.thread == 0u64 && ln.class is .ThreadComment {
+                if ln.text == "root comment" { saw_root = true; assert ln.indent == 0u64 }
+                if ln.text == "reply body" { saw_reply = true; mut_reply_indent = ln.indent }
+            }
+            if ln.thread == 0u64 && ln.class is .ThreadFooter {
+                if ln.text.contains("— alice") { saw_alice = true }
+                if ln.text.contains("— me") { saw_me = true }
+            }
+        }
+        assert saw_root && saw_reply && saw_alice && saw_me
+        assert mut_reply_indent == 4u64
+        // Configurable reply indent is applied to the whole reply box.
+        ui.reply_indent = 2u64
+        let lines2: Vec<VLine> = build_lines(ui)
+        for ln in lines2 {
+            if ln.thread == 0u64 && ln.class is .ThreadComment && ln.text == "reply body" {
+                assert ln.indent == 2u64
+            }
+        }
+        ui.reply_indent = 4u64
+        // The cursor reaches the thread after the diff row and Enter collapses/expands it.
+        ui.cursor = add_row
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_thread is .Some(0u64)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.forge_threads[0].collapsed
+        let collapsed_lines: Vec<VLine> = build_lines(ui)
+        for ln in collapsed_lines {
+            if ln.thread == 0u64 && ln.class is .ThreadComment { assert ln.text != "reply body" }
+            if ln.thread == 0u64 && ln.class is .ThreadFooter { assert ln.text.contains("1 replies collapsed") }
+        }
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert !ui.forge_threads[0].collapsed
+        // R starts a reply composer; Esc cancels.
+        let _ = on_key(mut ui, 'R', 0u8, terminal.KEY_PRESS)
+        if ui.input is .Some(cp) {
+            match cp.forge_action {
+                .Some(ForgeAction.Reply { thread }) => assert thread == 0u64,
+                _ => assert false,
+            }
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.input is .None
+        // E edits the last own comment in the selected thread.
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        // selection moved off the thread above; reselect via thread nav list directly
+        ui.cursor_thread = .Some(0u64)
+        let _ = on_key(mut ui, 'E', 0u8, terminal.KEY_PRESS)
+        if ui.input is .Some(cp) {
+            match cp.forge_action {
+                .Some(ForgeAction.Edit { thread, comment }) => {
+                    assert thread == 0u64 && comment == "c2"
+                },
+                _ => assert false,
+            }
+            assert cp.text.text() == "reply body"
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.input is .None
+        // Choosing a PR scope without a configured forge opens the forge picker first.
+        let t = std.test.TempDir.with_prefix("bldiff-prscope")?
+        defer t.close_quiet()
+        ui.git_dir = t.path()
+        let _ = on_key(mut ui, 'd', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "any pull")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Forge
+        } else { assert false }
+    }
+}
+
 test "wrap_chunks wraps by cells and places the caret in exactly one chunk" {
     // "hello world" at 6 then 5 cells: "hello " + "world".
     let chunks: Vec<ChunkLine> = wrap_chunks("hello world", 6u64, 5u64, 8u64)
@@ -607,7 +716,7 @@ test "composer renders in place only, as a green-bordered box" {
         root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
         cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
         picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-        pending_keys: [], keymap: keymap_with([]), pending_clear: false, visual: .None,
+        pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, forge_threads: [], thread_rows: [], show_threads: false, cursor_thread: .None, pending_clear: false, visual: .None,
         dirty: false, status: "", help: false, width: 60u64, height: 20u64, work_sig: "",
         pal: default_palette(),
     }
@@ -620,7 +729,7 @@ test "composer renders in place only, as a green-bordered box" {
     let quote: Vec<str> = []
     let cp = Composer {
         kind: Kind.Todo, row: 3u64, file: "a.txt", side: Side.New, start_line: 2u64, end_line: 2u64,
-        quote, text: tui.TextInputState.multiline().with_text("fix it"), edit_id: .None,
+        quote, text: tui.TextInputState.multiline().with_text("fix it"), edit_id: .None, forge_action: .None,
     }
     let ui2 = Ui { input: .Some(cp), ..ui }
     let lines2: Vec<VLine> = build_lines(ui2)

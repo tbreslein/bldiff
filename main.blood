@@ -1,4 +1,4 @@
-/// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `wait`.
+/// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `wait`, `skill`.
 namespace bldiff
 
 pub const VERSION: str = "0.2.1"
@@ -11,6 +11,8 @@ fn usage() -> str {
     s.push("  bldiff show <path[:line]>   move the running TUI to a file or line\n")
     s.push("  bldiff next            move the running TUI to the next changed file\n")
     s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
+    s.push("  bldiff submit [--gh|--glab|--tangled]  post the next sealed submission to a forge\n")
+    s.push("  bldiff skill           print the agent skill in markdown\n")
     s.push("  bldiff --help | --version\n")
     s
 }
@@ -155,7 +157,7 @@ fn run_client(git_dir: str, line: str) -> u8 needs { std.sys.Stdio, std.os.Libc,
     }
 }
 
-fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.os.Libc } {
+fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
     let verb: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
     if verb == "--help" || verb == "-h" || verb == "help" {
         write_out(usage())
@@ -165,12 +167,48 @@ fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.F
         write_out("bldiff ${VERSION}\n")
         return 0
     }
+    if verb == "skill" {
+        write_out(skill_text())
+        return 0
+    }
     let pair = find_repo()
     let .Some(rp) = pair else {
         eprint("bldiff: not inside a git repository")
         return 2
     }
     let (root, git_dir) = rp
+    if verb == "submit" {
+        let flag: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
+        let chosen: Option<Forge> = if flag.len() > 0u64 {
+            let parsed: Option<Forge> = match flag {
+                "--gh" => .Some(Forge.GitHub),
+                "--glab" => .Some(Forge.GitLab),
+                "--tangled" => .Some(Forge.Tangled),
+                _ => .None,
+            }
+            let .Some(f) = parsed else {
+                eprint("bldiff: submit accepts --gh, --glab, or --tangled")
+                return 2
+            }
+            .Some(f)
+        } else {
+            match load_forge_choice(git_dir) {
+                .Some(name) => parse_forge_name(name),
+                .None => .None,
+            }
+        }
+        let prompter: Prompter = Prompter.new()
+        let forge: Option<Forge> = match chosen {
+            .Some(f) => .Some(f),
+            .None => prompt_forge_choice(mut prompter),
+        }
+        let .Some(f) = forge else {
+            eprint("bldiff: no forge selected")
+            return 2
+        }
+        let _ = try { save_forge_choice(git_dir, forge_consumer(f))? } catch { _ => () }
+        return submit_forge(f, root, git_dir, mut prompter)
+    }
     if verb == "wait" {
         let json: bool = args.len() > 1u64 && args[1] == "--json"
         return run_wait(git_dir, json)
@@ -216,9 +254,11 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     }
     let pal: Palette = loaded.palette
     let binds: Vec<KeyBindSpec> = loaded.keybinds
+    let reply_indent: u64 = loaded.reply_indent
     let cfg: tui.RunConfig = tui_config()
     let ui: Ui = open(root, git_dir, Scope.default(), pal)
     ui.keymap = keymap_with(binds)
+    ui.reply_indent = reply_indent
     let listener: Option<std.os.Fd> = listen(git_dir)
     let buf: [u8; 512] = [0u8; 512]
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(16u64)
