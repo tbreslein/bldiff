@@ -68,6 +68,8 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("command_palette", "Open command palette"),
         cmd("keybind_list", "List configured keybinds"),
         cmd("install_grammar", "Install grammar"),
+        cmd("update_grammar", "Update grammar"),
+        cmd("update_all_grammars", "Update all grammars"),
     ]
 }
 

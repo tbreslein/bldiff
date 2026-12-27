@@ -973,6 +973,14 @@ priv fn str_slice_contains(items: [str], value: str) -> bool {
     false
 }
 
+pub fn grammar_meta_has_type(g: GrammarMeta, ext: str) -> bool {
+    let key = grammar_lower(ext.trim().clone())
+    for t in g.file_types {
+        if grammar_lower(t.trim().clone()) == key { return true }
+    }
+    false
+}
+
 pub fn grammar_type_installed(installed: [GrammarMeta], ext: str) -> bool {
     let key = grammar_lower(ext.trim().clone())
     for g in installed {

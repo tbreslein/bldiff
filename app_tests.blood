@@ -477,6 +477,68 @@ test "command palette opens grammar catalog with current file language first" {
     }
 }
 
+test "update grammar picker and update all commands work from the palette" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-update-cmd")?
+        defer t.close_quiet()
+        let repo = std.path.join(t.path(), "repo")
+        try { std.sys.Fs.make_dir_all(repo.clone())? } catch { _ => assert false }
+        run_git_ok(repo.clone(), ["init", "-q", "-b", "main"])
+        run_git_ok(repo.clone(), ["config", "user.email", "t@example.test"])
+        run_git_ok(repo.clone(), ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(repo.clone(), "README"), "hi\n")? } catch { _ => assert false }
+        run_git_ok(repo.clone(), ["add", "-A"])
+        run_git_ok(repo.clone(), ["commit", "-qm", "init"])
+        let cache = std.path.join(t.path(), "cache")
+        let installed = grammar_install_dir("tests/fixtures/mini-grammar", cache.clone(), "fixture")
+        assert installed.ok
+        let fake_dir = grammar_dir(cache.clone(), "aaa".clone())
+        try { std.sys.Fs.make_dir_all(fake_dir.clone())? } catch { _ => assert false }
+        let fake = GrammarMeta {
+            name: "aaa".clone(),
+            symbol: "tree_sitter_aaa".clone(),
+            file_types: ["aaa".clone()],
+            source: "fake".clone(),
+        }
+        try { std.sys.write_text(grammar_meta_path(cache.clone(), "aaa".clone()), std.json.encode(fake))? } catch { _ => assert false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  src/app.mini", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "fn x {", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "src/app.mini", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 2u64 }],
+            rows,
+        }
+        let git_dir = std.path.join(repo.clone(), ".git")
+        let ui = make_test_ui(repo, git_dir, rv, default_state(), [])
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        provide { std.sys.Env.Fixed(move env_map) } {
+            let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+            press_text(mut ui, "update grammar")
+            let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+            assert ui.picker is .Some(_)
+            if ui.picker is .Some(p) {
+                assert p.kind is PickKind.GrammarUpdateCatalog
+                assert p.items.len() == 2u64
+                assert p.items[0].value == "mini" && p.sel == 0u64
+            } else { assert false }
+            // Selecting the current file's grammar updates it and reloads.
+            let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+            assert ui.picker is .None
+            assert ui.status.contains("updated mini")
+
+            // Remove fake grammar, then update all installed via palette.
+            let (removed, _) = grammar_remove(cache.clone(), "aaa".clone())
+            assert removed
+            let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+            press_text(mut ui, "update all grammars")
+            let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+            assert ui.status.contains("updated mini")
+        }
+    }
+}
+
 test "picker scroll stays put while moving inside the visible window" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")

@@ -215,9 +215,14 @@ Optional: install a grammar to parse files with the official tree-sitter AST.
 The TUI never requires any grammar or external tool; when none is available,
 the built-in structural scanner and quote fallback keep working.
 
-The =Install grammar= command from the =:= command palette (no default key)
-opens a picker of the known upstreams below, with the language matching the
-current cursor file moved to the top of the list; selecting one installs it.
+Command-palette grammar commands (no default keys):
+
+- =Install grammar= opens a picker of the known upstreams below, with the
+  language matching the current cursor file moved to the top of the list;
+  selecting one installs it.
+- =Update grammar= opens a picker of installed grammars (the grammar matching
+  the current cursor file first) and rebuilds the selected one.
+- =Update all grammars= rebuilds every installed grammar.
 
 =known names= (pinned to official grammar tags; needs =git= and a C compiler):
 

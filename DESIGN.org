@@ -480,10 +480,10 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   sequence and its command chain. The =install_grammar= command (no default
   keybinding) opens a picker of known-upstream grammars with the current
   cursor file's language entry first; selecting installs via the grammar
-  config/tools and reloads the review. The =install_grammar= command (no default
-  keybinding) opens a picker of known-upstream grammars with the current
-  cursor file's language entry first; selecting installs via the grammar
-  config/tools and reloads the review.
+  config/tools and reloads the review. The =update_grammar= command (no default
+  keybinding) opens a picker of installed grammars (current file's matching
+  grammar first) and rebuilds the selected one; =update_all_grammars= rebuilds
+  every installed grammar; both reload the review after success.
 - *Search*: =/= opens a single-line prompt in the footer using the shared
   readline layer; =Enter= searches case-insensitively for the first
   =review.rows[].text= match at or after the cursor (wrapping), =Esc=
@@ -516,6 +516,7 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =:= | command palette (run any command, with keys shown) | done |
 | =keybind_list= command | floating list of configured keybinds (no default key) | done |
 | =:= then =Install grammar= | picker of known grammar upstreams, current file's language first | done |
+| =:= then =Update grammar= / =Update all grammars= | update selected installed grammar / all installed grammars | done |
 | in input: =Enter= / =Ctrl-s=, =Esc= | save, cancel | done |
 | =e= | open current file at cursor line in =$EDITOR= | done |
 | in input: =Ctrl-o= | edit comment body in =$EDITOR= | done |
@@ -685,7 +686,7 @@ Built in Blood 0.0.25 alongside this document.
 
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
-- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list= and =install_grammar= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
+- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds, grammar install) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
