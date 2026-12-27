@@ -80,18 +80,19 @@ priv fn ext_of(path: str) -> str {
     ""
 }
 
-/// Language key for a path, or `""` when semantic anchors are unsupported for that type.
+priv fn heuristic_brace_lang(lang: str) -> bool {
+    lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx" || lang == "mjs" || lang == "cjs"
+        || lang == "rs" || lang == "go" || lang == "c" || lang == "h" || lang == "cc" || lang == "cpp"
+        || lang == "cxx" || lang == "hpp" || lang == "hh" || lang == "java" || lang == "kt"
+        || lang == "kts" || lang == "swift" || lang == "cs" || lang == "php" || lang == "scala"
+        || lang == "dart" || lang == "zig" || lang == "blood"
+}
+
+/// Extension key for a path (e.g. `ts`, `py`, `mini`), or `""` for extensionless paths.
+/// Installed grammar plugins can map any extension; the built-in heuristic scanner only
+/// handles the common languages listed above.
 pub fn lang_for_path(path: str) -> str {
-    let ext = ext_of(path)
-    if ext == "py" { return "py" }
-    if ext == "ts" || ext == "tsx" || ext == "js" || ext == "jsx" || ext == "mjs" || ext == "cjs"
-        || ext == "rs" || ext == "go" || ext == "c" || ext == "h" || ext == "cc" || ext == "cpp"
-        || ext == "cxx" || ext == "hpp" || ext == "hh" || ext == "java" || ext == "kt"
-        || ext == "kts" || ext == "swift" || ext == "cs" || ext == "php" || ext == "scala"
-        || ext == "dart" || ext == "zig" || ext == "blood" {
-        return ext
-    }
-    ""
+    ext_of(path)
 }
 
 /// Removes line/block comments and string contents while keeping code bytes (and valid UTF-8).
@@ -564,14 +565,12 @@ pub fn build_file_context(path: str, old_lines: Vec<str>, new_lines: Vec<str>) -
     let lang = lang_for_path(path)
     let old_defs: Vec<Definition> = []
     let new_defs: Vec<Definition> = []
-    if lang.len() > 0u64 {
-        if lang == "py" {
-            old_defs = scan_python(old_lines)
-            new_defs = scan_python(new_lines)
-        } else {
-            old_defs = scan_brace_lang(lang, old_lines)
-            new_defs = scan_brace_lang(lang, new_lines)
-        }
+    if lang == "py" {
+        old_defs = scan_python(old_lines)
+        new_defs = scan_python(new_lines)
+    } else if heuristic_brace_lang(lang.clone()) {
+        old_defs = scan_brace_lang(lang.clone(), old_lines)
+        new_defs = scan_brace_lang(lang, new_lines)
     }
     FileContext {
         path: path.clone(),

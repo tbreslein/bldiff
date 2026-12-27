@@ -170,18 +170,57 @@ The quote-backed anchor now carries optional additive semantic metadata:
   quote; if the quote is gone too the comment is stale. Old side uses the
   old snapshot definitions/rows; new side uses the new snapshot. Multiple
   same-name overloads choose the definition nearest the old node start.
-- *Dependency state in Blood 0.0.25*: =pkg/tree_sitter= is a pure-Blood
-  runtime for pre-extracted ABI 14/15 =.bstb= v2 tables; it bundles no
-  language tables and the repository has no grammar extractor.
-  =pkg/grammar= is the unrelated constrained-decoding engine (JSON Schema /
-  regex / EBNF), not a tree-sitter grammar compiler. Rather than add
-  dependencies with no usable grammars, =anchor.blood= implements a small
-  dependency-free structural scanner (comment/string-cleaned brace and
-  indentation matching + declaration detection) for the common languages:
-  TypeScript/JavaScript, Rust, Go, C/C++, Java/Kotlin/Swift/C#/PHP/Scala/
-  Dart/Zig, Blood, and Python. The stored schema and relocation order are
-  parser-agnostic; replacing extraction with =pkg/tree_sitter= tables later
-  should not change JSON or callers.
+- *Tree-sitter grammar plugins (implemented decision)*: Blood 0.0.25's
+  =pkg/tree_sitter= is a pure-Blood runtime for pre-extracted ABI 14/15
+  =.bstb= v2 tables; it bundles no language tables and the repository has no
+  grammar extractor. =pkg/grammar= is the unrelated constrained-decoding
+  engine (JSON Schema / regex / EBNF), not a tree-sitter grammar compiler.
+  Also =.bstb= alone would not supply external scanners for languages like
+  Python/TypeScript/Blood. Decision: use native grammar plugins, loaded from
+  the official tree-sitter AST, while keeping the schema and relocation
+  layer unchanged.
+  - bldiff vendors the tree-sitter v0.27.1 C runtime under =vendor/tree-sitter=
+    (MIT + ICU license files kept). =ffi/ts_shim.c= is compiled into bldiff by
+    Blood's own =Ffi.common.Link= (so there is no external libtree-sitter
+    runtime dependency). The shim exposes a tiny C ABI to Blood; Blood does
+    not use =@indirect= or =dlopen= directly.
+  - A grammar plugin is just the grammar's generated =src/parser.c= (+
+    optional =src/scanner.c= / C++ scanner) compiled as a shared library; the
+    plugin exports the normal =tree_sitter_<name>()= symbol and needs no
+    tree-sitter runtime linked into it.
+  - =bldiff grammar install <name|dir>= builds a local directory or clones a
+    pinned known grammar (=typescript= [also =tsx=], =javascript=, =python=,
+    =rust=, =go=, =c=, =blood=), compiles with =$CC= (or =$CXX= for a C++
+    scanner; default =cc=/=c++=), and writes the plugin + =meta.json= into
+    =$BLDIFF_GRAMMAR_DIR=, else =$XDG_DATA_HOME/bldiff/grammars=, else
+    =~/.local/share/bldiff/grammars=. Known-name installs need =git=; local
+    directories need =tree-sitter.json= and generated =src/parser.c= +
+    =src/tree_sitter/parser.h= (official repos ship these; no tree-sitter CLI
+    is needed unless regenerating a source-only grammar).
+  - Runtime loading is by extension: =load_review= calls
+    =enrich_review_grammars= with installed grammar manifests, parses old/new
+    snapshots via the C bridge (plugin =dlopen= only when a matching grammar
+    exists), and converts named nodes to normalized =Definition= ranges
+    (=function=/=class=/=struct=/etc. + =name= field/text, C declarator
+    fallback, JS/TS arrow =variable_declarator=). Plugin definitions merge
+    with heuristic scanner definitions (deduped by kind/name/range), so
+    coverage never shrinks when a grammar is installed.
+  - Graceful degradation: missing cache root, missing/corrupt plugin, plugin
+    symbol/ABI mismatch, tree-sitter parse error (=root.has_error=), or
+    unmatched extension fall back silently to the built-in scanner/quote
+    path. Compile/install errors are CLI errors; =bldiff grammar doctor=
+    reports missing =cc=/=git= and missing plugins. The TUI never requires a
+    grammar, compiler, git, or network.
+  - Security: grammar plugins are native code loaded in-process. Only install
+    trusted local grammars or the pinned known repos; no auto-download on
+    file open.
+  - Built-in scanner remains as zero-install default: comment/string-cleaned
+    brace/indentation matching + declaration detection for TypeScript/
+    JavaScript, Rust, Go, C/C++, Java/Kotlin/Swift/C#/PHP/Scala/Dart/Zig,
+    Blood, and Python. Unsupported types, top-level lines, parse failures,
+    and node-spanning ranges stay quote-only. The stored schema and relocation
+    order are parser-agnostic; swapping or extending extraction does not
+    change JSON or callers.
 
 * 5. Submission contract
 
@@ -505,14 +544,17 @@ if unset, fuzzy PR picker, target→source diff), and =T= toggles PR/MR
 threads with author footers, configurable bulk reply indentation, collapse
 on =Enter=, reply on =R=, and edit own last comment on =E=.
 
-** v0.2.x — semantic anchors (C) (done)
+** v0.2.x — semantic anchors (C) + grammar plugins (done)
 
 Optional semantic anchors are captured alongside the quote, stored additively
 in branch state/submissions, and tried before quote fallback on reload; the
-schema, edge policy, and the Blood 0.0.25 dependency finding (no bundled
-tree-sitter grammar tables, so a dependency-free structural scanner is used)
-are recorded in §4 C. Old quote-only state decodes unchanged and gains an
-anchor on a successful relocation.
+schema, edge policy, and dependency decision are recorded in §4 C. Old
+quote-only state decodes unchanged and gains an anchor on a successful
+relocation. Optional tree-sitter grammar plugins can be installed with
+=bldiff grammar install <name|dir>= (=list=, =remove=, =doctor=): a vendored
+tree-sitter runtime + C bridge parses matching files and merges plugin
+definitions with the built-in structural scanner, with full fallback on
+missing tools/plugins/parse failures.
 
 ** Next — manual re-anchoring for stale comments
 
@@ -572,6 +614,12 @@ comments immutable unless a deliberate decision changes that.
   =SemanticAnchor= fields have defaults so old branch state and sealed
   submissions decode unchanged and remain quote-only. Future fields should
   follow the same rule until a versioned migration is actually needed.
+- *Grammar plugins*: native grammar plugins are optional and trusted-code;
+  known names are pinned to tags in =grammar.blood= (blood pins branch main
+  until it tags), local dirs need =tree-sitter.json= + generated parser files,
+  and C++ external scanners require a C++ compiler. Whether to add an explicit
+  =tree-sitter generate= fallback/network registry or prebuilt plugin downloads
+  later is open; fallback never depends on plugins.
 
 * 12. Implementation status (v0.1 + v0.2 + v0.2.1 + post-v0.2.1 working tree)
 
@@ -581,7 +629,10 @@ Built in Blood 0.0.25 alongside this document.
 |------+------|
 | =model.blood= | =Kind= (=Todo=/=Question=/=Comment=), =Side=, =SemanticAnchor=, =Comment=, =StateData=, =Submission=, =render_markdown= |
 | =anchor.blood= | per-file snapshots, structural definition scanner, semantic anchor capture/relocation/refresh |
-| =repo.blood= | scope table, =load_review= via bundled =pkg/git= (captures =FileContext= snapshots/definitions), row building, =relocate= (semantic then quote fallback), commit/branch pickers |
+| =grammar.blood= | grammar cache/manifest, local compile install, pinned known grammar names, review enrichment |
+| =ts_plugin.blood= | tree-sitter bridge FFI, compact node blob decoding, normalized definition extraction/merge |
+| =ffi/ts_shim.c= | C bridge: dlopen grammar plugin, parse, flatten named nodes (vendored tree-sitter runtime in =vendor/tree-sitter=) |
+| =repo.blood= | scope table, =load_review= via bundled =pkg/git= (captures =FileContext= snapshots/definitions + grammar enrichment), row building, =relocate= (semantic then quote fallback), commit/branch pickers |
 | =store.blood= | =.git/bldiff/= layout: branch-keyed drafts, =submissions/<id>.json=, =consumers/<name>.cursor= |
 | =ipc.blood= | =$TMPDIR/bldiff/<fnv(git-dir)>.sock=, nonblocking listener, one-line commands |
 | =app.blood= | =Ui= state, =Palette= defaults, keybind dispatch, pickers, command palette, =wrap_chunks=, =build_lines=, =paint= (=terminal.Grid= via the =pkg/tui= runtime) |
@@ -593,12 +644,13 @@ Built in Blood 0.0.25 alongside this document.
 | =forge.blood= | GitHub/GitLab/Tangled auth, PR listing, thread load/reply/edit builders, review submission, and =bldiff submit= sinks |
 | =main.blood= | CLI verbs and flags (=--config=, =skill=, =submit=), =wait= loop, the TUI host loop (alt screen, input decode, socket poll, dirty check, editor suspend/reopen) |
 
-- *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown).
+- *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =Enter= edit draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list= is unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
-- *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed supported file; comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope (no usable tree-sitter tables in 0.0.25; heuristic scanner) are in §4 C.
+- *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
+- *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =list=, =remove <name>=, =doctor=. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, blood; local dirs need =tree-sitter.json= + generated parser files. Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs. =load_review= enriches =FileContext= definitions from matching extension; missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Install/compile failures return readable CLI errors and =doctor= reports missing =cc=/=git=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
 - *Forge sinks*: =bldiff submit [--gh|--glab|--tangled]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=.
 - *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).
@@ -607,7 +659,7 @@ Built in Blood 0.0.25 alongside this document.
 ** Known gaps (not yet done)
 
 - Stale comments are shown and safe to send, but there is no manual re-anchor key yet; edit/delete the stale draft and recreate it on a live line.
-- Semantic anchors use a heuristic structural scanner instead of tree-sitter because Blood 0.0.25 ships no pre-extracted =.bstb= grammar tables; only common brace languages and Python definitions are recognized, and unsupported types/top-level lines/parse failures/node-spanning ranges stay quote-only.
+- Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + generated parser files (source-only grammar checkouts need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments are immutable; there is no retraction/editing path for a sealed submission.
 - Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet. Editor suspend/reopen is verified manually (the helper argv/process/temp-file path is tested with a fake editor; the host close/reopen itself needs a real terminal).

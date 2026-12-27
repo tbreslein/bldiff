@@ -1,0 +1,303 @@
+/// Dynamic tree-sitter grammar plugins: native bridge declarations, node blob decoding, and
+/// language-agnostic definition extraction from parsed syntax nodes.
+namespace bldiff
+
+pub const TS_SHIM_ABI: u32 = 1u32
+
+/// Native bridge compiled into bldiff (ffi/ts_shim.c + vendored tree-sitter runtime).
+pub shareable extern service TsPluginSys {
+    fn bldiff_ts_abi_version() -> u32 = "bldiff_ts_abi_version"
+    fn bldiff_ts_parse(plugin_path: [u8], symbol: [u8], src: [u8]) -> u64 = "bldiff_ts_parse"
+    fn bldiff_ts_ok(handle: u64) -> i32 = "bldiff_ts_ok"
+    fn bldiff_ts_has_error(handle: u64) -> i32 = "bldiff_ts_has_error"
+    fn bldiff_ts_len(handle: u64) -> u64 = "bldiff_ts_len"
+    fn bldiff_ts_err_len(handle: u64) -> u64 = "bldiff_ts_err_len"
+    fn bldiff_ts_copy_data(handle: u64, mut dst: [u8]) -> u64 = "bldiff_ts_copy_data"
+    fn bldiff_ts_copy_err(handle: u64, mut dst: [u8]) -> u64 = "bldiff_ts_copy_err"
+    fn bldiff_ts_free(handle: u64) = "bldiff_ts_free"
+}
+
+/// One named tree-sitter node from the flat preorder bridge stream.
+@derive(std.Eq, std.Show)
+pub struct TsNode {
+    pub kind: str
+    pub field: str
+    pub text: str
+    pub start_line: u64
+    pub end_line: u64
+    pub depth: u64
+    pub flags: u64
+}
+
+@derive(std.Show)
+pub struct TsParseResult {
+    pub ok: bool
+    pub has_error: bool
+    pub error: str
+    pub nodes: Vec<TsNode>
+}
+
+priv fn read_u32(blob: Vec<u8>, at: u64) -> u64 {
+    std.bytes.load_u32_le(blob, at).to_u64()
+}
+
+priv fn slice_text(blob: Vec<u8>, off: u64, len: u64) -> str {
+    if len == 0u64 || off >= blob.len() { return "" }
+    let end: u64 = if off + len > blob.len() { blob.len() } else { off + len }
+    let raw: [u8] = blob[off..end]
+    std.text.from_utf8_lossy(raw).clone()
+}
+
+priv fn decode_nodes(blob: Vec<u8>) -> Option<(bool, Vec<TsNode>)> {
+    let nodes: Vec<TsNode> = []
+    if blob.len() < 16u64 { return .None }
+    if blob[0] != 'B' || blob[1] != 'T' || blob[2] != 'S' || blob[3] != '1' { return .None }
+    let count = read_u32(blob, 4u64)
+    let flags = read_u32(blob, 8u64)
+    let has_error: bool = (flags & 1u64) != 0u64
+    let rec_start = 16u64
+    let pool_base = rec_start + count * 40u64
+    if pool_base > blob.len() { return .None }
+    for i in 0..count {
+        let off = rec_start + i * 40u64
+        let start_line = read_u32(blob, off + 0u64)
+        let end_line = read_u32(blob, off + 4u64)
+        let depth = read_u32(blob, off + 8u64)
+        let nflags = read_u32(blob, off + 12u64)
+        let kind_off = pool_base + read_u32(blob, off + 16u64)
+        let kind_len = read_u32(blob, off + 20u64)
+        let field_off = pool_base + read_u32(blob, off + 24u64)
+        let field_len = read_u32(blob, off + 28u64)
+        let text_off = pool_base + read_u32(blob, off + 32u64)
+        let text_len = read_u32(blob, off + 36u64)
+        if kind_off + kind_len > blob.len() || field_off + field_len > blob.len() || text_off + text_len > blob.len() {
+            return .None
+        }
+        nodes.push(TsNode {
+            kind: slice_text(blob, kind_off, kind_len),
+            field: slice_text(blob, field_off, field_len),
+            text: slice_text(blob, text_off, text_len),
+            start_line,
+            end_line,
+            depth,
+            flags: nflags,
+        })
+    }
+    .Some((has_error, nodes))
+}
+
+priv fn read_result_text(handle: u64, len: u64, is_err: bool) -> str needs { TsPluginSys } {
+    if len == 0u64 { return "" }
+    let out: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let copied: u64 = if is_err {
+        TsPluginSys.bldiff_ts_copy_err(handle, mut out)
+    } else {
+        TsPluginSys.bldiff_ts_copy_data(handle, mut out)
+    }
+    let n: u64 = if copied > len { len } else { copied }
+    if n == 0u64 { return "" }
+    std.text.from_utf8_lossy(out[0u64..n]).clone()
+}
+
+/// Parses `src` with a compiled grammar plugin and returns the flat node stream.
+pub fn parse_with_plugin(plugin_path: str, symbol: str, src: str) -> TsParseResult needs { TsPluginSys } {
+    let abi: u32 = TsPluginSys.bldiff_ts_abi_version()
+    if abi != TS_SHIM_ABI {
+        return TsParseResult { ok: false, has_error: false, error: "tree-sitter bridge ABI mismatch", nodes: [] }
+    }
+    let pb: Vec<u8> = std.bytes.of_str(plugin_path.clone())
+    let sb: Vec<u8> = std.bytes.of_str(symbol.clone())
+    let tb: Vec<u8> = std.bytes.of_str(src.clone())
+    let handle: u64 = TsPluginSys.bldiff_ts_parse(pb.view_of(), sb.view_of(), tb.view_of())
+    if handle == 0u64 {
+        return TsParseResult { ok: false, has_error: false, error: "tree-sitter bridge returned no handle", nodes: [] }
+    }
+    let ok: bool = TsPluginSys.bldiff_ts_ok(handle) != 0i32
+    if !ok {
+        let err_len: u64 = TsPluginSys.bldiff_ts_err_len(handle)
+        let err: str = read_result_text(handle, err_len, true)
+        TsPluginSys.bldiff_ts_free(handle)
+        return TsParseResult { ok: false, has_error: false, error: err, nodes: [] }
+    }
+    let has_error: bool = TsPluginSys.bldiff_ts_has_error(handle) != 0i32
+    let len: u64 = TsPluginSys.bldiff_ts_len(handle)
+    let blob: Vec<u8> = Vec.filled<u8>(len, 0u8)
+    let copied: u64 = TsPluginSys.bldiff_ts_copy_data(handle, mut blob)
+    TsPluginSys.bldiff_ts_free(handle)
+    if copied < len {
+        return TsParseResult { ok: false, has_error: false, error: "short read from tree-sitter bridge", nodes: [] }
+    }
+    let .Some((decoded_error, nodes)) = decode_nodes(blob) else {
+        return TsParseResult { ok: false, has_error: false, error: "malformed tree-sitter node blob", nodes: [] }
+    }
+    TsParseResult { ok: true, has_error: has_error || decoded_error, error: "", nodes }
+}
+
+priv fn is_name_kind(kind: str) -> bool {
+    kind == "identifier" || kind == "field_identifier" || kind == "property_identifier"
+        || kind == "type_identifier" || kind == "simple_identifier" || kind == "namespace_identifier"
+        || kind == "constant" || kind == "label_name"
+}
+
+priv fn has_value_function(nodes: [TsNode], idx: u64) -> bool {
+    let d = nodes[idx].depth
+    let j = idx + 1u64
+    while j < nodes.len() && nodes[j].depth > d {
+        let k = nodes[j].kind
+        if k == "arrow_function" || k == "function_expression" || k == "function" || k == "generator_function" {
+            return true
+        }
+        j += 1u64
+    }
+    false
+}
+
+priv fn definition_kind_for(nodes: [TsNode], idx: u64) -> Option<str> {
+    let n = nodes[idx]
+    if n.start_line == 0u64 || n.end_line < n.start_line { return .None }
+    let k = n.kind
+    if k == "variable_declarator" {
+        if has_value_function(nodes, idx) { return .Some("function".clone()) }
+        return .None
+    }
+    if k == "function_declaration" || k == "generator_function_declaration" || k == "function_definition"
+        || k == "function_item" || k == "function_signature" || k == "method_definition"
+        || k == "method_declaration" || k == "method_signature" || k == "constructor_declaration"
+        || k == "fn_item" {
+        return .Some("function".clone())
+    }
+    if k == "class_declaration" || k == "abstract_class_declaration" || k == "class_definition"
+        || k == "class_specifier" || k == "object_declaration" {
+        return .Some("class".clone())
+    }
+    if k == "struct_item" || k == "struct_specifier" || k == "struct_declaration" {
+        return .Some("struct".clone())
+    }
+    if k == "enum_item" || k == "enum_declaration" || k == "enum_specifier" {
+        return .Some("enum".clone())
+    }
+    if k == "interface_declaration" || k == "interface_definition" { return .Some("interface".clone()) }
+    if k == "trait_item" || k == "trait_definition" { return .Some("trait".clone()) }
+    if k == "impl_item" { return .Some("impl".clone()) }
+    if k == "type_alias_declaration" || k == "type_item" || k == "type_spec" || k == "type_definition" {
+        return .Some("type".clone())
+    }
+    if k == "mod_item" || k == "internal_module" || k == "namespace_declaration"
+        || k == "namespace_definition" || k == "namespace_item" {
+        return .Some("namespace".clone())
+    }
+    if k == "test_item" { return .Some("test".clone()) }
+    if k == "service_item" { return .Some("service".clone()) }
+    if k == "layer_item" { return .Some("layer".clone()) }
+    if k == "bundle_item" { return .Some("bundle".clone()) }
+    if k == "prop_item" { return .Some("prop".clone()) }
+    if k == "union_item" || k == "union_specifier" { return .Some("union".clone()) }
+    if k == "record_declaration" { return .Some("record".clone()) }
+    if k == "protocol_declaration" { return .Some("protocol".clone()) }
+    if k == "extension_declaration" { return .Some("extension".clone()) }
+    .None
+}
+
+priv fn definition_name(nodes: [TsNode], idx: u64) -> str {
+    let d = nodes[idx].depth
+    let direct_name: Option<str> = .None
+    let any_name: Option<str> = .None
+    let decl_name: Option<str> = .None
+    let ident: Option<str> = .None
+    let type_ident: Option<str> = .None
+    let string_name: Option<str> = .None
+    let j = idx + 1u64
+    while j < nodes.len() && nodes[j].depth > d {
+        let c = nodes[j]
+        if c.text.len() > 0u64 {
+            if c.field == "name" {
+                if c.depth == d + 1u64 && direct_name is .None { direct_name = .Some(c.text.clone()) }
+                if any_name is .None { any_name = .Some(c.text.clone()) }
+            }
+            if nodes[idx].kind == "impl_item" && (c.field == "type" || c.field == "trait") && any_name is .None {
+                any_name = .Some(c.text.clone())
+            }
+            if c.field == "declarator" && (is_name_kind(c.kind) || c.kind == "field_identifier") && decl_name is .None {
+                decl_name = .Some(c.text.clone())
+            }
+            if c.depth <= d + 5u64 {
+                if is_name_kind(c.kind) {
+                    if c.kind == "type_identifier" {
+                        if type_ident is .None { type_ident = .Some(c.text.clone()) }
+                    } else {
+                        if ident is .None { ident = .Some(c.text.clone()) }
+                    }
+                } else if c.kind == "string" && string_name is .None {
+                    string_name = .Some(c.text.clone())
+                }
+            }
+        }
+        j += 1u64
+    }
+    match direct_name {
+        .Some(v) => return v,
+        .None => (),
+    }
+    match any_name {
+        .Some(v) => return v,
+        .None => (),
+    }
+    match decl_name {
+        .Some(v) => return v,
+        .None => (),
+    }
+    match ident {
+        .Some(v) => return v,
+        .None => (),
+    }
+    match type_ident {
+        .Some(v) => return v,
+        .None => (),
+    }
+    match string_name {
+        .Some(v) => v,
+        .None => "".clone(),
+    }
+}
+
+/// Turns a parsed plugin node stream into normalized enclosing definitions.
+pub fn extract_definitions(lang: str, nodes: Vec<TsNode>) -> Vec<Definition> {
+    let _ = lang
+    let defs: Vec<Definition> = []
+    for i in 0..nodes.len() {
+        match definition_kind_for(nodes, i) {
+            .Some(kind) => {
+                let name = definition_name(nodes, i)
+                if name.len() > 0u64 {
+                    defs.push(Definition {
+                        kind,
+                        name,
+                        start_line: nodes[i].start_line,
+                        end_line: nodes[i].end_line,
+                    })
+                }
+            },
+            .None => (),
+        }
+    }
+    defs
+}
+
+/// Keeps plugin definitions first and adds heuristic fallback ranges not already covered.
+pub fn merge_defs(primary: Vec<Definition>, fallback: Vec<Definition>) -> Vec<Definition> {
+    let out: Vec<Definition> = []
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    for d in primary {
+        let key = "${d.kind}|${d.name}|${d.start_line}|${d.end_line}"
+        if seen.contains(key.clone()) { continue }
+        seen.insert(key, true)
+        out.push(d.clone())
+    }
+    for d in fallback {
+        let key = "${d.kind}|${d.name}|${d.start_line}|${d.end_line}"
+        if seen.contains(key.clone()) { continue }
+        seen.insert(key, true)
+        out.push(d.clone())
+    }
+    out
+}

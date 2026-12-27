@@ -16,7 +16,7 @@ priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } {
 }
 
 test "load_review sees uncommitted, staged, and committed scopes" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-repo")?
         defer t.close_quiet()
         let root: str = t.path()

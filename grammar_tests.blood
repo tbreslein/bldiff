@@ -1,0 +1,189 @@
+namespace bldiff
+
+priv fn grammar_test_lines(text: str) -> Vec<str> {
+    let b: [u8] = std.bytes.of_str(text)
+    split_lines(b)
+}
+
+priv fn grammar_test_review(path: str, old_text: str, new_text: str) -> Review {
+    let old_b: [u8] = std.bytes.of_str(old_text)
+    let new_b: [u8] = std.bytes.of_str(new_text)
+    let built = build_patch(old_b, new_b, 0u64, 3u64)
+    let ctx = build_file_context(path, grammar_test_lines(old_text.clone()), grammar_test_lines(new_text.clone()))
+    let contexts: Vec<FileContext> = []
+    if !built.binary && ctx.lang.len() > 0u64 { contexts.push(ctx) }
+    let file = FilePatch {
+        path: path.clone(),
+        status: "modified",
+        added: built.added,
+        deleted: built.deleted,
+        row_start: 0u64,
+        row_end: built.rows.len(),
+    }
+    Review {
+        branch: "main",
+        base: "HEAD",
+        head: "worktree",
+        head_short: "abc1234",
+        summary: "uncommitted",
+        files: [file],
+        rows: built.rows,
+        contexts,
+    }
+}
+
+test "grammar names, symbols, manifest parsing, and content-regex filtering" {
+    assert valid_grammar_name("mini".clone())
+    assert valid_grammar_name("markdown-inline".clone())
+    assert !valid_grammar_name("".clone())
+    assert !valid_grammar_name("bad/name".clone())
+    assert symbol_for_name("markdown_inline".clone()) == "tree_sitter_markdown_inline"
+    assert symbol_for_name("c++".clone()) == "tree_sitter_c__"
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let (ok, err, entries) = load_manifest("tests/fixtures/mini-grammar")
+        assert ok && err == "" && entries.len() == 1u64
+        assert entries[0].name == "mini"
+        assert entries[0].file_types == ["mini".clone()]
+
+        let t = std.test.TempDir.with_prefix("bldiff-manifest")?
+        defer t.close_quiet()
+        let text = "{\"grammars\":[{\"name\":\"flow\",\"file-types\":[\"js\"],\"content-regex\":\"@flow\"},{\"name\":\"mini\",\"path\":\".\",\"file-types\":[\"mini\"]}]}"
+        let wrote = try { std.sys.write_text(std.path.join(t.path(), "tree-sitter.json"), text)?; true } catch { _ => false }
+        assert wrote
+        let (ok2, _, entries2) = load_manifest(t.path())
+        assert ok2 && entries2.len() == 1u64 && entries2[0].name == "mini"
+    }
+}
+
+test "grammar install compiles fixture plugin, parses nodes, enriches review, and removes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar")?
+        defer t.close_quiet()
+        let cache = std.path.join(t.path(), "grammars")
+        let outcome = grammar_install_dir("tests/fixtures/mini-grammar", cache.clone(), "fixture")
+        assert outcome.ok && outcome.installed == ["mini".clone()]
+        let plugin = grammar_plugin_path(cache.clone(), "mini".clone())
+        assert try { std.sys.Fs.exists(plugin.clone())? } catch { _ => false }
+        let grammars = installed_grammars(cache.clone())
+        assert grammars.len() == 1u64 && grammars[0].name == "mini"
+        assert grammars[0].file_types == ["mini".clone()]
+
+        let parsed = parse_with_plugin(plugin.clone(), "tree_sitter_mini".clone(), "fn add {\n  x;\n}\n")
+        assert parsed.ok && !parsed.has_error
+        let defs = extract_definitions("mini".clone(), parsed.nodes.clone())
+        assert defs.len() == 1u64
+        assert defs[0].kind == "function" && defs[0].name == "add"
+        assert defs[0].start_line == 1u64 && defs[0].end_line == 3u64
+
+        // Missing plugin is reported cleanly, not a trap.
+        let missing = parse_with_plugin(std.path.join(t.path(), "nope.dylib"), "tree_sitter_mini".clone(), "fn add {\n}\n")
+        assert !missing.ok && missing.error.len() > 0u64
+
+        // Review enrichment replaces/merges plugin definitions into FileContext.
+        let v1 = "fn add {\n  x;\n}\n"
+        let base = grammar_test_review("src/a.mini".clone(), "".clone(), v1.clone())
+        let rv1 = base
+        enrich_review_grammars(mut rv1, cache.clone())
+        assert rv1.contexts.len() == 1u64
+        assert rv1.contexts[0].new_defs.len() == 1u64
+        assert rv1.contexts[0].new_defs[0].name == "add"
+        let anchor = capture_anchor_for(rv1, "src/a.mini".clone(), Side.New, 2u64, 2u64)
+        assert anchor is .Some(_)
+        let v2 = "fn pad {\n  y;\n}\nfn add {\n  z;\n}\n"
+        let rv2 = grammar_test_review("src/a.mini".clone(), v1, v2)
+        enrich_review_grammars(mut rv2, cache.clone())
+        let c = Comment {
+            id: 1u64,
+            file: "src/a.mini".clone(),
+            side: Side.New,
+            start_line: 2u64,
+            end_line: 2u64,
+            kind: Kind.Todo,
+            body: "check",
+            quote: ["  x;".clone()],
+            sealed: false,
+            anchor,
+        }
+        let hit = relocate(rv2, c)
+        assert hit is .Some(_)
+        let (_, sl, el) = hit ?? (0u64, 0u64, 0u64)
+        assert sl == 5u64 && el == 5u64
+
+        // Corrupt plugin bytes: enrichment silently falls back to no plugin defs.
+        try { std.sys.write_text(plugin.clone(), "not a shared library")? } catch { _ => assert false }
+        let rv3 = grammar_test_review("src/b.mini".clone(), "", "fn keep {\n  q;\n  r;\n}\n")
+        enrich_review_grammars(mut rv3, cache.clone())
+        assert rv3.contexts[0].new_defs.len() == 0u64
+        let qc = Comment {
+            id: 2u64,
+            file: "src/b.mini".clone(),
+            side: Side.New,
+            start_line: 2u64,
+            end_line: 2u64,
+            kind: Kind.Todo,
+            body: "quote",
+            quote: ["  q;".clone()],
+            sealed: false,
+            anchor: .None,
+        }
+        assert relocate(rv3, qc) is .Some(_)
+
+        let (removed, _) = grammar_remove(cache.clone(), "mini".clone())
+        assert removed
+        assert !(try { std.sys.Fs.exists(plugin.clone())? } catch { _ => false })
+        let (removed_again, msg) = grammar_remove(cache.clone(), "mini".clone())
+        assert !removed_again && msg.contains("not installed")
+    }
+}
+
+test "plugin node extraction normalizes functions, arrows, declarators, and skips module roots" {
+    let nodes: Vec<TsNode> = [
+        TsNode { kind: "module".clone(), field: "".clone(), text: "".clone(), start_line: 1u64, end_line: 7u64, depth: 0u64, flags: 0u64 },
+        TsNode { kind: "function_definition".clone(), field: "".clone(), text: "".clone(), start_line: 1u64, end_line: 3u64, depth: 1u64, flags: 0u64 },
+        TsNode { kind: "identifier".clone(), field: "name".clone(), text: "add".clone(), start_line: 1u64, end_line: 1u64, depth: 2u64, flags: 0u64 },
+        TsNode { kind: "variable_declarator".clone(), field: "".clone(), text: "".clone(), start_line: 3u64, end_line: 4u64, depth: 1u64, flags: 0u64 },
+        TsNode { kind: "identifier".clone(), field: "name".clone(), text: "arrow".clone(), start_line: 3u64, end_line: 3u64, depth: 2u64, flags: 0u64 },
+        TsNode { kind: "arrow_function".clone(), field: "value".clone(), text: "".clone(), start_line: 3u64, end_line: 4u64, depth: 2u64, flags: 0u64 },
+        TsNode { kind: "function_definition".clone(), field: "".clone(), text: "".clone(), start_line: 5u64, end_line: 7u64, depth: 1u64, flags: 0u64 },
+        TsNode { kind: "function_declarator".clone(), field: "declarator".clone(), text: "".clone(), start_line: 5u64, end_line: 5u64, depth: 2u64, flags: 0u64 },
+        TsNode { kind: "identifier".clone(), field: "declarator".clone(), text: "cfunc".clone(), start_line: 5u64, end_line: 5u64, depth: 3u64, flags: 0u64 },
+    ]
+    let defs = extract_definitions("mixed".clone(), nodes)
+    assert defs.len() == 3u64
+    assert defs[0].kind == "function" && defs[0].name == "add" && defs[0].start_line == 1u64
+    assert defs[1].kind == "function" && defs[1].name == "arrow" && defs[1].start_line == 3u64
+    assert defs[2].kind == "function" && defs[2].name == "cfunc" && defs[2].start_line == 5u64
+}
+
+test "grammar install reports missing sources and compile failures gracefully" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-bad")?
+        defer t.close_quiet()
+        let cache = std.path.join(t.path(), "grammars")
+        let missing = grammar_install_dir(std.path.join(t.path(), "nope"), cache.clone(), "nope")
+        assert !missing.ok && missing.error.contains("missing tree-sitter.json")
+
+        // Missing src/parser.c.
+        let no_src = std.path.join(t.path(), "nosrc")
+        try { std.sys.Fs.make_dir_all(no_src.clone())? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(no_src, "tree-sitter.json"), "{\"grammars\":[{\"name\":\"broken\",\"path\":\".\",\"file-types\":[\"brk\"]}]}")? } catch { _ => assert false }
+        let no_parser = grammar_install_dir(no_src, cache.clone(), "nosrc")
+        assert !no_parser.ok && no_parser.error.contains("missing src/parser.c")
+
+        // Invalid C fails at the compiler step with a readable error.
+        let bad = std.path.join(t.path(), "bad")
+        let bad_src = std.path.join(bad, "src")
+        let bad_ts = std.path.join(bad_src, "tree_sitter")
+        try { std.sys.Fs.make_dir_all(bad_ts)? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(bad, "tree-sitter.json"), "{\"grammars\":[{\"name\":\"broken\",\"path\":\".\",\"file-types\":[\"brk\"]}]}")? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(bad_src, "parser.c"), "this is not C\n")? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(bad_ts, "parser.h"), "")? } catch { _ => assert false }
+        let bad_outcome = grammar_install_dir(bad, cache.clone(), "bad")
+        assert !bad_outcome.ok && bad_outcome.error.contains("compiling grammar 'broken' failed")
+
+        // A missing command is distinguishable from a compile failure.
+        assert !command_available("bldiff-no-such-tool".clone())
+        let unknown = grammar_install_named("nope".clone(), cache.clone())
+        assert !unknown.ok && unknown.error.contains("unknown grammar")
+    }
+}

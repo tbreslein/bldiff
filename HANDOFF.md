@@ -3,146 +3,163 @@
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
 (pinned at **0.0.25** via flake + `package.lock`). The repo is at
-`/Users/tommy/Projects/bldiff` on `main`, HEAD is the semantic-anchors commit
-(immediately after `7db89b1 docs: refresh status and hand off semantic anchors`;
-working tree clean, not pushed; tag `v0.2.1` predates the forge/thread/skill
-and semantic-anchor work; `package.blood` version is still `0.2.1`).
+`/Users/tommy/Projects/bldiff` on `main`, HEAD is the grammar-plugins commit
+(immediately after the semantic-anchors commit; working tree clean, not pushed;
+tag `v0.2.1` predates forge/thread/skill/semantic-anchor/grammar work;
+`package.blood` version is still `0.2.1`).
 
 Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
-B quote + C semantic implemented), §8 (TUI), §9 (roadmap/next task), §11
-(schema evolution/open questions), §12 (status/gaps), §14 (config).
+quotes + C semantic anchors + tree-sitter grammar plugins), §8 (TUI), §9
+(roadmap/next task), §11 (schema/open questions), §12 (status/gaps), §14
+(config).
 
 ## Current state
 
-Repo layout (all Blood source at the package root):
+Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 
 - `model.blood` + `model_tests.blood` — `Kind` (`Todo`, `Question`, `Comment`),
-  `Side`, `SemanticAnchor`, `Comment` (now has optional additive
+  `Side`, `SemanticAnchor`, `Comment` (additive optional
   `anchor: Option<SemanticAnchor> = .None` with `@std.Json(omit_empty: true)`),
-  `StateData`, `Submission`, `render_markdown` (payload tags `[todo]`,
-  `[question]`, `[comment]`). Old state/submission JSON without `anchor`
-  decodes to `.None` and remains quote-only.
-- `anchor.blood` + `anchor_tests.blood` — new semantic-anchor module:
-  `Definition`, `FileContext` (old/new line snapshots + cached defs),
-  `lang_for_path`, `build_file_context`, `capture_anchor_for`,
-  `refresh_anchor`, `relocate_semantic`, `file_context_index`/`file_index`.
-  Uses a small dependency-free structural scanner: brace/comment/string-
-  cleaned definition ranges for TS/JS/JSX/MJS/CJS, Rust, Go, C/C++, Java,
-  Kotlin, Swift, C#, PHP, Scala, Dart, Zig, Blood; indentation scanner for
-  Python `def`/`class`. Unsupported extensions, top-level lines, unbalanced
-  brace parse failures, and ranges crossing the enclosing node produce no
-  anchor.
-- `repo.blood` + `repo_tests.blood` — `Review` has `contexts: Vec<FileContext> = []`
-  (new field defaulted so old test literals still compile); `Assembler` builds
-  a context once per changed supported file; `reload`/`load_review` cache them.
-  `relocate(rv, c)` keeps its exact signature: tries `relocate_semantic`
-  (same kind+name def nearest old node start on the matching side, offsets
-  clamped to new node range, mapped start line must be a diff row) then falls
-  back to `relocate_quote` (old quote scan). Returns `(row, start_line, end_line)`.
-  Old side uses old snapshot defs/rows; new side uses new snapshot.
+  `StateData`, `Submission`, `render_markdown`.
+- `anchor.blood` + `anchor_tests.blood` — pure semantic-anchor module:
+  `Definition`, `FileContext` (old/new snapshots + cached defs), heuristic
+  structural scanner, `capture_anchor_for`, `refresh_anchor`,
+  `relocate_semantic`. `lang_for_path` now returns the lowercase extension key
+  for any extension (`txt`, `mini`, ...); heuristic scanning only runs for its
+  supported brace languages + Python, while plugins can map any extension.
+- `ts_plugin.blood` — tree-sitter bridge Blood FFI (`TsPluginSys` extern service
+  over `ffi/ts_shim.c`), compact node blob decode (`TsNode`), normalized
+  `extract_definitions` (function/class/struct/etc + name fields, JS/TS arrow
+  `variable_declarator`, C declarator fallback), `merge_defs`.
+- `grammar.blood` + `grammar_tests.blood` — grammar cache/manifest:
+  `grammar_cache_root` (`$BLDIFF_GRAMMAR_DIR` → `$XDG_DATA_HOME/bldiff/grammars`
+  → `~/.local/share/bldiff/grammars`), `load_manifest` (`tree-sitter.json`,
+  skips `content-regex` entries), `installed_grammars`,
+  `enrich_review_grammars` (parses old/new snapshots with matching plugin and
+  merges defs into `FileContext`), `grammar_install_dir` (compiles
+  `src/parser.c` + optional `scanner.c|cc|cpp` with `$CC`/`$CXX` or `cc`/`c++`,
+  `-O2 -fPIC -shared`), `grammar_install_named` (pinned known table:
+  typescript=`v0.23.2` → builds typescript + tsx; javascript=`v0.23.1`;
+  python=`v0.23.6`; rust=`v0.23.2`; go=`v0.23.4`; c=`v0.24.1`;
+  blood=`main`), `grammar_install` (local dir if exists else name),
+  `grammar_remove`, `grammar_run_cmd`/`default_cc`/`command_available`.
+- `ffi/ts_shim.c` — C bridge compiled into bldiff: `dlopen`s a grammar plugin,
+  resolves `tree_sitter_<name>()`, uses vendored tree-sitter runtime to parse,
+  emits compact `"BTS1"` node blob (40-byte records + string pool) + error
+  handle; Blood reads/copies/frees via scalar/copy FFI calls (no `@indirect`,
+  no `std.Unsafe`). Plugin load/parse errors are returned as data, never traps.
+- `vendor/tree-sitter/` — vendored tree-sitter **v0.27.1** C runtime
+  (`lib/src/lib.c`, `lib/include/tree_sitter/api.h`, unicode/wasm support
+  files) + MIT/ICU licenses. Compiled into bldiff via `package.blood`'s
+  `Ffi.common.Link` (`c_sources`, `include_dirs`, `c_flags: ["-std=c11"]`).
+- `tests/fixtures/mini-grammar/` — committed tiny tree-sitter grammar
+  (`grammar.js`, `tree-sitter.json`, generated `src/parser.c`, headers) used by
+  `grammar_tests.blood` to compile a real plugin offline; no tree-sitter CLI
+  needed for tests.
+- `repo.blood` + `repo_tests.blood` — `Review` has `contexts: Vec<FileContext>
+  = []`; `Assembler` builds contexts for every non-binary changed file with an
+  extension (heuristic defs for supported extensions only); `load_review` needs
+  `{ std.sys.Fs, std.sys.Env, TsPluginSys }` and calls
+  `enrich_review_grammars` when a cache root exists; `relocate` still tries
+  semantic then quote and keeps its `(row, start, end)` API.
 - `store.blood` + `store_tests.blood` — `.git/bldiff/` state, submissions,
-  per-consumer cursors, `.git/bldiff/forge`, `clear_state`, `seal_drafts`
-  (skips stale ids; struct update preserves anchor).
+  cursors, forge choice, `clear_state`, `seal_drafts`.
 - `ipc.blood` — per-repo Unix socket (`show`, `next`, `ping`).
-- `config.blood` + `config_tests.blood` — TOML-subset discovery, `[colors]`,
-  `[keys]`, `[ui] reply_indent`, `load_config`.
-- `keys.blood` + `keys_tests.blood` — command registry, default keymap, key
-  sequence parsing/matching, keybind chains.
-- `input.blood` + `input_tests.blood` — readline layer and kill ring.
-- `editor.blood` + `editor_tests.blood` — `$EDITOR` discovery/argv/process and
-  temp-file body roundtrip.
-- `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled CLI command
-  builders, auth/PR/thread/comment APIs, `bldiff submit`, PR/thread JSON
-  parsers, reply/edit.
-- `skill.blood` + `skill_tests.blood` — embedded markdown agent skill printed
-  by `bldiff skill` (JSON field list now mentions optional `anchor`).
-- `app.blood` + `app_tests.blood` — `Ui`, data-driven key dispatch, command
-  palette, keybind list, search, comment drafts/editing/deleting, stale
-  comments, semantic anchor capture on new/edit comments, anchor refresh in
-  `relocate_all` (also fills anchors for old quote-only comments that now
-  parse), collapse/reply/edit threads, PR scopes/pickers, centering, wrapping,
-  `build_lines`, `paint`.
+- `config.blood` + `config_tests.blood` — TOML-subset config.
+- `keys.blood` + `keys_tests.blood` — command registry/default keymap/parser.
+- `input.blood` + `input_tests.blood` — readline layer + kill ring.
+- `editor.blood` + `editor_tests.blood` — `$EDITOR` helpers/temp file.
+- `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled submission sinks,
+  PR scopes/threads/reply/edit.
+- `skill.blood` + `skill_tests.blood` — `bldiff skill` markdown.
+- `app.blood` + `app_tests.blood` — `Ui`, key dispatch, palette/pickers,
+  drafts/stale comments, semantic anchor capture/refresh. `open`, `reload`,
+  `on_key` and dispatch helpers now need `{ std.sys.Fs, std.sys.Env,
+  TsPluginSys }`; tests provide `SystemEnv` + `TsPluginSys` where they call
+  these roots. `relocate_all` refreshes/fills anchors; stale rows are
+  `NO_ROW`.
 - `main.blood` — CLI (`show`, `next`, `wait [--json]`, `submit
-  [--gh|--glab|--tangled]`, `skill`, `--config`), TUI host loop and editor
-  suspend/reopen.
-- `example-config/bldiff.toml` — gruvsimple palette, `[ui] reply_indent = 4`,
-  `[keys]` mirroring every default keybind.
+  [--gh|--glab|--tangled]`, `skill`, `grammar install|list|remove|doctor`,
+  `--config`), TUI host loop. `main()` provides `TsPluginSys`; `run_tui` needs
+  it. `grammar` commands work outside a git repo and never need the TUI.
+- `example-config/bldiff.toml` — palette + reply_indent + full default keymap.
 
 Build and verify:
 
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 52 tests, all pass
+blood test           # 56 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
 ```
 
-## Key decision from the semantic-anchors task
+Grammar plugin manual checks (with temp cache, no changes to real home):
 
-Blood 0.0.25 `pkg/tree_sitter` is a pure-Blood runtime for **pre-extracted**
-ABI 14/15 `.bstb` v2 tables. The pinned source under
-`/private/var/folders/q3/p2wf0z757x16cjglgl1ccnlm0000gn/T/opencode/blood-v0.0.25/pkg/tree_sitter/`
-ships **no language tables** and there is no grammar extractor in the repo;
-`pkg/grammar` is the unrelated constrained-decoding engine (JSON Schema /
-regex / EBNF), not a tree-sitter grammar compiler. So no dependencies were
-added (`package.blood`/`package.lock` unchanged). `anchor.blood` implements
-the same additive schema/relocation plumbing with a dependency-free structural
-scanner. The schema is parser-agnostic; swapping extraction to tree-sitter
-tables later should not change JSON or callers. Full details in DESIGN §4 C.
+```sh
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar install tests/fixtures/mini-grammar
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar list
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar doctor
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar remove mini
+# Known names need git + cc, e.g. python/typescript/blood (network):
+BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar install python
+```
 
-Useful facts:
+Known behavior / constraints:
 
-- Tests are headless; there is **no pty** in the agent sandbox. UI tests drive
-  `Ui` and `on_key`; forge tests cover pure argv/JSON parsers and fake CLI
-  flows; real forge auth/network is not available here.
-- Blood traps: no `let mut`, `str` has no `+`, functions declare
-  `needs { service }` / `fails { error }` for everything they call/raise,
-  pattern binds can't be `mut`, moving out of a mut parameter field must be
-  put back on every exit path, `mut x: T` method receivers, `.Some` often
-  needs an expected type. Load the Blood skill; `blood guide` / `blood show
-  --docs` help.
-- Priv helper names share the whole package namespace across files (a
-  duplicate priv fn across two test files is a `duplicate_definition` error).
-- `blood lint` has advisory warnings (silent catches, needless clones, unused
-  `needs`); not errors.
+- Runtime fallback is graceful: no cache root, missing/corrupt plugin, wrong
+  symbol, unsupported ABI, parse error (`root.has_error`), or unmatched
+  extension all keep built-in heuristic definitions and quote relocation.
+  CLI install failures return readable errors; `grammar doctor` reports missing
+  `cc`/`git`/plugin files.
+- Known grammar repos ship generated `src/parser.c` + `src/tree_sitter/parser.h`;
+  no tree-sitter CLI is invoked. Source-only local dirs need `tree-sitter
+  generate` run by the user first. `tree-sitter.json` entries with
+  `content-regex` are skipped (TypeScript repo's `flow` entry). Local grammar
+  names must be `[A-Za-z0-9_-]+`; symbol is `tree_sitter_<sanitized>`.
+- Grammar plugins are native code (`dlopen` in-process from trusted cache);
+  install is explicit, never auto-fetched on file open. Documented in README
+  and DESIGN §4/§11/§12. `package.blood`/`package.lock` deps are unchanged
+  (`tui`, `fuzzy`, `git`); `pkg/tree_sitter`/`pkg/grammar` are still not used.
+- Test suite compiles the fixture plugin with the host C compiler (`cc`/`$CC`);
+  tests also exercise missing source, missing `parser.c`, invalid C compile
+  failure, missing/corrupt plugin fallback, and unknown grammar names.
+- Manual verification during implementation: installed/parsed Python,
+  TypeScript (TS + TSX), C, and Blood known grammars with real temp cache;
+  C returned a false `int` name before the declarator/type fallback was fixed,
+  Python's `module` root was excluded from namespace definitions.
 
 ## Next task: manual re-anchoring for stale comments
 
 Goal (DESIGN §9 Next, §11 open stale-comments note, §12 gaps): let the user
-re-anchor a selected stale draft/comment from the TUI to the current diff row
-or range, instead of deleting and recreating it.
+re-anchor a selected stale draft from the TUI to the current diff row or range
+instead of delete + recreate.
 
 Current stale behavior:
 
-- `relocate_all` in `app.blood` sets `ui.comment_rows[i] = NO_ROW` when
-  `relocate(ui.review, c)` returns `.None`. Stale comments are rendered in a
-  bottom `stale comments` section, are selectable (`cursor_comment` can point
-  at them), stale drafts can be edited (`Enter`) or deleted (`x`), and `s`
-  skips them (`stale_ids` passed to `seal_drafts`). Sealed comments are
-  immutable; stale sealed comments stay visible but cannot be edited.
-- `Comment` fields to update on re-anchor: `file`, `side`, `start_line`,
-  `end_line`, `quote` (raw new anchored line texts without diff prefix),
-  `anchor` (capture via `capture_anchor_for` from the current review for the
-  new line/range; can be `.None` for unsupported/top-level), keep `id`,
-  `kind`, `body`, `sealed` and `sealed` policy.
-- Need a keybinding/command (e.g. `reanchor` on a key such as `A` or in a
-  small prompt — check existing `keys.blood` registry + default keymap +
-  `example-config/bldiff.toml` mirror test; adding a default binding requires
-  updating the example config or tests fail). Scroll/select a live diff row
-  or range (maybe reuse `visual`/range select) then confirm; status message on
-  success/failure; should refuse on sealed comments or clarify policy.
-- Decide and document: does re-anchoring work for stale drafts only (matches
-  "sealed comments immutable" and `s` skips stale drafts) or also sealed
-  metadata? Recommendation: stale drafts only; document if sealed stays
-  immutable. Update `comment_rows`, persist state, update status, refresh
-  anchor via `capture_anchor_for`, maybe clear stale display immediately.
-- Tests: headless in `app_tests.blood` (construct stale state + review, select
-  stale, trigger re-anchor to a live row/range, assert file/side/lines/quote/
-  anchor updated, `comment_rows` live, persisted; sealed refusal; escape/cancel
-  path; multi-file/old-side if supported). Keep stale comment tests and
-  `seal_drafts` stale-id behavior green.
+- `relocate_all` sets `ui.comment_rows[i] = NO_ROW` when `relocate` returns
+  `.None`; stale comments render in bottom `stale comments` section, selectable
+  via `cursor_comment`; stale drafts can be edited (`Enter`) / deleted (`x`);
+  `s` skips them via `stale_ids` to `seal_drafts`; sealed stale comments stay
+  immutable.
+- To re-anchor: take a selected stale draft, then a live diff row/range (can
+  reuse `visual` range select or add a "press key on stale then pick live
+  row/range" flow); update `Comment` fields `file`, `side`, `start_line`,
+  `end_line`, `quote` (raw anchored line texts without diff prefix), `anchor`
+  via `capture_anchor_for` for current review (may be `.None`), keep `id`,
+  `kind`, `body`, `sealed` policy. Update `comment_rows`, persist, set status.
+- Decide/document key binding and sealed policy. Recommendation: stale drafts
+  only; sealed comments remain immutable unless a deliberate decision changes
+  it. Add command/key to `keys.blood` registry + default keymap AND
+  `example-config/bldiff.toml` (tests enforce mirror); update README/DESIGN.
+- Tests headless in `app_tests.blood`: stale state + review, select stale,
+  re-anchor to live row and to range, assert file/side/lines/quote/anchor
+  updated + `comment_rows` live + persisted; cancel/Esc path; sealed refusal;
+  old-side/multi-file if supported. Keep stale send-skip tests green.
+- Note new `on_key` / app helper roots need `SystemEnv` + `TsPluginSys` in test
+  `provide` blocks; new helpers must declare `needs` if they call app roots
+  (which pull `std.sys.Fs`, `std.sys.Env`, `TsPluginSys`).
 
 ## Backlog after manual re-anchoring
 
@@ -153,14 +170,17 @@ In rough priority order (details in DESIGN §9, §11, §12, §13):
 2. Forge refinements: retry-idempotent GitLab posting, thread resolve/unresolve,
    choosing among multiple own comments in a thread, richer Tangled support if
    its CLI/API exposes inline/threaded comments.
-3. Tree-sitter syntax highlighting and structural movement (reuse the anchor
-   parse layer if grammar tables become available; currently no `.bstb`
-   tables in Blood 0.0.25), side-by-side diff polish.
+3. Grammar follow-ups: optional auto `tree-sitter generate` fallback for
+   source-only dirs, prebuilt plugin downloads/registry, C++ scanner testing,
+   more built-in known grammars/tags, plugin cache/ABI checks, avoid repeated
+   `dlopen` per snapshot (currently each parse dlopens/closes plugin; single
+   threaded), and tree-sitter syntax highlighting/structural movement using the
+   same bridge/node stream.
 4. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
    collapsible files/hunks; review-progress sidebar with hunk/file reviewed
    marks; sticky file context in header; read-only LSP last.
 
 Do not widen `package.blood` dependencies without checking `package.lock`;
 the config parser is a deliberate TOML subset until settings grow. If adding
-tree-sitter later, verify whether Blood version/package tooling can provide or
-extract `.bstb` tables before touching deps.
+`pkg/tree_sitter`/`pkg/grammar` later, verify Blood 0.0.25 package/lock
+availability and whether the native plugin path still covers the need first.

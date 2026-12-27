@@ -107,10 +107,11 @@ test "renamed or removed symbol falls back to quote, then goes stale" {
 }
 
 test "unsupported, top-level, parse failure, and node-spanning ranges fall back to quote or none" {
-    // Unsupported extension: no context/definition, quote still works.
+    // Unsupported extension: context has no definitions, quote still works.
     let txt = "function add() {\n  const x = 1\n}\n"
     let rvt = review_for("notes.txt", "", txt)
-    assert rvt.contexts.len() == 0u64
+    assert rvt.contexts.len() == 1u64
+    assert rvt.contexts[0].new_defs.len() == 0u64
     assert capture_anchor_for(rvt, "notes.txt", Side.New, 2u64, 2u64) is .None
     let ct = comment_at(1u64, "notes.txt", Side.New, 2u64, 2u64, ["  const x = 1".clone()], .None)
     assert relocate(rvt, ct) is .Some(_)
@@ -190,7 +191,7 @@ test "python function definitions anchor and relocate" {
 }
 
 test "load_review captures contexts once per changed supported file" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-anchor")?
         defer t.close_quiet()
         let root: str = t.path()
@@ -205,11 +206,15 @@ test "load_review captures contexts once per changed supported file" {
         let _ = try { std.sys.write_text(std.path.join(root, "notes.txt"), "two\n")? } catch { _ => assert false }
         let rv = load_review(root, Scope.default())?
         assert rv.files.len() == 2u64
-        assert rv.contexts.len() == 1u64
-        assert rv.contexts[0].path == "app.ts"
-        assert rv.contexts[0].new_defs.len() == 1u64
-        assert rv.contexts[0].new_defs[0].name == "add"
-        assert rv.contexts[0].old_lines.len() == 3u64
-        assert rv.contexts[0].new_lines.len() == 4u64
+        assert rv.contexts.len() == 2u64
+        let ts_index: Option<u64> = .None
+        for i in 0..rv.contexts.len() {
+            if rv.contexts[i].path == "app.ts" { ts_index = .Some(i) }
+        }
+        let .Some(ti) = ts_index else { assert false; return }
+        assert rv.contexts[ti].new_defs.len() == 1u64
+        assert rv.contexts[ti].new_defs[0].name == "add"
+        assert rv.contexts[ti].old_lines.len() == 3u64
+        assert rv.contexts[ti].new_lines.len() == 4u64
     }
 }

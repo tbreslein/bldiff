@@ -1,0 +1,18 @@
+{
+  "grammars": [
+    {
+      "name": "mini",
+      "camelcase": "Mini",
+      "scope": "source.mini",
+      "path": ".",
+      "file-types": [
+        "mini"
+      ]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tiny fixture grammar for bldiff grammar-plugin tests"
+  }
+}

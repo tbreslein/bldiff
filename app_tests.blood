@@ -20,17 +20,17 @@ priv fn make_test_ui(root: str, git_dir: str, rv: Review, state: StateData, rows
     }
 }
 
-priv fn press_nav(mut ui: Ui, prefix: u32, key: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn press_nav(mut ui: Ui, prefix: u32, key: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let _ = on_key(mut ui, prefix, 0u8, terminal.KEY_PRESS)
     let _ = on_key(mut ui, key, 0u8, terminal.KEY_PRESS)
 }
 
-priv fn press_text(mut ui: Ui, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+priv fn press_text(mut ui: Ui, text: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     for c in text.chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
 }
 
 test "tui key flow: comment, send, reload through the pure Ui" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-app")?
         defer t.close_quiet()
         let root: str = t.path()
@@ -99,7 +99,7 @@ test "tui key flow: comment, send, reload through the pure Ui" {
 }
 
 test "editor key integration: e selects file and line, Ctrl-o hands off body" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("a\nb\nc\nd\n")
         let new: [u8] = std.bytes.of_str("a\nc\nd\nX\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -170,7 +170,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
 
 
 test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\nthree\n")
         let new: [u8] = std.bytes.of_str("one\nNeedle\ntwo\nthree\nneedle\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -220,7 +220,7 @@ test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
 }
 
 test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear state" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-nav")?
         defer t.close_quiet()
         let root: str = t.path()
@@ -358,7 +358,7 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
 
 
 test "z centers selected line; configured keybind chains move and center" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let rows: Vec<Row> = []
         for i in 0..30u64 {
             rows.push(Row { kind: RowKind.Add, text: "line ${i}", old_no: 0u64, new_no: i + 1u64, file_index: 0u64 })
@@ -403,7 +403,7 @@ test "z centers selected line; configured keybind chains move and center" {
 }
 
 test "command palette runs commands and keybind list shows configured bindings" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
         let new: [u8] = std.bytes.of_str("one\nTWO\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -450,7 +450,7 @@ test "command palette runs commands and keybind list shows configured bindings" 
 
 
 test "picker scroll stays put while moving inside the visible window" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
         let new: [u8] = std.bytes.of_str("one\nTWO\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -486,7 +486,7 @@ test "picker scroll stays put while moving inside the visible window" {
 
 
 test "stale comments are visible, editable, and never sealed" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-stale")?
         defer t.close_quiet()
         let root: str = t.path()
@@ -570,7 +570,7 @@ test "stale comments are visible, editable, and never sealed" {
 
 
 test "PR threads render with authors, reply indentation, collapse, and actions" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
         let new: [u8] = std.bytes.of_str("one\nTWO\n")
         let built = build_patch(old, new, 0u64, 3u64)
@@ -746,7 +746,7 @@ test "composer renders in place only, as a green-bordered box" {
 }
 
 test "tui captures semantic anchor and refreshes it on reload" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-anchor-app")?
         defer t.close_quiet()
         let root: str = t.path()

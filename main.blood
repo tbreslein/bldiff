@@ -13,8 +13,139 @@ fn usage() -> str {
     s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
     s.push("  bldiff submit [--gh|--glab|--tangled]  post the next sealed submission to a forge\n")
     s.push("  bldiff skill           print the agent skill in markdown\n")
+    s.push("  bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin\n")
+    s.push("  bldiff grammar list    list installed grammar plugins\n")
+    s.push("  bldiff grammar remove <name>  remove an installed grammar plugin\n")
+    s.push("  bldiff grammar doctor  check compiler/git/cache and installed grammars\n")
     s.push("  bldiff --help | --version\n")
     s
+}
+
+fn grammar_usage() -> str {
+    let s = "bldiff grammar — optional tree-sitter grammar plugins for semantic anchors\n"
+    s.push("\n")
+    s.push("usage:\n")
+    s.push("  bldiff grammar install <name|dir>  build a local grammar dir or fetch a known grammar\n")
+    s.push("                                     (known: typescript, javascript, python, rust, go, c, blood)\n")
+    s.push("  bldiff grammar list                list installed grammars\n")
+    s.push("  bldiff grammar remove <name>       remove an installed grammar\n")
+    s.push("  bldiff grammar doctor              check compiler, git, cache, and plugins\n")
+    s.push("\n")
+    s.push("Installed grammars live in $$BLDIFF_GRAMMAR_DIR, $$XDG_DATA_HOME/bldiff/grammars,\n")
+    s.push("or ~/.local/share/bldiff/grammars. Missing grammars/tools never break the TUI:\n")
+    s.push("bldiff falls back to its built-in structural scanner and quote anchors.\n")
+    s
+}
+
+fn run_grammar(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let sub: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
+    if sub == "" || sub == "help" || sub == "--help" || sub == "-h" {
+        write_out(grammar_usage())
+        return 0
+    }
+    if sub == "list" {
+        let root = grammar_cache_root()
+        let .Some(cache_root) = root else {
+            write_out("no grammars installed (no cache directory; using built-in structural anchors)\n")
+            return 0
+        }
+        let grammars = installed_grammars(cache_root.clone())
+        if grammars.len() == 0u64 {
+            write_out("no grammars installed in ${cache_root} (using built-in structural anchors)\n")
+            return 0
+        }
+        for g in grammars {
+            let typ = std.text.join(g.file_types.clone(), ",")
+            let plugin = grammar_plugin_path(cache_root.clone(), g.name.clone())
+            let present: bool = try { std.sys.Fs.exists(plugin)? } catch { _ => false }
+            let note: str = if present { "" } else { "  (missing plugin)" }
+            write_out("${g.name}  types=${typ}  symbol=${g.symbol}  source=${g.source}${note}\n")
+        }
+        return 0
+    }
+    if sub == "install" {
+        let arg: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
+        if arg.len() == 0u64 {
+            eprint("bldiff: grammar install needs a grammar name or local directory")
+            return 2
+        }
+        let root = grammar_cache_root()
+        let .Some(cache_root) = root else {
+            eprint("bldiff: no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
+            return 2
+        }
+        let outcome = grammar_install(arg, cache_root.clone())
+        if !outcome.ok {
+            eprint("bldiff: ${outcome.error}")
+            if outcome.installed.len() > 0u64 {
+                eprint("bldiff: installed before failure: ${std.text.join(outcome.installed, ", ")}")
+            }
+            return 1
+        }
+        write_out("installed ${std.text.join(outcome.installed, ", ")} into ${cache_root}\n")
+        return 0
+    }
+    if sub == "remove" {
+        let name: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
+        if name.len() == 0u64 {
+            eprint("bldiff: grammar remove needs a grammar name")
+            return 2
+        }
+        let root = grammar_cache_root()
+        let .Some(cache_root) = root else {
+            eprint("bldiff: no grammar cache directory")
+            return 2
+        }
+        let (ok, msg) = grammar_remove(cache_root, name)
+        if !ok {
+            eprint("bldiff: ${msg}")
+            return 1
+        }
+        write_out("${msg}\n")
+        return 0
+    }
+    if sub == "doctor" {
+        match grammar_cache_root() {
+            .Some(root) => write_out("cache: ${root}\n"),
+            .None => write_out("cache: (unset — set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)\n"),
+        }
+        let cc: str = default_cc()
+        let have_cc: bool = command_available(cc.clone())
+        if have_cc {
+            write_out("compiler: ${cc} (found)\n")
+        } else {
+            write_out("compiler: ${cc} (missing — install Clang/GCC or set CC; built-in anchors still work)\n")
+        }
+        let have_git: bool = command_available("git".clone())
+        if have_git {
+            write_out("git: found (needed only for installing known grammars by name)\n")
+        } else {
+            write_out("git: missing (known-name grammar installs need git; local directories still work)\n")
+        }
+        match grammar_cache_root() {
+            .Some(root) => {
+                let grammars = installed_grammars(root.clone())
+                if grammars.len() == 0u64 {
+                    write_out("grammars: none installed (using built-in structural anchors)\n")
+                } else {
+                    write_out("grammars: ${grammars.len()} installed\n")
+                    for g in grammars {
+                        let plugin = grammar_plugin_path(root.clone(), g.name.clone())
+                        let present: bool = try { std.sys.Fs.exists(plugin)? } catch { _ => false }
+                        if present {
+                            write_out("  ${g.name}: plugin ok (${g.symbol})\n")
+                        } else {
+                            write_out("  ${g.name}: plugin missing; falls back to built-in anchors\n")
+                        }
+                    }
+                }
+            },
+            .None => write_out("grammars: none\n"),
+        }
+        return 0
+    }
+    eprint("bldiff: unknown grammar command '${sub}' (try 'bldiff grammar --help')")
+    2
 }
 
 fn cwd() -> str needs { std.sys.Env } { std.sys.Env.var("PWD") ?? "." }
@@ -171,6 +302,11 @@ fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.F
         write_out(skill_text())
         return 0
     }
+    if verb == "grammar" {
+        let rest: Vec<str> = []
+        for i in 1..args.len() { rest.push(args[i].clone()) }
+        return run_grammar(rest)
+    }
     let pair = find_repo()
     let .Some(rp) = pair else {
         eprint("bldiff: not inside a git repository")
@@ -235,7 +371,7 @@ fn tui_config() -> tui.RunConfig {
 
 fn dark_theme() -> ui.tokens.Theme { ui.tokens.Theme.Dark }
 
-fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup } {
+fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup, TsPluginSys } {
     let pair = find_repo()
     let .Some(rp) = pair else {
         eprint("bldiff: not inside a git repository")
@@ -382,6 +518,7 @@ pub fn main() -> u8 {
         terminal.TermWakeCtlSys,
         std.os.Libc,
         std.os.ExitCleanup,
+        TsPluginSys,
     } {
         let raw: Vec<str> = std.os.args()
         let forced: Option<str> = .None

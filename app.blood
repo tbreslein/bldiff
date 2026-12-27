@@ -166,7 +166,7 @@ pub struct Ui {
     pub pal: Palette,
 }
 
-pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette) -> Ui needs { std.sys.Fs } {
+pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette) -> Ui needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     let ui = Ui {
         root: root.clone(),
         git_dir: git_dir.clone(),
@@ -215,7 +215,7 @@ fn set_status(mut ui: Ui, text: str) {
     ui.status = text.clone()
 }
 
-pub fn reload(mut ui: Ui) needs { std.sys.Fs } {
+pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     let loaded: Option<Review> = try load_review(ui.root, ui.scope.clone())
     match loaded {
         .Some(rv) => {
@@ -1586,7 +1586,7 @@ fn start_ref_picker(mut ui: Ui, mode: ScopeMode, first: str, stage_b: bool) need
     }
 }
 
-fn finish_scope(mut ui: Ui, move scope: Scope) needs { std.sys.Fs } {
+fn finish_scope(mut ui: Ui, move scope: Scope) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     ui.picker = .None
     ui.scope = scope
     ui.cursor = 0u64
@@ -1603,7 +1603,7 @@ fn finish_scope(mut ui: Ui, move scope: Scope) needs { std.sys.Fs } {
     reload(mut ui)
 }
 
-fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let p = match ui.picker { .Some(p) => p.clone(), .None => return Outcome.Stay }
     if p.shown.len() == 0u64 || p.sel >= p.shown.len() { ui.picker = .None; return Outcome.Stay }
     let item = p.items[p.shown[p.sel]]
@@ -1678,7 +1678,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
     Outcome.Stay
 }
 
-fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
     let p = match move ui.picker { .Some(p) => p, .None => { ui.picker = .None; return Outcome.Stay } }
     let n: u64 = p.shown.len()
@@ -1910,7 +1910,7 @@ fn open_keybind_list(mut ui: Ui) {
     open_picker(mut ui, PickKind.Keybinds, "Keybinds", items, ScopeMode.Uncommitted, "")
 }
 
-fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     if ui.pending_clear && id != "clear_state" {
         ui.pending_clear = false
         set_status(mut ui, "")
@@ -1999,7 +1999,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
     Outcome.Stay
 }
 
-fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let to_run: Vec<str> = ui.keymap[idx].commands.clone()
     for c in to_run {
         if run_command(mut ui, c) is Outcome.Quit { return Outcome.Quit }
@@ -2007,7 +2007,7 @@ fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Cloc
     Outcome.Stay
 }
 
-fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let chord = KeyChord { code, mods: mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT) }
     let seq: Vec<KeyChord> = []
     for k in ui.pending_keys { seq.push(k) }
@@ -2038,7 +2038,7 @@ fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs,
     Outcome.Stay
 }
 
-pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
     if ui.picker is .Some(_) { return handle_picker(mut ui, code, mods, kind) }
     if ui.input is .Some(_) { handle_composer(mut ui, code, mods, kind); return Outcome.Stay }

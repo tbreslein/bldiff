@@ -30,6 +30,8 @@ Works today:
   optional semantic anchor (enclosing function/class/definition) and relocate
   inside it before falling back to quoted lines; stale comments stay visible
   in a bottom section with their location and quote, and are skipped by send.
+  Semantic anchors use optional tree-sitter grammar plugins when installed
+  and fall back to a built-in structural scanner otherwise.
 - Forge sinks: =bldiff submit [--gh|--glab|--tangled]= checks CLI auth,
   remembers the chosen forge in =.git/bldiff/forge=, asks first-time/review
   state/review comment, and posts pending sealed submissions through =gh=,
@@ -51,13 +53,15 @@ Works today:
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
   and an example config.
 
-Semantic anchors cover common brace languages (TypeScript/JavaScript, Rust,
-Go, C/C++, Java/Kotlin/Swift/C#/PHP/Scala/Dart/Zig, Blood) and Python
-functions/classes. Unsupported file types, top-level lines, parse failures,
-renamed/removed symbols, and ranges that span nodes fall back to quote
-relocation. Blood 0.0.25's =pkg/tree_sitter= ships no pre-extracted grammar
-tables, so the current extractor is a small dependency-free structural scanner
-behind a parser-agnostic anchor schema (see DESIGN §4).
+Semantic anchors work out of the box with a built-in structural scanner for
+common brace languages (TypeScript/JavaScript, Rust, Go, C/C++, Java/Kotlin/
+Swift/C#/PHP/Scala/Dart/Zig, Blood) and Python functions/classes. Optional
+tree-sitter grammar plugins can be installed with =bldiff grammar install
+<name|dir>= to parse the official ASTs instead; they are cached outside the
+repo, loaded at runtime, and any missing/corrupt plugin or parse failure falls
+back to the built-in scanner and quote relocation. Unsupported file types,
+top-level lines, renamed/removed symbols, and ranges that span nodes fall back
+to quote relocation (see DESIGN §4).
 
 Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments cannot
 be re-anchored manually yet, sealed comments are immutable (drafts can be
@@ -68,8 +72,10 @@ failure.
 * Requirements
 
 - Nix with flakes (recommended). [[file:flake.nix][flake.nix]] pins the Blood
-  0.0.25 toolchain and a dev shell with git/curl.
+  0.0.25 toolchain and a dev shell with git/curl/Clang.
 - Or Blood 0.0.25 on your PATH with Clang 16+ for native builds.
+- A C compiler (=cc= or =$CC=) for the optional grammar compiler; =git= only
+  for installing known grammar names. Neither is needed at TUI runtime.
 - A git repository to review.
 
 * Build
@@ -97,6 +103,10 @@ bldiff next                   move the running TUI to the next changed file
 bldiff wait [--json]          print the next sealed submission (blocks)
 bldiff submit [--gh|--glab|--tangled]  post the next sealed submission to a forge
 bldiff skill                   print the agent skill in markdown
+bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin
+bldiff grammar list            list installed grammar plugins
+bldiff grammar remove <name>   remove an installed grammar plugin
+bldiff grammar doctor          check compiler/git/cache and installed plugins
 bldiff --help | --version
 #+end_src
 
@@ -112,8 +122,8 @@ The loop:
    (or =--json=): it applies each =[todo]= and answers each =[question]=
    without changing code for it. Re-running =wait= blocks again.
 5. The agent edits again; bldiff shows a dirty badge. =r= reloads and
-   relocates comments inside their enclosing semantic node when possible,
-   otherwise by their quoted lines.
+   relocates comments inside their enclosing semantic node (tree-sitter plugin
+   or built-in scanner) when possible, otherwise by their quoted lines.
 6. Optionally, =bldiff submit= posts the next pending sealed submission to
    the configured forge PR/MR (asking for the forge on first use, and for a
    review state/comment on GitHub/GitLab).
@@ -197,6 +207,50 @@ open a second picker:
 | HEAD vs branch | merge-base(HEAD, branch) → branch |
 | Branch A vs B | merge-base(A, B) → B |
 | My / reviewed / any pull request | merge-base(target, source) → source |
+
+** Grammar plugins (tree-sitter)
+
+Optional: install a grammar to parse files with the official tree-sitter AST.
+The TUI never requires any grammar or external tool; when none is available,
+the built-in structural scanner and quote fallback keep working.
+
+=known names= (pinned to official grammar tags; needs =git= and a C compiler):
+
+- =typescript= (installs =typescript= and =tsx=), =javascript=, =python=,
+  =rust=, =go=, =c=, =blood=.
+
+#+begin_src sh
+bldiff grammar install python          # clone pinned grammar + compile plugin
+bldiff grammar install ./my-grammar    # local grammar directory
+bldiff grammar list
+bldiff grammar doctor                  # check compiler/git/cache/plugins
+bldiff grammar remove python
+#+end_src
+
+- A local grammar directory needs =tree-sitter.json= (with =name= and
+  =file-types=) and generated =src/parser.c= plus =src/tree_sitter/parser.h=;
+  official repos ship these. Optional external scanners =src/scanner.c=,
+  =src/scanner.cc= or =src/scanner.cpp= are compiled in (=CXX= for C++).
+  Source-only grammar checkouts need =tree-sitter generate= run first.
+- Grammar plugins are compiled into shared libraries (only the generated
+  parser/scanner, ~tens of KB) with =$CC= (default =cc=; =$CXX= for C++).
+  bldiff itself vendors the tree-sitter C runtime and a small bridge; the
+  plugin is loaded when a review is loaded and returns a compact node stream.
+- Cache location: =$BLDIFF_GRAMMAR_DIR= if set, else
+  =$XDG_DATA_HOME/bldiff/grammars=, else =~/.local/share/bldiff/grammars=.
+  Each grammar has its own directory with =plugin.so= (or =.dylib= on macOS)
+  and =meta.json= (=name=, =symbol=, =file_types=, =source=).
+- Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
+  mismatch, parse error, or unmatched extension all fall back silently to the
+  built-in structural scanner and quote relocation. Install/compile failures
+  print a clear CLI error; =grammar doctor= reports missing =git=/=cc=.
+- Grammar plugins are native code. Install only trusted local grammars or the
+  pinned known repos; =install= does not auto-download on file open.
+
+Built-in structural scanner languages: TypeScript/JavaScript (ts/tsx/js/jsx/
+mjs/cjs), Rust, Go, C/C++, Java/Kotlin, Swift, C#, PHP, Scala, Dart, Zig,
+Blood, and Python. Installed grammars can extend coverage to any file type
+listed in their manifest (e.g. =mini= fixture in tests).
 
 * Configuration
 
@@ -326,7 +380,10 @@ Everything is local to the checkout, inside the worktree's git dir
   (=agent= today; =gh=, =glab=, =tangled= for forge submission).
 
 The control socket lives at =$TMPDIR/bldiff/<hash-of-git-dir>.sock= (kept
-out of =.git/= because of the short Unix socket path limit).
+out of =.git/= because of the short Unix socket path limit). Tree-sitter
+grammar plugins are machine/global, not branch state: they live under
+=$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= /
+=~/.local/share/bldiff/grammars=.
 
 * Development
 
@@ -341,7 +398,9 @@ The suite covers markdown rendering, JSON round-trips (including old comment
 JSON without semantic fields), submission sealing and consumer cursors, git
 scope loading against a temporary repository, semantic-anchor capture/relocation
 (shifted lines, renamed symbols, old/new sides, ranges, Python, unsupported
-types, parse failures) with quote fallback, wrapping/caret placement, search
+types, parse failures) with quote fallback, grammar manifest/install/remove,
+fixture plugin compile/parse/enrichment, corrupt/missing plugin fallback, and
+missing compiler/source errors, wrapping/caret placement, search
 and navigation prefixes,
 comment-box selection, draft edit/delete/clear, stale-comment visibility and
 send skipping, centering, configurable
@@ -357,6 +416,10 @@ headlessly through =Ui=.
 |------+------|
 | =model.blood= | comment/submission types, semantic anchor schema, markdown renderer |
 | =anchor.blood= | per-file snapshots, structural definition scanner, semantic relocation |
+| =grammar.blood= | grammar cache/manifest, local compiler install, known names, review enrichment |
+| =ts_plugin.blood= | tree-sitter bridge FFI, node blob decode, definition extraction |
+| =ffi/ts_shim.c= | C bridge: dlopen grammar plugin, parse, emit compact node blob |
+| =vendor/tree-sitter/= | vendored tree-sitter v0.27.1 C runtime + license (MIT/ICU) |
 | =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
