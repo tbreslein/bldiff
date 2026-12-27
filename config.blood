@@ -359,6 +359,8 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                 }
             } else if key == "git" {
                 s.git = unquote(val.clone())
+            } else if key == "tree_sitter" || key == "tree-sitter" {
+                s.tree_sitter = unquote(val.clone())
             } else if key == "cc" {
                 s.cc = unquote(val.clone())
             } else if key == "cxx" {

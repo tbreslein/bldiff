@@ -37,7 +37,7 @@ fn grammar_usage() -> str {
     s.push("\n")
     s.push("Installed grammars live in $$BLDIFF_GRAMMAR_DIR, $$XDG_DATA_HOME/bldiff/grammars,\n")
     s.push("or ~/.local/share/bldiff/grammars. Config: [treesitter] enabled, auto_install,\n")
-    s.push("auto_update ([] off / \"all_installed\" / list), ask_install, git, cc, cxx;\n")
+    s.push("auto_update ([] off / \"all_installed\" / list), ask_install, git, tree_sitter, cc, cxx;\n")
     s.push("[grammars.<name>] source, path, ref, types.\n")
     s.push("Missing grammars/tools never break the TUI: bldiff falls back to its built-in\n")
     s.push("structural scanner and quote anchors.\n")
@@ -175,6 +175,13 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
             write_out("git: ${git_cmd} (found; needed only for installing grammars by URL/name)\n")
         } else {
             write_out("git: ${git_cmd} (missing — URL/known-name installs need git; local paths still work)\n")
+        }
+        let ts_cmd: str = grammar_tree_sitter_cmd(tools.clone())
+        let have_ts: bool = command_available(ts_cmd.clone())
+        if have_ts {
+            write_out("tree-sitter: ${ts_cmd} (found; only needed to auto-generate source-only grammars)\n")
+        } else {
+            write_out("tree-sitter: ${ts_cmd} (missing — source-only grammars need tree-sitter generate or set [treesitter] tree_sitter)\n")
         }
         match grammar_cache_root() {
             .Some(root) => {

@@ -35,8 +35,9 @@ auto_update = []
 # Ask before installing a configured grammar when a review file needs it.
 ask_install = false
 # Runtime tool paths; empty means auto-discover ($CC/BLOOD_CC or cc/clang/gcc,
-# $CXX or c++/clang++/g++, and git on PATH).
+# $CXX or c++/clang++/g++, and git/tree-sitter on PATH).
 git = ""
+tree_sitter = ""
 cc = ""
 cxx = ""
 

@@ -376,6 +376,58 @@ test "grammar update rebuilds installed grammars and reports errors" {
     }
 }
 
+test "source-only grammar auto-generates in a temp copy via tree-sitter CLI" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-gen")?
+        defer t.close_quiet()
+        let base = t.path()
+        grammar_copy_text("tests/fixtures/mini-grammar/src/parser.c", std.path.join(base.clone(), "fixture-parser.c"))
+        grammar_copy_text("tests/fixtures/mini-grammar/src/tree_sitter/parser.h", std.path.join(base.clone(), "fixture-parser.h"))
+        let fake_ts = std.path.join(base.clone(), "fake-tree-sitter")
+        let script = "#!/bin/sh\nif [ \"$$1\" != \"generate\" ]; then exit 2; fi\ndir=\"$$(dirname \"$$0\")\"\nmkdir -p src/tree_sitter || exit 1\ncp \"$$dir/fixture-parser.c\" src/parser.c || exit 1\ncp \"$$dir/fixture-parser.h\" src/tree_sitter/parser.h || exit 1\n"
+        try { std.sys.write_text(fake_ts.clone(), script)? } catch { _ => assert false }
+        let chmod_run = grammar_run_cmd("", ["chmod".clone(), "+x".clone(), fake_ts.clone()])
+        assert chmod_run.ok
+        let source_only = std.path.join(base.clone(), "source-only")
+        try { std.sys.Fs.make_dir_all(source_only.clone())? } catch { _ => assert false }
+        grammar_copy_text("tests/fixtures/mini-grammar/grammar.js", std.path.join(source_only.clone(), "grammar.js"))
+        grammar_copy_text("tests/fixtures/mini-grammar/tree-sitter.json", std.path.join(source_only.clone(), "tree-sitter.json"))
+        let settings = GrammarSettings {
+            tree_sitter: fake_ts.clone(),
+            sources: [GrammarSourceConfig {
+                name: "mini".clone(),
+                source: source_only.clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        let cache = std.path.join(base.clone(), "cache")
+        let outcome = grammar_install_with("mini".clone(), cache.clone(), settings.clone())
+        assert outcome.ok && outcome.installed == ["mini".clone()]
+        assert try { std.sys.Fs.exists(grammar_plugin_path(cache.clone(), "mini".clone()))? } catch { _ => false }
+        // Generation happened in a temp copy; the user's source checkout stays untouched.
+        assert !(try { std.sys.Fs.exists(std.path.join(source_only.clone(), "src/parser.c"))? } catch { _ => true })
+        let parsed = parse_with_plugin(grammar_plugin_path(cache.clone(), "mini".clone()), "tree_sitter_mini".clone(), "fn add {\n  x;\n}\n")
+        assert parsed.ok && !parsed.has_error && parsed.nodes.len() > 0u64
+
+        // Missing tree-sitter CLI reports a clear error and installs nothing.
+        let missing_ts = std.path.join(base.clone(), "no-such-tree-sitter")
+        let bad_settings = GrammarSettings {
+            tree_sitter: missing_ts.clone(),
+            sources: [GrammarSourceConfig {
+                name: "mini".clone(),
+                source: source_only.clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        let cache_bad = std.path.join(base.clone(), "cache-bad")
+        let bad = grammar_install_with("mini".clone(), cache_bad.clone(), bad_settings)
+        assert !bad.ok && bad.error.contains("no-such-tree-sitter") && bad.error.contains("not found")
+        assert !(try { std.sys.Fs.exists(grammar_plugin_path(cache_bad, "mini".clone()))? } catch { _ => false })
+    }
+}
+
 test "grammar install reports missing sources and compile failures gracefully" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let t = std.test.TempDir.with_prefix("bldiff-grammar-bad")?

@@ -1,14 +1,13 @@
-# bldiff handoff — next task: manual re-anchoring for stale comments
+# bldiff handoff — post re-anchoring and grammar follow-up
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
 (pinned at **0.0.25** via flake + `package.lock`). The repo is at
-`/Users/tommy/Projects/bldiff` on `main`, HEAD includes the tree-sitter grammar
-plugin work plus background grammar progress jobs (not pushed; tag `v0.2.1`
-predates forge/thread/skill/semantic-anchor/grammar work; `package.blood`
-version is still `0.2.1`). Leave pre-existing user edits uncommitted:
-`app.blood` `// heyho`, `main.blood` extra blank lines in `usage`/
-`grammar_usage`, and `example-config/bldiff.toml` `auto_install = ["blood"]`.
+`/Users/tommy/Projects/bldiff` on `main`; HEAD includes the tree-sitter grammar
+plugin work, background grammar progress jobs, manual stale-draft re-anchoring,
+source-only grammar auto-generation, and plugin-handle caching (not pushed;
+tag `v0.2.1` predates forge/thread/skill/semantic-anchor/grammar work;
+`package.blood` version is still `0.2.1`).
 
 Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
 quotes + C semantic anchors + tree-sitter grammar plugins), §8 (TUI), §9
@@ -42,7 +41,10 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   `installed_grammars`,
   `enrich_review_grammars` (parses old/new snapshots with matching plugin and
   merges defs into `FileContext`), `GrammarSettings`/`GrammarTools`/
-  `GrammarSourceConfig`, `grammar_install_dir_tools`, `grammar_install_named_tools`
+  `GrammarSourceConfig` (tool overrides include `git`, `tree_sitter`, `cc`,
+  `cxx`; `tree_sitter` CLI auto-generates source-only grammar directories in a
+  temp copy when `grammar.js` exists and parser files are missing),
+  `grammar_install_dir_tools`, `grammar_install_named_tools`
   (pinned known table with file-type hints: typescript=`v0.23.2` → builds
   typescript + tsx; javascript=`v0.23.1`; python=`v0.23.6`; rust=`v0.23.2`;
   go=`v0.23.4`; c=`v0.24.1`; cpp=`v0.23.4`; blood=`main`; yaml=`v0.7.2`;
@@ -59,10 +61,12 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   `grammar_remove`, `grammar_run_cmd`/`grammar_git_cmd`/`grammar_cc_cmd`/
   `grammar_cxx_cmd`/`default_cc`/`command_available`.
 - `ffi/ts_shim.c` — C bridge compiled into bldiff: `dlopen`s a grammar plugin,
-  resolves `tree_sitter_<name>()`, uses vendored tree-sitter runtime to parse,
-  emits compact `"BTS1"` node blob (40-byte records + string pool) + error
-  handle; Blood reads/copies/frees via scalar/copy FFI calls (no `@indirect`,
-  no `std.Unsafe`). Plugin load/parse errors are returned as data, never traps.
+  resolves `tree_sitter_<name>()`, caches loaded handles by path/symbol +
+  file mtime/size stamp (invalidates and reloads changed plugins), uses
+  vendored tree-sitter runtime to parse, emits compact `"BTS1"` node blob
+  (40-byte records + string pool) + error handle; Blood reads/copies/frees via
+  scalar/copy FFI calls (no `@indirect`, no `std.Unsafe`). Plugin load/parse
+  errors are returned as data, never traps.
 - `vendor/tree-sitter/` — vendored tree-sitter **v0.27.1** C runtime
   (`lib/src/lib.c`, `lib/include/tree_sitter/api.h`, unicode/wasm support
   files) + MIT/ICU licenses. Compiled into bldiff via `package.blood`'s
@@ -84,7 +88,7 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `config.blood` + `config_tests.blood` — TOML-subset config: `[colors]`,
   `[keys]`, `[ui]`, `[treesitter]` (`enabled` default true, `auto_install`,
   `auto_update` default `[]` off / `"all_installed"` / list,
-  `ask_install` default false, `git`/`cc`/`cxx` paths), and
+  `ask_install` default false, `git`/`tree_sitter`/`cc`/`cxx` paths), and
   `[grammars.<name>]` (`source` repo URL/local path, `path`, `ref`, `types`).
   `parse_grammar_settings` + `grammar_section_names`; example-config drift
   test covers all builtin grammar names.
@@ -104,8 +108,13 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   status before reload (suppressing `ask_install` while busy). `reload` uses
   `load_review_with(..., ui.grammar.enabled)` and calls `maybe_ask_grammar`
   (yes/no `PickKind.GrammarInstall` prompt; skip recorded in
-  `grammar_prompts`). `start_grammar_job` queues install/update/update_all
-  work (`grammar_job`, `grammar_busy`, `grammar_frame`) and refuses overlap.
+  `grammar_prompts`). `A` (`reanchor_stale`) starts manual stale-draft
+  re-anchoring: select a stale draft, `A`, move to a live row/range (`v`),
+  `Enter` confirms (updates file/side/lines/quote/anchor, persists, clears
+  stale status), `Esc` cancels; sealed/live comments are refused and unrelated
+  commands are blocked while re-anchoring. `start_grammar_job` queues
+  install/update/update_all work (`grammar_job`, `grammar_busy`,
+  `grammar_frame`) and refuses overlap.
   Command palette has unbound `install_grammar` (`Install grammar`) opening
   `PickKind.GrammarCatalog` with all known upstreams and cursor file's
   language first; `update_grammar` opens `PickKind.GrammarUpdateCatalog`
@@ -130,8 +139,9 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   stdout/stderr), polls via `wait_within(0)` each loop while repainting the
   spinner, finishes via `finish_grammar_job`, and aborts an active child on
   exit. `grammar` commands load config (forced, else repo root or cwd) and use
-  configured tools/sources; `doctor` shows resolved configured git/compiler
-  paths. `grammar` commands work outside a git repo and never need the TUI.
+  configured tools/sources; `doctor` shows resolved configured
+  git/tree-sitter/compiler paths. `grammar` commands work outside a git repo
+  and never need the TUI.
 - `example-config/bldiff.toml` — palette + reply_indent + `[treesitter]`
   defaults + all builtin `[grammars.<name>]` sources + full default keymap.
 
@@ -140,7 +150,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 67 tests, all pass
+blood test           # 70 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -171,8 +181,10 @@ Known behavior / constraints:
   CLI install failures return readable errors; `grammar doctor` reports missing
   `cc`/`git`/plugin files.
 - Known grammar repos ship generated `src/parser.c` + `src/tree_sitter/parser.h`;
-  no tree-sitter CLI is invoked. Source-only local dirs need `tree-sitter
-  generate` run by the user first. `tree-sitter.json` entries with
+  source-only local dirs with `grammar.js` auto-run `tree-sitter generate` in a
+  temp copy when the CLI is available (`[treesitter] tree_sitter` or PATH);
+  otherwise install reports the missing parser files and does not touch the
+  source tree. Requested `tree-sitter.json` entries with
   `content-regex` or no file-types are skipped (TypeScript's `flow`, markdown's
   `markdown_inline`). zsh/fish/org use legacy `package.json` metadata (fish's
   `tree-sitter` array; zsh/org inferred from `name`). Local grammar names must
@@ -187,7 +199,10 @@ Known behavior / constraints:
   fallback, unknown grammar names, and the known registry/aliases. Grammar
   progress tests cover queued catalog/update and ask-install jobs, spinner
   status changes, sync install/update completion, and deferred startup auto
-  with ask-prompt suppression.
+  with ask-prompt suppression. Re-anchoring tests cover row/range updates,
+  persisted semantic anchors, cancel, blocked commands, and live/sealed
+  refusal; grammar tests cover source-only auto-generation in a temp copy and
+  plugin cache invalidation on a changed/corrupt plugin file.
 - Background grammar progress needs a real TTY to exercise end-to-end; tests
   cover queueing/spinner/headless execution and CLI `grammar auto` was checked
   directly. The child invocation relies on `std.sys.Process.self_path()`, so
@@ -200,38 +215,17 @@ Known behavior / constraints:
   grammars (cpp/bash/zsh/fish/lua) produced function/class defs; config/markup
   parsed cleanly but currently yield no definitions (quote-only anchors).
 
-## Next task: manual re-anchoring for stale comments
+## Completed recently
 
-Goal (DESIGN §9 Next, §11 open stale-comments note, §12 gaps): let the user
-re-anchor a selected stale draft from the TUI to the current diff row or range
-instead of delete + recreate.
+- Manual stale-draft re-anchoring (`A`/`reanchor_stale`, row/range capture with
+  `selection_target`, persisted quote/anchor rewrite, cancel and sealed/live
+  refusal; docs and tests updated).
+- Grammar follow-up: source-only grammars with `grammar.js` auto-run
+  `tree-sitter generate` in a temp copy via `[treesitter] tree_sitter`/PATH;
+  plugin handles in `ffi/ts_shim.c` are cached by path/symbol + file stamp so
+  repeated parses avoid `dlopen`/`dlclose` while changed plugin files reload.
 
-Current stale behavior:
-
-- `relocate_all` sets `ui.comment_rows[i] = NO_ROW` when `relocate` returns
-  `.None`; stale comments render in bottom `stale comments` section, selectable
-  via `cursor_comment`; stale drafts can be edited (`Enter`) / deleted (`x`);
-  `s` skips them via `stale_ids` to `seal_drafts`; sealed stale comments stay
-  immutable.
-- To re-anchor: take a selected stale draft, then a live diff row/range (can
-  reuse `visual` range select or add a "press key on stale then pick live
-  row/range" flow); update `Comment` fields `file`, `side`, `start_line`,
-  `end_line`, `quote` (raw anchored line texts without diff prefix), `anchor`
-  via `capture_anchor_for` for current review (may be `.None`), keep `id`,
-  `kind`, `body`, `sealed` policy. Update `comment_rows`, persist, set status.
-- Decide/document key binding and sealed policy. Recommendation: stale drafts
-  only; sealed comments remain immutable unless a deliberate decision changes
-  it. Add command/key to `keys.blood` registry + default keymap AND
-  `example-config/bldiff.toml` (tests enforce mirror); update README/DESIGN.
-- Tests headless in `app_tests.blood`: stale state + review, select stale,
-  re-anchor to live row and to range, assert file/side/lines/quote/anchor
-  updated + `comment_rows` live + persisted; cancel/Esc path; sealed refusal;
-  old-side/multi-file if supported. Keep stale send-skip tests green.
-- Note new `on_key` / app helper roots need `SystemEnv` + `TsPluginSys` in test
-  `provide` blocks; new helpers must declare `needs` if they call app roots
-  (which pull `std.sys.Fs`, `std.sys.Env`, `TsPluginSys`).
-
-## Backlog after manual re-anchoring
+## Next task: pick from the remaining backlog
 
 In rough priority order (details in DESIGN §9, §11, §12, §13):
 
@@ -240,12 +234,9 @@ In rough priority order (details in DESIGN §9, §11, §12, §13):
 2. Forge refinements: retry-idempotent GitLab posting, thread resolve/unresolve,
    choosing among multiple own comments in a thread, richer Tangled support if
    its CLI/API exposes inline/threaded comments.
-3. Grammar follow-ups: optional auto `tree-sitter generate` fallback for
-   source-only dirs, prebuilt plugin downloads/registry, C++ scanner testing,
-   more built-in known grammars/tags, plugin cache/ABI checks, avoid repeated
-   `dlopen` per snapshot (currently each parse dlopens/closes plugin; single
-   threaded), and tree-sitter syntax highlighting/structural movement using the
-   same bridge/node stream.
+3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, C++
+   scanner fixture/testing, more built-in known grammars/tags, and tree-sitter
+   syntax highlighting/structural movement using the same bridge/node stream.
 4. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
    collapsible files/hunks; review-progress sidebar with hunk/file reviewed
    marks; sticky file context in header; read-only LSP last.

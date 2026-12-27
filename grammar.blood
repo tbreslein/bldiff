@@ -45,6 +45,7 @@ pub struct GrammarSourceConfig {
 @derive(std.Eq, std.Show)
 pub struct GrammarTools {
     pub git: str = ""
+    pub tree_sitter: str = ""
     pub cc: str = ""
     pub cxx: str = ""
 }
@@ -60,6 +61,7 @@ pub struct GrammarSettings {
     pub auto_update: Vec<str> = []
     pub ask_install: bool = false
     pub git: str = ""
+    pub tree_sitter: str = ""
     pub cc: str = ""
     pub cxx: str = ""
     pub sources: Vec<GrammarSourceConfig> = []
@@ -68,7 +70,7 @@ pub struct GrammarSettings {
 pub fn default_grammar_settings() -> GrammarSettings { GrammarSettings {} }
 
 pub fn GrammarSettings.tools(s: GrammarSettings) -> GrammarTools {
-    GrammarTools { git: s.git.clone(), cc: s.cc.clone(), cxx: s.cxx.clone() }
+    GrammarTools { git: s.git.clone(), tree_sitter: s.tree_sitter.clone(), cc: s.cc.clone(), cxx: s.cxx.clone() }
 }
 
 pub fn GrammarSettings.source_for(s: GrammarSettings, name: str) -> Option<GrammarSourceConfig> {
@@ -429,6 +431,11 @@ pub fn grammar_git_cmd(tools: GrammarTools) -> str {
     if t.len() > 0u64 { t } else { "git".clone() }
 }
 
+pub fn grammar_tree_sitter_cmd(tools: GrammarTools) -> str {
+    let t = tools.tree_sitter.trim().clone()
+    if t.len() > 0u64 { t } else { "tree-sitter".clone() }
+}
+
 pub fn grammar_cc_cmd(tools: GrammarTools) -> str needs { std.sys.Env, std.sys.Process } {
     let t = tools.cc.trim().clone()
     if t.len() > 0u64 { t } else { default_cc() }
@@ -461,6 +468,51 @@ priv fn combine_rel(base: str, sub: str) -> str {
     "${b}/${s}"
 }
 
+priv fn copy_dir_tree(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let made: bool = try { std.sys.Fs.make_dir_all(to.clone())?; true } catch { _ => false }
+    if !made { return false }
+    let entries = try { std.sys.Fs.list(from.clone())? } catch { _ => return false }
+    for e in entries {
+        if e.name == ".git" { continue }
+        let src = std.path.join(from.clone(), e.name.clone())
+        let dst = std.path.join(to.clone(), e.name.clone())
+        if e.kind is std.sys.FileKind.Dir {
+            if !copy_dir_tree(src, dst) { return false }
+        } else if e.kind is std.sys.FileKind.File {
+            let copied: bool = try {
+                let _ = std.sys.Fs.copy_file(src, dst)?
+                true
+            } catch { _ => false }
+            if !copied { return false }
+        }
+    }
+    true
+}
+
+priv fn prepare_source_only_grammar(entry_dir: str, name: str, tools: GrammarTools) -> (bool, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let tmp = std.path.join(std.sys.temp_dir(), "bldiff-grammar-gen-${name}-${std.sys.Process.pid()}")
+    let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
+    if !copy_dir_tree(entry_dir.clone(), tmp.clone()) {
+        let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
+        return (false, "could not copy grammar source for '${name}' before tree-sitter generate", "")
+    }
+    let ts = grammar_tree_sitter_cmd(tools.clone())
+    let run = grammar_run_cmd(tmp.clone(), [ts.clone(), "generate".clone()])
+    if run.missing {
+        let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
+        return (false, "tree-sitter '${ts}' not found — install tree-sitter-cli, set [treesitter] tree_sitter, or run 'tree-sitter generate' in '${entry_dir}' first", "")
+    }
+    if !run.ok {
+        let detail = first_error_line(run)
+        let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
+        if detail.len() > 0u64 {
+            return (false, "tree-sitter generate for '${name}' failed: ${detail}", "")
+        }
+        return (false, "tree-sitter generate for '${name}' failed", "")
+    }
+    (true, "", tmp)
+}
+
 priv fn build_one_grammar(
     source_dir: str,
     entry: TsGrammarEntry,
@@ -479,12 +531,42 @@ priv fn build_one_grammar(
     let src_dir = std.path.join(entry_dir.clone(), "src")
     let parser_c = std.path.join(src_dir.clone(), "parser.c")
     let parser_h = std.path.join(std.path.join(src_dir.clone(), "tree_sitter"), "parser.h")
-    if !file_exists(parser_c.clone()) {
-        return (false, "missing src/parser.c for '${name}' in '${entry_dir}' (run 'tree-sitter generate')")
+    if file_exists(parser_c.clone()) && file_exists(parser_h.clone()) {
+        return build_one_grammar_ready(entry_dir, entry, cache_root, source_label, tools, origin)
     }
-    if !file_exists(parser_h.clone()) {
+    let grammar_js = std.path.join(entry_dir.clone(), "grammar.js")
+    if !file_exists(grammar_js.clone()) {
+        if !file_exists(parser_c) {
+            return (false, "missing src/parser.c for '${name}' in '${entry_dir}' (run 'tree-sitter generate')")
+        }
         return (false, "missing src/tree_sitter/parser.h for '${name}' in '${entry_dir}' (run 'tree-sitter generate')")
     }
+    let prep = prepare_source_only_grammar(entry_dir.clone(), name.clone(), tools.clone())
+    let (gen_ok, gen_err, gen_dir) = prep
+    if !gen_ok { return (false, gen_err) }
+    let gen_src = std.path.join(gen_dir.clone(), "src")
+    let gen_parser_c = std.path.join(gen_src.clone(), "parser.c")
+    let gen_parser_h = std.path.join(std.path.join(gen_src, "tree_sitter"), "parser.h")
+    if !file_exists(gen_parser_c) || !file_exists(gen_parser_h) {
+        let _ = try { std.sys.Fs.remove_tree(gen_dir)? } catch { _ => () }
+        return (false, "tree-sitter generate for '${name}' did not produce src/parser.c and src/tree_sitter/parser.h")
+    }
+    let result: (bool, str) = build_one_grammar_ready(gen_dir.clone(), entry, cache_root, source_label, tools, origin)
+    let _ = try { std.sys.Fs.remove_tree(gen_dir)? } catch { _ => () }
+    result
+}
+
+priv fn build_one_grammar_ready(
+    work_dir: str,
+    entry: TsGrammarEntry,
+    cache_root: str,
+    source_label: str,
+    tools: GrammarTools,
+    origin: MetaOrigin,
+) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let name = entry.name.clone()
+    let src_dir = std.path.join(work_dir, "src")
+    let parser_c = std.path.join(src_dir.clone(), "parser.c")
     let scanner_c = std.path.join(src_dir.clone(), "scanner.c")
     let scanner_cc = std.path.join(src_dir.clone(), "scanner.cc")
     let scanner_cpp = std.path.join(src_dir.clone(), "scanner.cpp")

@@ -1,10 +1,15 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 /*
  * Thin C bridge between Blood and dynamically loaded tree-sitter grammars.
  *
  * The tree-sitter runtime is linked into bldiff from vendor/tree-sitter; grammar
  * plugins are tiny shared libraries exporting only `tree_sitter_<name>()` (the
- * generated parser.c/scanner.c, no runtime). The shim dlopens a plugin, parses
- * UTF-8 source, and returns a compact little-endian node blob:
+ * generated parser.c/scanner.c, no runtime). The shim dlopens a plugin (caching
+ * loaded handles by path+symbol and file stamp), parses UTF-8 source, and
+ * returns a compact little-endian node blob:
  *
  *   bytes 0..4   "BTS1"
  *   bytes 4..8   node count (u32)
@@ -26,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -38,6 +44,7 @@
 #define MAX_TEXT_BYTES 128u
 #define MAX_WALK_DEPTH 512u
 #define ERR_CAP 512u
+#define MAX_CACHED_PLUGINS 64u
 
 typedef struct {
     uint8_t *data;
@@ -246,6 +253,50 @@ static void result_fail(ParseResult *r, const char *msg) {
     set_err(r->err, msg);
 }
 
+typedef struct {
+    char *path;
+    char *symbol;
+    uint64_t mtime_sec;
+    uint64_t mtime_nsec;
+    uint64_t size;
+    void *handle;
+    const TSLanguage *lang;
+} CachedPlugin;
+
+static CachedPlugin g_cached_plugins[MAX_CACHED_PLUGINS];
+
+static int plugin_file_stamp(const char *path, uint64_t *mtime_sec, uint64_t *mtime_nsec, uint64_t *size) {
+#ifdef _WIN32
+    struct _stat64 st;
+    if (_stat64(path, &st) != 0) return 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return 0;
+#endif
+    // Portable stat fields: modification + status-change time and size detect rebuilt plugins.
+    *mtime_sec = (uint64_t)st.st_mtime;
+    *mtime_nsec = (uint64_t)st.st_ctime;
+    *size = (uint64_t)st.st_size;
+    return 1;
+}
+
+static void plugin_handle_close(void *handle) {
+    if (!handle) return;
+#ifdef _WIN32
+    FreeLibrary((HMODULE)handle);
+#else
+    dlclose(handle);
+#endif
+}
+
+static void cached_plugin_clear(CachedPlugin *entry) {
+    if (!entry) return;
+    plugin_handle_close(entry->handle);
+    free(entry->path);
+    free(entry->symbol);
+    memset(entry, 0, sizeof(*entry));
+}
+
 uint32_t bldiff_ts_abi_version(void) {
     return SHIM_ABI_VERSION;
 }
@@ -273,68 +324,138 @@ uint64_t bldiff_ts_parse(
         return (uint64_t)(uintptr_t)r;
     }
 
+    const TSLanguage *lang = NULL;
+    void *dl = NULL;
+    int cached = 0;
+
+    uint64_t mtime_sec = 0u;
+    uint64_t mtime_nsec = 0u;
+    uint64_t size = 0u;
+    int have_stamp = plugin_file_stamp(path_z, &mtime_sec, &mtime_nsec, &size);
+    int cache_slot = -1;
+    int can_cache = have_stamp ? 1 : 0;
+    if (have_stamp) {
+        for (size_t i = 0; i < MAX_CACHED_PLUGINS; i++) {
+            CachedPlugin *e = &g_cached_plugins[i];
+            if (!e->path) {
+                if (cache_slot < 0) cache_slot = (int)i;
+                continue;
+            }
+            if (strcmp(e->path, path_z) == 0) {
+                if (e->mtime_sec == mtime_sec && e->mtime_nsec == mtime_nsec && e->size == size
+                    && e->symbol && strcmp(e->symbol, sym_z) == 0) {
+                    lang = e->lang;
+                    cached = 1;
+                } else if (e->mtime_sec != mtime_sec || e->mtime_nsec != mtime_nsec || e->size != size) {
+                    cached_plugin_clear(e);
+                    if (cache_slot < 0) cache_slot = (int)i;
+                } else {
+                    can_cache = 0;
+                }
+                break;
+            }
+        }
+        if (!cached && cache_slot < 0) can_cache = 0;
+    }
+
+    if (cached) {
+        free(path_z);
+        free(sym_z);
+    } else {
+        char *cache_path = NULL;
+        char *cache_symbol = NULL;
+        if (can_cache && cache_slot >= 0) {
+            cache_path = dup_cstr((const uint8_t *)path_z, strlen(path_z));
+            cache_symbol = dup_cstr((const uint8_t *)sym_z, strlen(sym_z));
+            if (!cache_path || !cache_symbol) {
+                free(cache_path);
+                free(cache_symbol);
+                cache_path = NULL;
+                cache_symbol = NULL;
+                can_cache = 0;
+            }
+        }
+        void *sym_addr = NULL;
 #ifdef _WIN32
-    HMODULE dl = LoadLibraryA(path_z);
-    if (!dl) {
-        result_fail(r, "could not load grammar plugin");
-        free(path_z);
-        free(sym_z);
-        return (uint64_t)(uintptr_t)r;
-    }
-    FARPROC proc = GetProcAddress(dl, sym_z);
-    if (!proc) {
-        result_fail(r, "grammar plugin does not export the expected language symbol");
-        FreeLibrary(dl);
-        free(path_z);
-        free(sym_z);
-        return (uint64_t)(uintptr_t)r;
-    }
-    void *sym_addr = NULL;
-    memcpy(&sym_addr, &proc, sizeof(sym_addr));
+        dl = (void *)LoadLibraryA(path_z);
+        if (!dl) {
+            result_fail(r, "could not load grammar plugin");
+            free(cache_path);
+            free(cache_symbol);
+            free(path_z);
+            free(sym_z);
+            return (uint64_t)(uintptr_t)r;
+        }
+        FARPROC proc = GetProcAddress((HMODULE)dl, sym_z);
+        if (!proc) {
+            result_fail(r, "grammar plugin does not export the expected language symbol");
+            plugin_handle_close(dl);
+            free(cache_path);
+            free(cache_symbol);
+            free(path_z);
+            free(sym_z);
+            return (uint64_t)(uintptr_t)r;
+        }
+        memcpy(&sym_addr, &proc, sizeof(sym_addr));
 #else
-    dlerror();
-    void *dl = dlopen(path_z, RTLD_NOW | RTLD_LOCAL);
-    if (!dl) {
-        char msg[ERR_CAP];
-        const char *e = dlerror();
-        snprintf(msg, sizeof(msg), "could not load grammar plugin '%s': %s", path_z, e ? e : "dlopen failed");
-        result_fail(r, msg);
-        free(path_z);
-        free(sym_z);
-        return (uint64_t)(uintptr_t)r;
-    }
-    dlerror();
-    void *sym_addr = dlsym(dl, sym_z);
-    const char *de = dlerror();
-    if (de || !sym_addr) {
-        char msg[ERR_CAP];
-        snprintf(msg, sizeof(msg), "grammar plugin '%s' has no symbol '%s'", path_z, sym_z);
-        result_fail(r, msg);
-#ifdef _WIN32
-        FreeLibrary(dl);
-#else
-        dlclose(dl);
-#endif
-        free(path_z);
-        free(sym_z);
-        return (uint64_t)(uintptr_t)r;
-    }
+        dlerror();
+        dl = dlopen(path_z, RTLD_NOW | RTLD_LOCAL);
+        if (!dl) {
+            char msg[ERR_CAP];
+            const char *e = dlerror();
+            snprintf(msg, sizeof(msg), "could not load grammar plugin '%s': %s", path_z, e ? e : "dlopen failed");
+            result_fail(r, msg);
+            free(cache_path);
+            free(cache_symbol);
+            free(path_z);
+            free(sym_z);
+            return (uint64_t)(uintptr_t)r;
+        }
+        dlerror();
+        sym_addr = dlsym(dl, sym_z);
+        const char *de = dlerror();
+        if (de || !sym_addr) {
+            char msg[ERR_CAP];
+            snprintf(msg, sizeof(msg), "grammar plugin '%s' has no symbol '%s'", path_z, sym_z);
+            result_fail(r, msg);
+            plugin_handle_close(dl);
+            free(cache_path);
+            free(cache_symbol);
+            free(path_z);
+            free(sym_z);
+            return (uint64_t)(uintptr_t)r;
+        }
 #endif
 
-    free(path_z);
-    free(sym_z);
-
-    const TSLanguage *(*lang_entry)(void) = NULL;
-    memcpy(&lang_entry, &sym_addr, sizeof(lang_entry));
-    const TSLanguage *lang = lang_entry ? lang_entry() : NULL;
-    if (!lang) {
-        result_fail(r, "grammar language entry returned null");
-#ifdef _WIN32
-        FreeLibrary((HMODULE)dl);
-#else
-        dlclose(dl);
-#endif
-        return (uint64_t)(uintptr_t)r;
+        const TSLanguage *(*lang_entry)(void) = NULL;
+        memcpy(&lang_entry, &sym_addr, sizeof(lang_entry));
+        lang = lang_entry ? lang_entry() : NULL;
+        if (!lang) {
+            result_fail(r, "grammar language entry returned null");
+            plugin_handle_close(dl);
+            free(cache_path);
+            free(cache_symbol);
+            free(path_z);
+            free(sym_z);
+            return (uint64_t)(uintptr_t)r;
+        }
+        if (can_cache && cache_slot >= 0) {
+            CachedPlugin *e = &g_cached_plugins[cache_slot];
+            e->path = cache_path;
+            e->symbol = cache_symbol;
+            e->mtime_sec = mtime_sec;
+            e->mtime_nsec = mtime_nsec;
+            e->size = size;
+            e->handle = dl;
+            e->lang = lang;
+            cached = 1;
+            cache_path = NULL;
+            cache_symbol = NULL;
+        }
+        free(cache_path);
+        free(cache_symbol);
+        free(path_z);
+        free(sym_z);
     }
 
     TSParser *parser = ts_parser_new();
@@ -407,11 +528,7 @@ uint64_t bldiff_ts_parse(
         }
     }
     if (parser) ts_parser_delete(parser);
-#ifdef _WIN32
-    FreeLibrary((HMODULE)dl);
-#else
-    dlclose(dl);
-#endif
+    if (!cached) plugin_handle_close(dl);
     return (uint64_t)(uintptr_t)r;
 }
 

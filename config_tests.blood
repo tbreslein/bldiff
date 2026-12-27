@@ -112,6 +112,7 @@ enabled = false
 auto_install = ["python", "mini"]
 ask_install = true
 git = "/opt/tools/git"
+tree_sitter = "/opt/tools/tree-sitter"
 cc = "/opt/tools/clang"
 cxx = "/opt/tools/clang++"
 
@@ -132,7 +133,8 @@ types = [".Mini", "mini2"]
     assert upd_list.auto_update[0] == "python" && upd_list.auto_update[1] == "mini"
     let upd_off: GrammarSettings = parse_grammar_settings("[treesitter]\nauto_update = []\n")
     assert !upd_off.auto_update_all && upd_off.auto_update.len() == 0u64
-    assert g.git == "/opt/tools/git" && g.cc == "/opt/tools/clang" && g.cxx == "/opt/tools/clang++"
+    assert g.git == "/opt/tools/git" && g.tree_sitter == "/opt/tools/tree-sitter"
+    assert g.cc == "/opt/tools/clang" && g.cxx == "/opt/tools/clang++"
     assert g.sources.len() == 1u64
     assert g.sources[0].name == "mini"
     assert g.sources[0].source == "/tmp/my-grammar"

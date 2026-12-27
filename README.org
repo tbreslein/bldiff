@@ -75,7 +75,8 @@ retry-idempotent after a midway failure.
   0.0.25 toolchain and a dev shell with git/curl/Clang.
 - Or Blood 0.0.25 on your PATH with Clang 16+ for native builds.
 - A C compiler (=cc= or =$CC=) for the optional grammar compiler; =git= only
-  for installing known grammar names. Neither is needed at TUI runtime.
+  for installing known grammar names; =tree-sitter= CLI only to auto-generate
+  source-only grammar checkouts. None are needed at TUI runtime.
 - A git repository to review.
 
 * Build
@@ -256,15 +257,19 @@ bldiff grammar remove python
   =tree-sitter-<name>= package name as used by zsh/fish/org), plus generated
   =src/parser.c= and =src/tree_sitter/parser.h=; official repos ship these.
   Optional external scanners =src/scanner.c=, =src/scanner.cc= or
-  =src/scanner.cpp= are compiled in (=CXX= for C++). Source-only grammar
-  checkouts need =tree-sitter generate= run first. Manifest file-types are
-  normalized to lowercase with leading dots stripped, and extensionless files
-  map by lowercase basename, so =Makefile=/=GNUmakefile= and
-  =.bashrc=/=.bash_profile= match too.
+  =src/scanner.cpp= are compiled in (=CXX= for C++). If parser files are
+  missing but =grammar.js= is present, bldiff copies the grammar to a temp
+  directory and runs =tree-sitter generate= there when the CLI is available
+  (so the source checkout is never modified); without the CLI it reports the
+  missing parser files. Manifest file-types are normalized to lowercase with
+  leading dots stripped, and extensionless files map by lowercase basename, so
+  =Makefile=/=GNUmakefile= and =.bashrc=/=.bash_profile= match too.
 - Grammar plugins are compiled into shared libraries (only the generated
   parser/scanner, ~tens of KB) with =$CC= (default =cc=; =$CXX= for C++).
   bldiff itself vendors the tree-sitter C runtime and a small bridge; the
   plugin is loaded when a review is loaded and returns a compact node stream.
+  Loaded plugin handles are cached per process and reloaded if the plugin file
+  changes on disk (size/mtime stamp).
 - Cache location: =$BLDIFF_GRAMMAR_DIR= if set, else
   =$XDG_DATA_HOME/bldiff/grammars=, else =~/.local/share/bldiff/grammars=.
   Each grammar has its own directory with =plugin.so= (or =.dylib= on macOS)
@@ -278,9 +283,10 @@ bldiff grammar remove python
   missing names in an explicit list are skipped for =auto_install= to add),
   =ask_install = true= (default =false=; asks yes/no in the TUI when a review
   file's extension has a configured fetch but no installed grammar; skipping
-  remembers the choice for the session), and runtime tool paths =git=, =cc=,
-  =cxx= (empty = auto-discover =git=, =$CC=/=BLOOD_CC=/cc/clang/gcc=,
-  =$CXX=/c++/clang++/g++=). Per-grammar =[grammars.<name>] source =
+  remembers the choice for the session), and runtime tool paths =git=,
+  =tree_sitter=, =cc=, =cxx= (empty = auto-discover =git=, =tree-sitter=,
+  =$CC=/=BLOOD_CC=/cc/clang/gcc=, =$CXX=/c++/clang++/g++=). Per-grammar
+  =[grammars.<name>] source =
   "repo-url-or-local-path"=, optional =path = "subdir/in/repo"= (default
   ="."=), =ref = "tag-or-branch"=, and optional =types = ["ext", ...]= drive
   =install=, =auto_install=, and prompts. Startup order is auto_update then
@@ -288,8 +294,8 @@ bldiff grammar remove python
 - Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
   mismatch, parse error, or unmatched extension all fall back silently to the
   built-in structural scanner and quote relocation. Install/compile failures
-  print a clear CLI error; =grammar doctor= reports missing =git=/=cc= (and
-  honors configured tool paths).
+  print a clear CLI error; =grammar doctor= reports missing
+  =git=/=tree-sitter=/=cc= (and honors configured tool paths).
 - =update= rebuilds all installed plugins (or the named ones): it uses the
   current config source/path/ref when =[grammars.<name>]= is configured, else
   the current builtin pin, else the source/path/ref recorded in the plugin's
@@ -375,6 +381,7 @@ auto_install = ["python"]   # installed on TUI startup if missing (default [])
 auto_update = []            # [] off; "all_installed"; or ["python", ...]
 ask_install = false         # ask before installing a configured missing grammar
 git = ""                    # tool path; empty = auto-discover
+tree_sitter = ""            # tree-sitter CLI for source-only grammars; empty = PATH
 cc = ""                     # C compiler path; empty = $CC / cc / clang / gcc
 cxx = ""                    # C++ compiler for C++ scanners
 
@@ -483,8 +490,9 @@ scope loading against a temporary repository, semantic-anchor capture/relocation
 (shifted lines, renamed symbols, old/new sides, ranges, Python, unsupported
 types, parse failures) with quote fallback, grammar manifest/install/remove,
 fixture plugin compile/parse/enrichment, corrupt/missing plugin fallback,
-missing compiler/source errors, configure source/path overrides and tool
-paths, auto-install, ask-install prompt selection, treesitter enabled toggle,
+missing compiler/source errors, source-only grammar auto-generation in a temp
+copy, plugin handle cache invalidation, configure source/path overrides and
+tool paths, auto-install, ask-install prompt selection, treesitter enabled toggle,
 wrapping/caret placement, search and navigation prefixes,
 comment-box selection, draft edit/delete/clear, stale-comment visibility,
 manual re-anchoring (row/range/cancel/refusal) and send skipping, centering, configurable
@@ -502,7 +510,7 @@ headlessly through =Ui=.
 | =anchor.blood= | per-file snapshots, structural definition scanner, semantic relocation |
 | =grammar.blood= | grammar cache/manifest, local compiler install, known names, review enrichment |
 | =ts_plugin.blood= | tree-sitter bridge FFI, node blob decode, definition extraction |
-| =ffi/ts_shim.c= | C bridge: dlopen grammar plugin, parse, emit compact node blob |
+| =ffi/ts_shim.c= | C bridge: cached dlopen grammar plugin, parse, emit compact node blob |
 | =vendor/tree-sitter/= | vendored tree-sitter v0.27.1 C runtime + license (MIT/ICU) |
 | =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
