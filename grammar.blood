@@ -612,6 +612,21 @@ pub fn known_grammar_names() -> str {
     "typescript, javascript, python, rust, go, c, cpp, blood, yaml, toml, makefile, html, css, markdown, org, bash, zsh, fish, lua"
 }
 
+@derive(std.Eq, std.Show)
+pub struct GrammarChoice {
+    pub name: str
+    pub file_types: Vec<str>,
+}
+
+/// Known grammars in picker order, each with its file-type tags.
+pub fn known_grammar_choices() -> Vec<GrammarChoice> {
+    let out: Vec<GrammarChoice> = []
+    for k in known_grammars() {
+        out.push(GrammarChoice { name: k.name.clone(), file_types: k.file_types.clone() })
+    }
+    out
+}
+
 priv fn known_matches(k: KnownGrammar, requested: str) -> bool {
     if k.name == requested { return true }
     if k.name == "cpp" && (requested == "c++" || requested == "cxx") { return true }

@@ -449,6 +449,34 @@ test "command palette runs commands and keybind list shows configured bindings" 
 }
 
 
+test "command palette opens grammar catalog with current file language first" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  src/app.py", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "print(1)", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "src/app.py", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 2u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "install grammar")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.GrammarCatalog
+            assert p.items.len() == known_grammar_choices().len()
+            assert p.items[0].value == "python"
+            assert p.items[0].label.contains("python") && p.items[0].label.contains("py")
+            assert p.sel == 0u64
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+    }
+}
+
 test "picker scroll stays put while moving inside the visible window" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")

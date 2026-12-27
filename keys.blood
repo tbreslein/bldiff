@@ -67,6 +67,7 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("edit_forge_comment", "Edit own PR comment"),
         cmd("command_palette", "Open command palette"),
         cmd("keybind_list", "List configured keybinds"),
+        cmd("install_grammar", "Install grammar"),
     ]
 }
 

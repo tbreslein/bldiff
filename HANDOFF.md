@@ -99,7 +99,10 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   `load_review_with(..., ui.grammar.enabled)` and calls
   `maybe_ask_grammar` (yes/no `PickKind.GrammarInstall` prompt; skip recorded
   in `grammar_prompts`); `choose_picker` installs via `grammar_install_with`
-  and reloads. `open`, `reload`, `on_key`, dispatch helpers and pickers need
+  and reloads. Command palette has unbound `install_grammar` (`Install
+  grammar`) opening `PickKind.GrammarCatalog` with all known upstreams and
+  the cursor file's matching language first; `choose_picker` installs and
+  reloads. `open`, `reload`, `on_key`, dispatch helpers and pickers need
   `{ std.sys.Fs, std.sys.Env, TsPluginSys }` (open also `std.sys.Process`);
   tests provide these plus `SystemEnv` where they call roots. `relocate_all`
   refreshes/fills anchors; stale rows are `NO_ROW`.
@@ -118,7 +121,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 63 tests, all pass
+blood test           # 64 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
