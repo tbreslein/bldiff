@@ -33,15 +33,20 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   `variable_declarator`, C declarator fallback), `merge_defs`.
 - `grammar.blood` + `grammar_tests.blood` — grammar cache/manifest:
   `grammar_cache_root` (`$BLDIFF_GRAMMAR_DIR` → `$XDG_DATA_HOME/bldiff/grammars`
-  → `~/.local/share/bldiff/grammars`), `load_manifest` (`tree-sitter.json`,
-  skips `content-regex` entries), `installed_grammars`,
+  → `~/.local/share/bldiff/grammars`), `load_manifest` (`tree-sitter.json`
+  with nullable `file-types` + legacy `package.json` `tree-sitter`/name
+  fallback, skips `content-regex` and type-less entries, normalizes file-types
+  lowercase/no leading dot, extensionless basename key for Makefile/.bashrc),
+  `installed_grammars`,
   `enrich_review_grammars` (parses old/new snapshots with matching plugin and
   merges defs into `FileContext`), `grammar_install_dir` (compiles
   `src/parser.c` + optional `scanner.c|cc|cpp` with `$CC`/`$CXX` or `cc`/`c++`,
-  `-O2 -fPIC -shared`), `grammar_install_named` (pinned known table:
-  typescript=`v0.23.2` → builds typescript + tsx; javascript=`v0.23.1`;
-  python=`v0.23.6`; rust=`v0.23.2`; go=`v0.23.4`; c=`v0.24.1`;
-  blood=`main`), `grammar_install` (local dir if exists else name),
+  `-O2 -fPIC -shared`), `grammar_install_named` (pinned known table: typescript=`v0.23.2`
+  → builds typescript + tsx; javascript=`v0.23.1`; python=`v0.23.6`;
+  rust=`v0.23.2`; go=`v0.23.4`; c=`v0.24.1`; cpp=`v0.23.4`; blood=`main`;
+  yaml=`v0.7.2`; toml=`v0.7.0`; makefile=`v1.1.1` (grammar make);
+  html=`v0.23.2`; css=`v0.25.0`; markdown=`v0.5.4`; org=`v1.3.2`;
+  bash=`v0.25.1`; zsh=`master`; fish=`3.7.0`; lua=`v0.5.0`), `grammar_install` (local dir if exists else name),
   `grammar_remove`, `grammar_run_cmd`/`default_cc`/`command_available`.
 - `ffi/ts_shim.c` — C bridge compiled into bldiff: `dlopen`s a grammar plugin,
   resolves `tree_sitter_<name>()`, uses vendored tree-sitter runtime to parse,
@@ -116,19 +121,25 @@ Known behavior / constraints:
 - Known grammar repos ship generated `src/parser.c` + `src/tree_sitter/parser.h`;
   no tree-sitter CLI is invoked. Source-only local dirs need `tree-sitter
   generate` run by the user first. `tree-sitter.json` entries with
-  `content-regex` are skipped (TypeScript repo's `flow` entry). Local grammar
-  names must be `[A-Za-z0-9_-]+`; symbol is `tree_sitter_<sanitized>`.
+  `content-regex` or no file-types are skipped (TypeScript's `flow`, markdown's
+  `markdown_inline`). zsh/fish/org use legacy `package.json` metadata (fish's
+  `tree-sitter` array; zsh/org inferred from `name`). Local grammar names must
+  be `[A-Za-z0-9_-]+`; symbol is `tree_sitter_<sanitized>`.
 - Grammar plugins are native code (`dlopen` in-process from trusted cache);
   install is explicit, never auto-fetched on file open. Documented in README
   and DESIGN §4/§11/§12. `package.blood`/`package.lock` deps are unchanged
   (`tui`, `fuzzy`, `git`); `pkg/tree_sitter`/`pkg/grammar` are still not used.
 - Test suite compiles the fixture plugin with the host C compiler (`cc`/`$CC`);
-  tests also exercise missing source, missing `parser.c`, invalid C compile
-  failure, missing/corrupt plugin fallback, and unknown grammar names.
+  tests also exercise manifest legacy/null file-types normalization, missing
+  source, missing `parser.c`, invalid C compile failure, missing/corrupt plugin
+  fallback, unknown grammar names, and the known registry/aliases.
 - Manual verification during implementation: installed/parsed Python,
-  TypeScript (TS + TSX), C, and Blood known grammars with real temp cache;
+  TypeScript (TS + TSX), C, Blood, C++, YAML, TOML, Makefile, HTML, CSS,
+  Markdown, Org, Bash, Zsh, Fish, and Lua grammars with real temp cache;
   C returned a false `int` name before the declarator/type fallback was fixed,
-  Python's `module` root was excluded from namespace definitions.
+  Python's `module` root was excluded from namespace definitions. Code
+  grammars (cpp/bash/zsh/fish/lua) produced function/class defs; config/markup
+  parsed cleanly but currently yield no definitions (quote-only anchors).
 
 ## Next task: manual re-anchoring for stale comments
 

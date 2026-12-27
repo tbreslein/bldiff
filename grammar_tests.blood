@@ -52,7 +52,51 @@ test "grammar names, symbols, manifest parsing, and content-regex filtering" {
         assert wrote
         let (ok2, _, entries2) = load_manifest(t.path())
         assert ok2 && entries2.len() == 1u64 && entries2[0].name == "mini"
+
+        // Legacy package.json metadata and filename/dotfile file-types normalize.
+        let legacy = std.path.join(t.path(), "legacy")
+        try { std.sys.Fs.make_dir_all(legacy.clone())? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(legacy.clone(), "package.json"), "{\"name\":\"tree-sitter-fish\",\"tree-sitter\":[{\"file-types\":[\"fish\",\"Fish\"]}]}")? } catch { _ => assert false }
+        let (ok3, _, entries3) = load_manifest(legacy.clone())
+        assert ok3 && entries3.len() == 1u64 && entries3[0].name == "fish"
+        assert entries3[0].file_types.len() == 1u64 && entries3[0].file_types[0] == "fish"
+
+        let bare = std.path.join(t.path(), "bare")
+        try { std.sys.Fs.make_dir_all(bare.clone())? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(bare.clone(), "package.json"), "{\"name\":\"tree-sitter-org\"}")? } catch { _ => assert false }
+        let (ok4, _, entries4) = load_manifest(bare)
+        assert ok4 && entries4.len() == 1u64 && entries4[0].name == "org"
+        assert entries4[0].file_types.len() == 1u64 && entries4[0].file_types[0] == "org"
+
+        let manifest_entry_path = std.path.join(t.path(), "types")
+        try { std.sys.Fs.make_dir_all(manifest_entry_path.clone())? } catch { _ => assert false }
+        try { std.sys.write_text(std.path.join(manifest_entry_path.clone(), "tree-sitter.json"), "{\"grammars\":[{\"name\":\"bash\",\"file-types\":[\".bashrc\",\"Makefile\",\"SH\"]},{\"name\":\"inline\",\"file-types\":null}]}")? } catch { _ => assert false }
+        let (ok5, _, entries5) = load_manifest(manifest_entry_path)
+        assert ok5 && entries5.len() == 1u64
+        assert entries5[0].file_types == ["bashrc".clone(), "makefile".clone(), "sh".clone()]
     }
+    assert lang_for_path("Makefile".clone()) == "makefile"
+    assert lang_for_path("src/GNUmakefile".clone()) == "gnumakefile"
+    assert lang_for_path(".bashrc".clone()) == "bashrc"
+    assert lang_for_path("src/notes.txt".clone()) == "txt"
+}
+
+test "known grammar registry covers requested languages and aliases" {
+    let names = known_grammar_names()
+    for n in [
+        "typescript", "javascript", "python", "rust", "go", "c", "cpp", "blood",
+        "yaml", "toml", "makefile", "html", "css", "markdown", "org",
+        "bash", "zsh", "fish", "lua",
+    ] {
+        assert names.contains(n)
+    }
+    let cpp_alias = false
+    let make_alias = false
+    for k in known_grammars() {
+        if known_matches(k.clone(), "c++".clone()) && k.name == "cpp" { cpp_alias = true }
+        if known_matches(k.clone(), "make".clone()) && k.name == "makefile" { make_alias = true }
+    }
+    assert cpp_alias && make_alias
 }
 
 test "grammar install compiles fixture plugin, parses nodes, enriches review, and removes" {

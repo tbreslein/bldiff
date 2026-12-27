@@ -88,11 +88,24 @@ priv fn heuristic_brace_lang(lang: str) -> bool {
         || lang == "dart" || lang == "zig" || lang == "blood"
 }
 
-/// Extension key for a path (e.g. `ts`, `py`, `mini`), or `""` for extensionless paths.
-/// Installed grammar plugins can map any extension; the built-in heuristic scanner only
-/// handles the common languages listed above.
+priv fn basename_lower(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        i -= 1u64
+        if path.byte(i) == '/' { return lower_ascii(path[i + 1u64..path.len()].clone()) }
+    }
+    lower_ascii(path.clone())
+}
+
+/// File-type key for a path: lowercase extension (`ts`, `py`, `mini`) or, for
+/// extensionless/dot-prefixed special files, the lowercase basename (`makefile`,
+/// `gnumakefile`, `bashrc`). Installed grammar plugins normalize their manifest
+/// file-types the same way; the built-in heuristic scanner only handles its
+/// common language list.
 pub fn lang_for_path(path: str) -> str {
-    ext_of(path)
+    let ext = ext_of(path)
+    if ext.len() > 0u64 { return ext }
+    basename_lower(path)
 }
 
 /// Removes line/block comments and string contents while keeping code bytes (and valid UTF-8).

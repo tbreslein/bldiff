@@ -189,14 +189,21 @@ The quote-backed anchor now carries optional additive semantic metadata:
     plugin exports the normal =tree_sitter_<name>()= symbol and needs no
     tree-sitter runtime linked into it.
   - =bldiff grammar install <name|dir>= builds a local directory or clones a
-    pinned known grammar (=typescript= [also =tsx=], =javascript=, =python=,
-    =rust=, =go=, =c=, =blood=), compiles with =$CC= (or =$CXX= for a C++
-    scanner; default =cc=/=c++=), and writes the plugin + =meta.json= into
-    =$BLDIFF_GRAMMAR_DIR=, else =$XDG_DATA_HOME/bldiff/grammars=, else
+    pinned known grammar: code =typescript= [also =tsx=], =javascript=,
+    =python=, =rust=, =go=, =c=, =cpp= (=c++=/=cxx=), =blood=, =bash=, =zsh=,
+    =fish=, =lua=; config/markup =yaml= (=yml=), =toml=, =makefile= (=make=,
+    builds grammar =make=), =html=, =css=, =markdown=, =org=
+    (nvim-orgmode/tree-sitter-org). Compiles with =$CC= (or =$CXX= for C++
+    scanner; fallback =cc=/=clang=/=gcc=), and writes the plugin + =meta.json=
+    into =$BLDIFF_GRAMMAR_DIR=, else =$XDG_DATA_HOME/bldiff/grammars=, else
     =~/.local/share/bldiff/grammars=. Known-name installs need =git=; local
-    directories need =tree-sitter.json= and generated =src/parser.c= +
-    =src/tree_sitter/parser.h= (official repos ship these; no tree-sitter CLI
-    is needed unless regenerating a source-only grammar).
+    directories need =tree-sitter.json= or legacy =package.json= metadata
+    (=tree-sitter= array / =tree-sitter-<name>= package name as in
+    zsh/fish/org), plus generated =src/parser.c= + =src/tree_sitter/parser.h=
+    (official repos ship these; no tree-sitter CLI is needed unless
+    regenerating a source-only grammar). Manifest file-types normalize to
+    lowercase without leading dots; extensionless paths key by lowercase
+    basename (=Makefile=/=GNUmakefile=, =.bashrc=/=.bash_profile=).
   - Runtime loading is by extension: =load_review= calls
     =enrich_review_grammars= with installed grammar manifests, parses old/new
     snapshots via the C bridge (plugin =dlopen= only when a matching grammar
@@ -650,7 +657,7 @@ Built in Blood 0.0.25 alongside this document.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
-- *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =list=, =remove <name>=, =doctor=. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, blood; local dirs need =tree-sitter.json= + generated parser files. Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs. =load_review= enriches =FileContext= definitions from matching extension; missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Install/compile failures return readable CLI errors and =doctor= reports missing =cc=/=git=; TUI needs none of them at runtime.
+- *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =list=, =remove <name>=, =doctor=. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + generated parser files. Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs. =load_review= enriches =FileContext= definitions from matching extension/file-type; missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Install/compile failures return readable CLI errors and =doctor= reports missing =cc=/=git=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
 - *Forge sinks*: =bldiff submit [--gh|--glab|--tangled]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=.
 - *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).

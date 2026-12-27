@@ -20,8 +20,22 @@ pub struct TsGrammarEntry {
 }
 
 @derive(std.Json)
-pub struct TsManifest {
-    pub grammars: Vec<TsGrammarEntry> = []
+priv struct ManifestGrammarEntry {
+    priv name: str = ""
+    priv path: str = "."
+    @std.Json(rename: "file-types") priv file_types: Option<Vec<str>> = .None
+    @std.Json(rename: "content-regex") priv content_regex: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct TsManifest {
+    priv grammars: Vec<ManifestGrammarEntry> = []
+}
+
+@derive(std.Json)
+priv struct LegacyPackage {
+    priv name: str = ""
+    @std.Json(rename: "tree-sitter") priv tree_sitter: Option<Vec<ManifestGrammarEntry>> = .None
 }
 
 pub struct InstallOutcome {
@@ -90,30 +104,129 @@ pub fn symbol_for_name(name: str) -> str {
     out
 }
 
+priv fn grammar_lower(s: str) -> str {
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            let k: u64 = (b - 'A').to_u64()
+            out.push(letters[k..k + 1u64])
+        } else {
+            out.push(s[i..i + 1u64])
+        }
+    }
+    out
+}
+
+priv fn normalize_file_types(types: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in types {
+        let trimmed = grammar_lower(t.trim().clone())
+        let norm: str = if trimmed.starts_with(".") && trimmed.len() > 1u64 {
+            trimmed[1u64..].clone()
+        } else {
+            trimmed
+        }
+        if norm.len() > 0u64 && !out.contains(norm.clone()) { out.push(norm) }
+    }
+    out
+}
+
+priv fn package_grammar_name(pkg_name: str) -> str {
+    let n = grammar_lower(pkg_name.trim().clone())
+    if n.starts_with("tree-sitter-") { return n[12u64..].clone() }
+    if n.starts_with("tree_sitter_") { return n[12u64..].clone() }
+    n
+}
+
+priv fn manifest_entry(
+    name: str,
+    path: str,
+    file_types: Option<Vec<str>>,
+    content_regex: Option<str>,
+) -> Option<TsGrammarEntry> {
+    if name.len() == 0u64 { return .None }
+    if content_regex is .Some(_) { return .None }
+    let raw_types: Vec<str> = match file_types {
+        .Some(v) => v,
+        .None => [],
+    }
+    let types = normalize_file_types(raw_types)
+    if types.len() == 0u64 { return .None }
+    let entry_path: str = if path.len() == 0u64 { ".".clone() } else { path.clone() }
+    .Some(TsGrammarEntry {
+        name: name.clone(),
+        path: entry_path,
+        file_types: types,
+        content_regex: .None,
+    })
+}
+
 pub fn load_manifest(dir: str) -> (bool, str, Vec<TsGrammarEntry>) needs { std.sys.Fs } {
-    let path = std.path.join(dir, "tree-sitter.json")
     let entries: Vec<TsGrammarEntry> = []
-    let text: str = try { std.sys.Fs.read_text(path)? } catch {
-        _ => return (false, "missing tree-sitter.json in '${dir}'", entries),
+    let ts_path = std.path.join(dir, "tree-sitter.json")
+    let ts_exists = try { std.sys.Fs.exists(ts_path.clone())? } catch { _ => false }
+    if ts_exists {
+        let text = try { std.sys.Fs.read_text(ts_path)? } catch {
+            _ => return (false, "could not read tree-sitter.json in '${dir}'", entries),
+        }
+        let manifest: TsManifest = try { std.json.decode<TsManifest>(text)? } catch {
+            _ => return (false, "invalid tree-sitter.json in '${dir}'", entries),
+        }
+        let out: Vec<TsGrammarEntry> = []
+        for e in manifest.grammars {
+            match manifest_entry(e.name.clone(), e.path.clone(), e.file_types.clone(), e.content_regex.clone()) {
+                .Some(entry) => out.push(entry),
+                .None => (),
+            }
+        }
+        if out.len() == 0u64 {
+            return (false, "no usable grammars listed in tree-sitter.json in '${dir}'", entries)
+        }
+        return (true, "", out)
     }
-    let manifest: TsManifest = try { std.json.decode<TsManifest>(text)? } catch {
-        _ => return (false, "invalid tree-sitter.json in '${dir}'", entries),
+    let pkg_path = std.path.join(dir, "package.json")
+    let pkg_exists = try { std.sys.Fs.exists(pkg_path.clone())? } catch { _ => false }
+    if pkg_exists {
+        let text = try { std.sys.Fs.read_text(pkg_path)? } catch {
+            _ => return (false, "could not read package.json in '${dir}'", entries),
+        }
+        let pkg: LegacyPackage = try { std.json.decode<LegacyPackage>(text)? } catch {
+            _ => return (false, "invalid package.json in '${dir}'", entries),
+        }
+        let pkg_name = package_grammar_name(pkg.name.clone())
+        let listed: Vec<ManifestGrammarEntry> = match pkg.tree_sitter {
+            .Some(v) => v,
+            .None => [],
+        }
+        let out: Vec<TsGrammarEntry> = []
+        if listed.len() == 0u64 {
+            let types: Vec<str> = []
+            if pkg_name.len() > 0u64 { types.push(pkg_name.clone()) }
+            match manifest_entry(pkg_name, ".".clone(), .Some(types), .None) {
+                .Some(entry) => out.push(entry),
+                .None => (),
+            }
+        } else {
+            for e in listed {
+                let gname = if e.name.len() > 0u64 { e.name.clone() } else { pkg_name.clone() }
+                let types: Option<Vec<str>> = match e.file_types {
+                    .Some(v) => .Some(v.clone()),
+                    .None => .Some([gname.clone()]),
+                }
+                match manifest_entry(gname, e.path.clone(), types, e.content_regex.clone()) {
+                    .Some(entry) => out.push(entry),
+                    .None => (),
+                }
+            }
+        }
+        if out.len() == 0u64 {
+            return (false, "no usable grammars listed in package.json in '${dir}'", entries)
+        }
+        return (true, "", out)
     }
-    for e in manifest.grammars {
-        if e.name.len() == 0u64 || e.file_types.len() == 0u64 { continue }
-        if e.content_regex is .Some(_) { continue }
-        let entry_path: str = if e.path.len() == 0u64 { ".".clone() } else { e.path.clone() }
-        entries.push(TsGrammarEntry {
-            name: e.name.clone(),
-            path: entry_path,
-            file_types: e.file_types.clone(),
-            content_regex: .None,
-        })
-    }
-    if entries.len() == 0u64 {
-        return (false, "no usable grammars listed in tree-sitter.json in '${dir}'", entries)
-    }
-    (true, "", entries)
+    (false, "missing tree-sitter.json or package.json in '${dir}'", entries)
 }
 
 pub fn installed_grammars(root: str) -> Vec<GrammarMeta> needs { std.sys.Fs } {
@@ -130,8 +243,11 @@ pub fn installed_grammars(root: str) -> Vec<GrammarMeta> needs { std.sys.Fs } {
 }
 
 pub fn find_grammar_for_ext(grammars: [GrammarMeta], ext: str) -> Option<GrammarMeta> {
+    let key = grammar_lower(ext.trim().clone())
     for g in grammars {
-        if g.file_types.contains(ext.clone()) { return .Some(g.clone()) }
+        for t in g.file_types {
+            if grammar_lower(t.trim().clone()) == key { return .Some(g.clone()) }
+        }
     }
     .None
 }
@@ -356,19 +472,39 @@ priv fn known_grammars() -> Vec<KnownGrammar> {
         KnownGrammar { name: "rust".clone(), repo: "https://github.com/tree-sitter/tree-sitter-rust.git".clone(), ref_name: "v0.23.2".clone() },
         KnownGrammar { name: "go".clone(), repo: "https://github.com/tree-sitter/tree-sitter-go.git".clone(), ref_name: "v0.23.4".clone() },
         KnownGrammar { name: "c".clone(), repo: "https://github.com/tree-sitter/tree-sitter-c.git".clone(), ref_name: "v0.24.1".clone() },
+        KnownGrammar { name: "cpp".clone(), repo: "https://github.com/tree-sitter/tree-sitter-cpp.git".clone(), ref_name: "v0.23.4".clone() },
         KnownGrammar { name: "blood".clone(), repo: "https://github.com/anomalyco/tree-sitter-blood.git".clone(), ref_name: "main".clone() },
+        KnownGrammar { name: "yaml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-yaml.git".clone(), ref_name: "v0.7.2".clone() },
+        KnownGrammar { name: "toml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-toml.git".clone(), ref_name: "v0.7.0".clone() },
+        KnownGrammar { name: "makefile".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-make.git".clone(), ref_name: "v1.1.1".clone() },
+        KnownGrammar { name: "html".clone(), repo: "https://github.com/tree-sitter/tree-sitter-html.git".clone(), ref_name: "v0.23.2".clone() },
+        KnownGrammar { name: "css".clone(), repo: "https://github.com/tree-sitter/tree-sitter-css.git".clone(), ref_name: "v0.25.0".clone() },
+        KnownGrammar { name: "markdown".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-markdown.git".clone(), ref_name: "v0.5.4".clone() },
+        KnownGrammar { name: "org".clone(), repo: "https://github.com/nvim-orgmode/tree-sitter-org.git".clone(), ref_name: "v1.3.2".clone() },
+        KnownGrammar { name: "bash".clone(), repo: "https://github.com/tree-sitter/tree-sitter-bash.git".clone(), ref_name: "v0.25.1".clone() },
+        KnownGrammar { name: "zsh".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-zsh.git".clone(), ref_name: "master".clone() },
+        KnownGrammar { name: "fish".clone(), repo: "https://github.com/ram02z/tree-sitter-fish.git".clone(), ref_name: "3.7.0".clone() },
+        KnownGrammar { name: "lua".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-lua.git".clone(), ref_name: "v0.5.0".clone() },
     ]
 }
 
 pub fn known_grammar_names() -> str {
-    "typescript, javascript, python, rust, go, c, blood"
+    "typescript, javascript, python, rust, go, c, cpp, blood, yaml, toml, makefile, html, css, markdown, org, bash, zsh, fish, lua"
+}
+
+priv fn known_matches(k: KnownGrammar, requested: str) -> bool {
+    if k.name == requested { return true }
+    if k.name == "cpp" && (requested == "c++" || requested == "cxx") { return true }
+    if k.name == "makefile" && requested == "make" { return true }
+    if k.name == "yaml" && requested == "yml" { return true }
+    false
 }
 
 pub fn grammar_install_named(name: str, cache_root: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let installed: Vec<str> = []
     let found: Option<KnownGrammar> = .None
     for k in known_grammars() {
-        if k.name == name { found = .Some(k.clone()); break }
+        if known_matches(k.clone(), name.clone()) { found = .Some(k.clone()); break }
     }
     let .Some(known) = found else {
         return InstallOutcome {

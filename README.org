@@ -216,8 +216,11 @@ the built-in structural scanner and quote fallback keep working.
 
 =known names= (pinned to official grammar tags; needs =git= and a C compiler):
 
-- =typescript= (installs =typescript= and =tsx=), =javascript=, =python=,
-  =rust=, =go=, =c=, =blood=.
+- Code: =typescript= (installs =typescript= and =tsx=), =javascript=, =python=,
+  =rust=, =go=, =c=, =cpp= (=c++=/=cxx=), =blood=, =bash=, =zsh=, =fish=,
+  =lua=.
+- Config/markup: =yaml= (=yml=), =toml=, =makefile= (=make=; installs grammar
+  =make=), =html=, =css=, =markdown=, =org= (nvim-orgmode/tree-sitter-org).
 
 #+begin_src sh
 bldiff grammar install python          # clone pinned grammar + compile plugin
@@ -228,10 +231,15 @@ bldiff grammar remove python
 #+end_src
 
 - A local grammar directory needs =tree-sitter.json= (with =name= and
-  =file-types=) and generated =src/parser.c= plus =src/tree_sitter/parser.h=;
-  official repos ship these. Optional external scanners =src/scanner.c=,
-  =src/scanner.cc= or =src/scanner.cpp= are compiled in (=CXX= for C++).
-  Source-only grammar checkouts need =tree-sitter generate= run first.
+  =file-types=) or legacy =package.json= metadata (=tree-sitter= array or
+  =tree-sitter-<name>= package name as used by zsh/fish/org), plus generated
+  =src/parser.c= and =src/tree_sitter/parser.h=; official repos ship these.
+  Optional external scanners =src/scanner.c=, =src/scanner.cc= or
+  =src/scanner.cpp= are compiled in (=CXX= for C++). Source-only grammar
+  checkouts need =tree-sitter generate= run first. Manifest file-types are
+  normalized to lowercase with leading dots stripped, and extensionless files
+  map by lowercase basename, so =Makefile=/=GNUmakefile= and
+  =.bashrc=/=.bash_profile= match too.
 - Grammar plugins are compiled into shared libraries (only the generated
   parser/scanner, ~tens of KB) with =$CC= (default =cc=; =$CXX= for C++).
   bldiff itself vendors the tree-sitter C runtime and a small bridge; the
@@ -246,6 +254,11 @@ bldiff grammar remove python
   print a clear CLI error; =grammar doctor= reports missing =git=/=cc=.
 - Grammar plugins are native code. Install only trusted local grammars or the
   pinned known repos; =install= does not auto-download on file open.
+- Semantic anchor definitions currently map functions/classes/structs/enums/
+  interfaces/impls/etc; code grammars (cpp, bash, zsh, fish, lua) contribute
+  enclosing functions/classes, while config/markup grammars (yaml, toml,
+  makefile, html, css, markdown, org) parse successfully but mostly remain
+  quote-only for now until section/key anchor mappings are added.
 
 Built-in structural scanner languages: TypeScript/JavaScript (ts/tsx/js/jsx/
 mjs/cjs), Rust, Go, C/C++, Java/Kotlin, Swift, C#, PHP, Scala, Dart, Zig,
