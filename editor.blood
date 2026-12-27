@@ -1,0 +1,148 @@
+/// Editor hand-off helpers: editor discovery/argv, inherited-stdio process launch, and the
+/// temp-file roundtrip used by composer Ctrl-o.
+namespace bldiff
+
+/// `$VISUAL`, then `$EDITOR`, then `vi`; empty/blank values count as unset.
+pub fn choose_editor(visual: Option<str>, editor: Option<str>) -> str {
+    match visual {
+        .Some(v) => {
+            let t = v.trim().clone()
+            if t.len() > 0u64 { return t }
+        },
+        .None => (),
+    }
+    match editor {
+        .Some(e) => {
+            let t = e.trim().clone()
+            if t.len() > 0u64 { return t }
+        },
+        .None => (),
+    }
+    "vi"
+}
+
+pub fn current_editor() -> str needs { std.sys.Env } {
+    choose_editor(std.sys.Env.var_non_empty("VISUAL"), std.sys.Env.var_non_empty("EDITOR"))
+}
+
+/// Splits an editor command into shell-like words (single/double quotes and backslash escapes).
+fn split_editor(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let in_token = false
+    let quote: u8 = 0u8
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n {
+        let b: u8 = s.byte(i)
+        if quote == 39u8 {
+            if b == 39u8 {
+                quote = 0u8
+                i += 1u64
+            } else {
+                let j = next_boundary(s, i)
+                cur.push(s[i..j].clone())
+                i = j
+            }
+        } else if quote == 34u8 {
+            if b == 34u8 {
+                quote = 0u8
+                i += 1u64
+            } else if b == 92u8 && i + 1u64 < n {
+                let j = next_boundary(s, i + 1u64)
+                cur.push(s[i + 1u64..j].clone())
+                i = j
+            } else {
+                let j = next_boundary(s, i)
+                cur.push(s[i..j].clone())
+                i = j
+            }
+        } else if b == 39u8 || b == 34u8 {
+            quote = b
+            in_token = true
+            i += 1u64
+        } else if b == 92u8 {
+            if i + 1u64 < n {
+                let j = next_boundary(s, i + 1u64)
+                cur.push(s[i + 1u64..j].clone())
+                i = j
+            } else {
+                i += 1u64
+            }
+            in_token = true
+        } else if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if in_token {
+                out.push(cur.clone())
+                cur = ""
+                in_token = false
+            }
+            i += 1u64
+        } else {
+            let j = next_boundary(s, i)
+            cur.push(s[i..j].clone())
+            i = j
+            in_token = true
+        }
+    }
+    if in_token { out.push(cur) }
+    out
+}
+
+fn next_boundary(s: str, at: u64) -> u64 {
+    let j = at + 1u64
+    while j < s.len() && !s.is_char_boundary(j) { j += 1u64 }
+    j
+}
+
+/// Full argv for opening `path` at `line` (`+N` omitted when line is 0). Includes the program.
+pub fn editor_argv(editor: str, path: str, line: u64) -> Vec<str> {
+    let out: Vec<str> = split_editor(editor)
+    if out.len() == 0u64 { out.push("vi") }
+    if line > 0u64 { out.push("+${line}") }
+    out.push(path.clone())
+    out
+}
+
+/// Runs `argv` with inherited stdio from `cwd`; true when it exits with code 0.
+pub fn run_editor_argv(argv: Vec<str>, cwd: str) -> bool needs { std.sys.Process } {
+    if argv.len() == 0u64 { return false }
+    let cmd: std.sys.Command = std.sys.command(argv[0].clone())
+    if cwd.len() > 0u64 { std.sys.in_dir(mut cmd, cwd) }
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+    }
+    let child: std.sys.IoChild = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return false }
+    let exit: std.sys.Exit = try { child.wait()? } catch { _ => return false }
+    match exit {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+pub fn run_editor(editor: str, cwd: str, path: str, line: u64) -> bool needs { std.sys.Process } {
+    run_editor_argv(editor_argv(editor, path, line), cwd)
+}
+
+pub fn comment_temp_path() -> str needs { std.sys.Env, std.sys.Process } {
+    std.path.join(std.sys.temp_dir(), "bldiff-comment-${std.sys.Process.pid()}.md")
+}
+
+/// Writes `text` to `path`, opens it in `editor`, and returns the edited contents on exit 0.
+/// The temp file is removed afterwards on every path.
+pub fn edit_temp_text(editor: str, cwd: str, path: str, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let wrote: bool = try { std.sys.write_text(path, text)?; true } catch { _ => false }
+    if !wrote { return .None }
+    let ok: bool = run_editor(editor, cwd, path, 0u64)
+    let out: Option<str> = if ok {
+        try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+    } else {
+        .None
+    }
+    let _ = try { std.sys.Fs.remove(path)? } catch { _ => () }
+    out
+}

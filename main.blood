@@ -1,7 +1,7 @@
 /// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `wait`.
 namespace bldiff
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 fn usage() -> str {
     let s = "bldiff ${VERSION} — Blood Line Diff\n"
@@ -75,7 +75,10 @@ fn request_show(mut ui: Ui, arg: str) -> str {
     match chosen {
         .Some(r) => {
             ui.cursor = r
+            ui.cursor_comment = .None
             ui.visual = .None
+            ui.pending_keys.clear()
+            ui.pending_clear = false
             set_status(mut ui, "jumped to ${arg}")
             "ok".clone()
         },
@@ -89,13 +92,25 @@ fn request_next(mut ui: Ui) -> str {
     let start: u64 = ui.cursor + 1u64
     let i = start
     while i < n {
-        if ui.review.rows[i].kind is .FileHeader { ui.cursor = i; return "ok" }
+        if ui.review.rows[i].kind is .FileHeader {
+            ui.cursor = i
+            ui.cursor_comment = .None
+            ui.pending_keys.clear()
+            ui.pending_clear = false
+            return "ok"
+        }
         i += 1u64
     }
     // Wrap to the first file after the end.
     let j = 0u64
     while j < n {
-        if ui.review.rows[j].kind is .FileHeader { ui.cursor = j; return "ok" }
+        if ui.review.rows[j].kind is .FileHeader {
+            ui.cursor = j
+            ui.cursor_comment = .None
+            ui.pending_keys.clear()
+            ui.pending_clear = false
+            return "ok"
+        }
         j += 1u64
     }
     "ok".clone()
@@ -180,102 +195,140 @@ fn tui_config() -> tui.RunConfig {
     tui.RunConfig { alt_screen: true, mouse: true, kitty: true, probes: true, tick_ms: 0u64 }
 }
 
-fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup } {
+fn dark_theme() -> ui.tokens.Theme { ui.tokens.Theme.Dark }
+
+fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup } {
     let pair = find_repo()
     let .Some(rp) = pair else {
         eprint("bldiff: not inside a git repository")
         return 2
     }
     let (root, git_dir) = rp
-    let pal: Palette = match forced_config {
-        .Some(path) => match load_palette_at(path) {
-            .Some(p) => p,
+    let loaded: ConfigFile = match forced_config {
+        .Some(path) => match load_config_at(path) {
+            .Some(c) => c,
             .None => {
                 eprint("bldiff: cannot read config '${path}'")
                 return 2
             },
         },
-        .None => load_palette(root),
+        .None => load_config(root),
     }
+    let pal: Palette = loaded.palette
+    let binds: Vec<KeyBindSpec> = loaded.keybinds
     let cfg: tui.RunConfig = tui_config()
-    let host: terminal.Host = tui.open_host(cfg)
-    if !host.is_tty() {
-        let _ = terminal.Host.close(move host)
-        eprint("bldiff: the TUI needs a terminal")
-        return 2
-    }
-    let ws: terminal.Winsize = host.size()
-    let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, ui.tokens.Theme.Dark, terminal.caps_from_env(), cfg)
-    rt.note_host_size(ws)
     let ui: Ui = open(root, git_dir, Scope.default(), pal)
-    ui.width = rt.cols.to_u64()
-    ui.height = rt.rows.to_u64()
+    ui.keymap = keymap_with(binds)
     let listener: Option<std.os.Fd> = listen(git_dir)
     let buf: [u8; 512] = [0u8; 512]
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(16u64)
     let quit: bool = false
     let last_check_ns: u64 = 0u64
-    while !quit && host.is_tty() {
-        // 1. Feed terminal events.
-        let wait: u64 = std.u64.saturating_add(host.now(), 100_000_000u64)
-        let got: i64 = host.read(wait, mut buf)
-        if got < 0 { break }
-        if got > 0 {
-            let is_report: bool = host.last_read_was_report()
-            let slice: [u8] = buf[0..got.to_u64()]
-            events.clear()
-            rt.step_host_bytes(slice, is_report, host.now(), mut events)
-            for i in 0..events.len() {
-                let ev = events[i]
-                let _ = rt.route_event(ev)
-                if rt.is_dirty() { }
-                match ev {
-                    terminal.Event.Resize { .. } => {
-                        ui.width = rt.cols.to_u64()
-                        ui.height = rt.rows.to_u64()
-                    },
-                    terminal.Event.Key { code, mods, kind, .. } => {
-                        if on_key(mut ui, code, mods, kind) is Outcome.Quit { quit = true }
-                    },
-                    _ => (),
+    let exit_code: u8 = 0u8
+    let first_host: bool = true
+    while !quit && exit_code == 0u8 {
+        let host: terminal.Host = tui.open_host(cfg)
+        if !host.is_tty() {
+            let _ = terminal.Host.close(move host)
+            if first_host {
+                eprint("bldiff: the TUI needs a terminal")
+                exit_code = 2u8
+            }
+            break
+        }
+        first_host = false
+        let ws: terminal.Winsize = host.size()
+        let rt: tui.Runtime<u8> = tui.Runtime.new<u8>(ws.ws_col, ws.ws_row, dark_theme(), terminal.caps_from_env(), cfg)
+        rt.note_host_size(ws)
+        ui.width = rt.cols.to_u64()
+        ui.height = rt.rows.to_u64()
+        let suspend: bool = false
+        while !quit && !suspend && host.is_tty() {
+            // 1. Feed terminal events.
+            let wait: u64 = std.u64.saturating_add(host.now(), 100_000_000u64)
+            let got: i64 = host.read(wait, mut buf)
+            if got < 0 { break }
+            if got > 0 {
+                let is_report: bool = host.last_read_was_report()
+                let slice: [u8] = buf[0..got.to_u64()]
+                events.clear()
+                rt.step_host_bytes(slice, is_report, host.now(), mut events)
+                for i in 0..events.len() {
+                    let ev = events[i]
+                    let _ = rt.route_event(ev)
+                    if rt.is_dirty() { }
+                    match ev {
+                        terminal.Event.Resize { .. } => {
+                            ui.width = rt.cols.to_u64()
+                            ui.height = rt.rows.to_u64()
+                        },
+                        terminal.Event.Key { code, mods, kind, .. } => {
+                            if on_key(mut ui, code, mods, kind) is Outcome.Quit { quit = true }
+                        },
+                        _ => (),
+                    }
                 }
             }
-        }
-        // 2. Serve socket requests from the bldiff CLI.
-        if listener is .Some(lfd) {
-            let more: bool = true
-            while more {
-                match accept_request(lfd) {
-                    .Some((client, req)) => {
-                        let reply: str = handle_request(mut ui, req)
-                        send_reply(move client, reply)
-                    },
-                    .None => more = false,
+            if ui.editor is .Some(_) {
+                suspend = true
+                break
+            }
+            // 2. Serve socket requests from the bldiff CLI.
+            if listener is .Some(lfd) {
+                let more: bool = true
+                while more {
+                    match accept_request(lfd) {
+                        .Some((client, req)) => {
+                            let reply: str = handle_request(mut ui, req)
+                            send_reply(move client, reply)
+                        },
+                        .None => more = false,
+                    }
                 }
             }
+            // 3. Notice worktree/index drift occasionally (dirty badge only; reload is explicit).
+            let now: u64 = host.now()
+            if now >= last_check_ns {
+                last_check_ns = std.u64.saturating_add(now, 500_000_000u64)
+                let sig: str = work_signature(ui.root, ui.git_dir, ui.review.clone())
+                if sig != ui.work_sig { ui.dirty = true }
+            }
+            // 4. Draw.
+            if rt.modes.want != 0u8 {
+                if !host.apply(mut rt.modes) { break }
+            }
+            let lines: Vec<VLine> = build_lines(ui)
+            fit_scroll(mut ui, lines.view_of())
+            let _ = rt.render_with_canvas(
+                host.now(),
+                |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("bldiff") } },
+                |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () { paint(mut g, ui, lines.view_of()) },
+            )
+            if !rt.flush(mut host) { break }
         }
-        // 3. Notice worktree/index drift occasionally (dirty badge only; reload is explicit).
-        let now: u64 = host.now()
-        if now >= last_check_ns {
-            last_check_ns = std.u64.saturating_add(now, 500_000_000u64)
-            let sig: str = work_signature(ui.root, ui.git_dir, ui.review.clone())
-            if sig != ui.work_sig { ui.dirty = true }
+        let closed: u8 = terminal.Host.close(move host).to_u8()
+        if quit || !suspend {
+            if closed != 0u8 { exit_code = closed }
+            break
         }
-        // 4. Draw.
-        if rt.modes.want != 0u8 {
-            if !host.apply(mut rt.modes) { break }
+        // Host is closed, so the terminal is back in cooked mode for the editor.
+        let job: Option<EditorJob> = take_editor_job(mut ui)
+        let editor: str = current_editor()
+        match job {
+            .Some(EditorJob.Open { path, line }) => {
+                let ok: bool = run_editor(editor, ui.root.clone(), path, line)
+                finish_open_editor(mut ui, ok)
+            },
+            .Some(EditorJob.Body { text }) => {
+                let tmp: str = comment_temp_path()
+                let edited: Option<str> = edit_temp_text(editor, ui.root.clone(), tmp, text)
+                apply_body_edit(mut ui, edited)
+            },
+            .None => (),
         }
-        let lines: Vec<VLine> = build_lines(ui)
-        fit_scroll(mut ui, lines.view_of())
-        let _ = rt.render_with_canvas(
-            host.now(),
-            |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("bldiff") } },
-            |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () { paint(mut g, ui, lines.view_of()) },
-        )
-        if !rt.flush(mut host) { break }
     }
     match move listener { .Some(lfd) => std.os.close_quiet(lfd), .None => () }
-    terminal.Host.close(move host).to_u8()
+    exit_code
 }
 
 pub fn main() -> u8 {

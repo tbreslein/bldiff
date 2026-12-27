@@ -1,7 +1,16 @@
-/// Configuration: `bldiff.toml` discovery and the color palette. TOML subset for now:
-/// `[colors]` with one `key = "value"` per line, where a value is a hex color (`"#RRGGBB"`),
-/// an ANSI name (`"red"`, `"bright-blue"`, …), `"default"`, or an index (`"0"`–`"255"`).
+/// Configuration: `bldiff.toml` discovery, the color palette, and normal-mode keybinds.
+/// TOML subset for now: `[colors]` with one `key = "value"` per line (hex `"#RRGGBB"`, ANSI
+/// name, `"default"`, or an index `"0"`–`"255"`) and `[keys]` with `"sequence" = ["command", ...]`.
 namespace bldiff
+
+pub struct ConfigFile {
+    pub palette: Palette
+    pub keybinds: Vec<KeyBindSpec>
+}
+
+pub fn default_config() -> ConfigFile {
+    ConfigFile { palette: default_palette(), keybinds: [] }
+}
 
 /// Repo-local `bldiff.toml`, else `$XDG_CONFIG_HOME/bldiff/config.toml`, else
 /// `~/.config/bldiff/config.toml`.
@@ -30,19 +39,36 @@ pub fn color_keys() -> Vec<str> {
     [
         "fg", "muted", "file", "hunk", "add", "del", "todo", "ask", "editing", "sent",
         "panel_bg", "panel_border", "range_bg", "comment_bg",
+        "comment_selected_bg", "comment_selected_border", "cursor_bg",
     ]
 }
 
 /// Loads one explicit config file on top of the defaults; `None` when it cannot be read.
-pub fn load_palette_at(path: str) -> Option<Palette> needs { std.sys.Fs } {
+pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
     let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
-    .Some(apply_palette_text(default_palette(), text))
+    .Some(ConfigFile {
+        palette: apply_palette_text(default_palette(), text.clone()),
+        keybinds: parse_keybind_specs(text),
+    })
+}
+
+/// The default config with any discovered config file applied.
+pub fn load_config(root: str) -> ConfigFile needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = config_path(root) else { return default_config() }
+    load_config_at(path) ?? default_config()
+}
+
+/// Loads one explicit config file's palette; `None` when it cannot be read.
+pub fn load_palette_at(path: str) -> Option<Palette> needs { std.sys.Fs } {
+    match load_config_at(path) {
+        .Some(c) => .Some(c.palette),
+        .None => .None,
+    }
 }
 
 /// The default palette with any discovered config file's `[colors]` overrides applied.
 pub fn load_palette(root: str) -> Palette needs { std.sys.Fs, std.sys.Env } {
-    let .Some(path) = config_path(root) else { return default_palette() }
-    load_palette_at(path) ?? default_palette()
+    load_config(root).palette
 }
 
 fn strip_comment(line: str) -> str {
@@ -143,6 +169,9 @@ pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette
         "panel_border" => pal.panel_border = color,
         "range_bg" => pal.range_bg = color,
         "comment_bg" => pal.comment_bg = color,
+        "comment_selected_bg" => pal.comment_selected_bg = color,
+        "comment_selected_border" => pal.comment_selected_border = color,
+        "cursor_bg" => pal.cursor_bg = color,
         _ => (),
     }
     pal
@@ -173,6 +202,54 @@ pub fn colors_section_keys(text: str) -> Vec<str> {
         }
         if eq >= line.len() { continue }
         out.push(line[0u64..eq].trim().clone())
+    }
+    out
+}
+
+fn parse_string_array(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v: str = raw.trim().clone()
+    if v.len() == 0u64 || v.byte(0u64) != '[' { return out }
+    let end: u64 = if v.byte(v.len() - 1u64) == ']' { v.len() - 1u64 } else { v.len() }
+    if end <= 1u64 { return out }
+    let inner: str = v[1u64..end].trim().clone()
+    if inner.len() == 0u64 { return out }
+    for part in inner.split(",") {
+        let p: str = part.trim().clone()
+        if p.len() == 0u64 { continue }
+        out.push(unquote(p))
+    }
+    out
+}
+
+/// Parses the `[keys]` table: `"key sequence" = ["command", ...]` lines. Unknown sections
+/// and malformed values are ignored.
+pub fn parse_keybind_specs(text: str) -> Vec<KeyBindSpec> {
+    let out: Vec<KeyBindSpec> = []
+    let section = ""
+    for raw in text.split("\n") {
+        let line: str = strip_comment(raw.clone()).trim().clone()
+        if line.len() == 0u64 { continue }
+        if line.byte(0u64) == '[' {
+            let close: u64 = line.len()
+            let scan: u64 = 1u64
+            while scan < line.len() {
+                if line.byte(scan) == ']' { close = scan; break }
+                scan += 1u64
+            }
+            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
+            continue
+        }
+        if section != "keys" { continue }
+        let eq: u64 = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == '=' { eq = i; break }
+        }
+        if eq >= line.len() { continue }
+        let key: str = unquote(line[0u64..eq].trim().clone())
+        let val: str = line[eq + 1u64..line.len()].trim().clone()
+        if key.len() == 0u64 { continue }
+        out.push(KeyBindSpec { key, commands: parse_string_array(val) })
     }
     out
 }

@@ -7,6 +7,28 @@ priv fn run_git_ok(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs
     let _ = try { std.sys.Process.run_status(cmd)? } catch { _ => assert false }
 }
 
+
+priv fn make_test_ui(root: str, git_dir: str, rv: Review, state: StateData, rows: Vec<u64>) -> Ui {
+    Ui {
+        root: root.clone(), git_dir: git_dir.clone(), scope: Scope.default(), review: rv.clone(),
+        cursor: 0u64, cursor_comment: .None, scroll: 0u64, state: state.clone(),
+        comment_rows: rows.clone(), input: .None,
+        picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
+        pending_keys: [], keymap: keymap_with([]), pending_clear: false, visual: .None,
+        dirty: false, status: "", help: false, width: 80u64, height: 30u64, work_sig: "",
+        pal: default_palette(),
+    }
+}
+
+priv fn press_nav(mut ui: Ui, prefix: u32, key: u32) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = on_key(mut ui, prefix, 0u8, terminal.KEY_PRESS)
+    let _ = on_key(mut ui, key, 0u8, terminal.KEY_PRESS)
+}
+
+priv fn press_text(mut ui: Ui, text: str) needs { std.sys.Fs, std.sys.Clock } {
+    for c in text.chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
+}
+
 test "tui key flow: comment, send, reload through the pure Ui" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
         let t = std.test.TempDir.with_prefix("bldiff-app")?
@@ -67,9 +89,400 @@ test "tui key flow: comment, send, reload through the pure Ui" {
         let _ = on_key(mut ui, 'd', 0u8, terminal.KEY_PRESS)
         assert ui.picker is .Some(_)
         if ui.picker is .Some(p) { assert p.shown.len() == 8u64 } else { assert false }
+        // The picker query gets the same readline layer (Ctrl-w push, Ctrl-y yank).
+        for c in "uncomm".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
+        let _ = on_key(mut ui, 'w', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.query.text() == "" } else { assert false }
+        let _ = on_key(mut ui, 'y', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.query.text() == "uncomm" } else { assert false }
     }
 }
 
+test "editor key integration: e selects file and line, Ctrl-o hands off body" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let old: [u8] = std.bytes.of_str("a\nb\nc\nd\n")
+        let new: [u8] = std.bytes.of_str("a\nc\nd\nX\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let ui = Ui {
+            root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
+            cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
+            picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
+            pending_keys: [], keymap: keymap_with([]), pending_clear: false, visual: .None, dirty: false, status: "", help: false,
+            width: 60u64, height: 20u64, work_sig: "", pal: default_palette(),
+        }
+        let add_row: u64 = NO_ROW
+        let del_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is .Add { add_row = i }
+            if ui.review.rows[i].kind is .Del { del_row = i }
+        }
+        assert add_row != NO_ROW && del_row != NO_ROW
+        ui.cursor = add_row
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.editor is .Some(_)
+        match take_editor_job(mut ui) {
+            .Some(EditorJob.Open { path, line }) => {
+                assert path == "a.txt" && line == 4u64
+            },
+            _ => assert false,
+        }
+        assert ui.editor is .None
+        ui.cursor = del_row
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        match take_editor_job(mut ui) {
+            .Some(EditorJob.Open { path, line }) => {
+                assert path == "a.txt" && line == 2u64
+            },
+            _ => assert false,
+        }
+
+        // Composer Ctrl-o queues the current body; a successful edit replaces it at the end.
+        ui.cursor = add_row
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        for c in "old body".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
+        let _ = on_key(mut ui, 'o', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        match take_editor_job(mut ui) {
+            .Some(EditorJob.Body { text }) => assert text == "old body",
+            _ => assert false,
+        }
+        ui.input = .Some(Composer {
+            kind: Kind.Todo, row: add_row, file: "a.txt", side: Side.New, start_line: 4u64, end_line: 4u64,
+            quote: [], text: tui.TextInputState.multiline().with_text("old body"), edit_id: .None,
+        })
+        apply_body_edit(mut ui, Option<str>.Some("new text"))
+        if ui.input is .Some(cp) {
+            assert cp.text.text() == "new text"
+            assert cp.text.caret() == 8u64
+        } else { assert false }
+        apply_body_edit(mut ui, Option<str>.None)
+        if ui.input is .Some(cp) {
+            assert cp.text.text() == "new text"
+        } else { assert false }
+        assert ui.status.contains("editor failed")
+    }
+}
+
+
+
+test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let old: [u8] = std.bytes.of_str("one\ntwo\nthree\n")
+        let new: [u8] = std.bytes.of_str("one\nNeedle\ntwo\nthree\nneedle\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 2u64, deleted: 0u64, row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let needle_rows: Vec<u64> = []
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].text.contains("eedle") { needle_rows.push(i) }
+        }
+        assert needle_rows.len() == 2u64
+        // '/' opens the prompt; typing and Enter jump to the first match at/after the cursor.
+        let _ = on_key(mut ui, '/', 0u8, terminal.KEY_PRESS)
+        assert ui.search is .Some(_)
+        press_text(mut ui, "NEEDLE")
+        assert ui.search is .Some(_)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.search is .None
+        assert ui.search_query == "NEEDLE"
+        assert ui.cursor == needle_rows[0]
+        assert ui.cursor_comment is .None
+        // n advances and wraps; N goes back.
+        let _ = on_key(mut ui, 'n', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == needle_rows[1]
+        let _ = on_key(mut ui, 'n', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == needle_rows[0]
+        let _ = on_key(mut ui, 'N', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == needle_rows[1]
+        // Esc cancels without moving or replacing the committed query.
+        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, '/', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "two")
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.search is .None
+        assert ui.cursor == 0u64
+        assert ui.search_query == "NEEDLE"
+        // No match leaves cursor put and reports it.
+        let _ = on_key(mut ui, '/', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "zzz")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 0u64
+        assert ui.status.contains("no matches")
+    }
+}
+
+test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear state" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.test.TempDir.with_prefix("bldiff-nav")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "a", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Ctx, text: "b", old_no: 1u64, new_no: 2u64, file_index: 0u64 },
+            Row { kind: RowKind.FileHeader, text: "modified  b.txt", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+            Row { kind: RowKind.Add, text: "c", old_no: 0u64, new_no: 1u64, file_index: 1u64 },
+        ]
+        let files: Vec<FilePatch> = [
+            FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 4u64 },
+            FilePatch { path: "b.txt", status: "modified", added: 1u64, deleted: 0u64, row_start: 4u64, row_end: 7u64 },
+        ]
+        let rv = Review { branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted", files, rows }
+        let state = StateData {
+            next_id: 5u64,
+            comments: [
+                Comment { id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 1u64, kind: Kind.Todo, body: "first draft", quote: ["a"], sealed: false },
+                Comment { id: 2u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 1u64, kind: Kind.Question, body: "second draft", quote: ["a"], sealed: false },
+                Comment { id: 3u64, file: "a.txt", side: Side.New, start_line: 2u64, end_line: 2u64, kind: Kind.Todo, body: "sealed note", quote: ["b"], sealed: true },
+                Comment { id: 4u64, file: "b.txt", side: Side.New, start_line: 1u64, end_line: 1u64, kind: Kind.Todo, body: "b draft", quote: ["c"], sealed: false },
+            ],
+        }
+        let ui = make_test_ui(root, root, rv, state, [2u64, 2u64, 3u64, 6u64])
+        // j/k traverse diff rows and comment boxes (entire box selected).
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_comment is .None
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 2u64 && ui.cursor_comment is .None
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 2u64 && ui.cursor_comment is .Some(0u64)
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_comment is .Some(1u64)
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_comment is .None
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_comment is .Some(2u64)
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_comment is .None
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 2u64 && ui.cursor_comment is .Some(1u64)
+        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 0u64 && ui.cursor_comment is .None
+        // Built comment lines carry their comment index.
+        let lines: Vec<VLine> = build_lines(ui)
+        let saw_first: bool = false
+        for ln in lines { if ln.comment == 0u64 && ln.text.contains("first draft") { saw_first = true } }
+        assert saw_first
+        // File and hunk navigation with wrap.
+        press_nav(mut ui, ']', 'f')
+        assert ui.cursor == 4u64
+        press_nav(mut ui, ']', 'f')
+        assert ui.cursor == 0u64
+        press_nav(mut ui, '[', 'f')
+        assert ui.cursor == 4u64
+        press_nav(mut ui, ']', 'h')
+        assert ui.cursor == 5u64
+        press_nav(mut ui, ']', 'h')
+        assert ui.cursor == 1u64
+        press_nav(mut ui, '[', 'h')
+        assert ui.cursor == 5u64
+        // Thread and draft navigation, including sealed skipping and wrap.
+        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        press_nav(mut ui, ']', 't')
+        assert ui.cursor_comment is .Some(0u64)
+        press_nav(mut ui, ']', 't')
+        assert ui.cursor_comment is .Some(1u64)
+        press_nav(mut ui, ']', 't')
+        assert ui.cursor_comment is .Some(2u64)
+        press_nav(mut ui, ']', 't')
+        assert ui.cursor_comment is .Some(3u64)
+        press_nav(mut ui, ']', 't')
+        assert ui.cursor_comment is .Some(0u64)
+        press_nav(mut ui, '[', 't')
+        assert ui.cursor_comment is .Some(3u64)
+        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        press_nav(mut ui, ']', 'd')
+        assert ui.cursor_comment is .Some(0u64)
+        press_nav(mut ui, ']', 'd')
+        assert ui.cursor_comment is .Some(1u64)
+        press_nav(mut ui, ']', 'd')
+        assert ui.cursor_comment is .Some(3u64)
+        press_nav(mut ui, ']', 'd')
+        assert ui.cursor_comment is .Some(0u64)
+        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        press_nav(mut ui, '[', 'd')
+        assert ui.cursor_comment is .Some(3u64)
+        // Edit draft: the original box hides while composing, save updates in place.
+        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        press_nav(mut ui, ']', 'd')
+        assert ui.cursor_comment is .Some(0u64)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.input is .Some(cp) && cp.edit_id is .Some(1u64) && cp.text.text() == "first draft"
+        let editing_lines: Vec<VLine> = build_lines(ui)
+        for ln in editing_lines {
+            assert !(ln.class is .CommentTodo && ln.comment == 0u64)
+        }
+        press_text(mut ui, "!")
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.input is .None
+        assert ui.state.comments.len() == 4u64
+        assert ui.state.comments[0].id == 1u64 && ui.state.comments[0].body == "first draft!"
+        // Sealed comments reject edits and deletes.
+        ui.cursor = 3u64
+        ui.cursor_comment = .Some(2u64)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.input is .None && ui.status.contains("immutable")
+        let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
+        assert ui.state.comments.len() == 4u64 && ui.status.contains("immutable")
+        // Delete draft.
+        ui.cursor = 2u64
+        ui.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
+        assert ui.state.comments.len() == 3u64
+        assert ui.state.comments[0].id == 2u64
+        assert ui.comment_rows.len() == 3u64
+        assert ui.cursor_comment is .None && ui.status.contains("deleted draft #1")
+        // Clear requires two C presses; Esc cancels.
+        let _ = on_key(mut ui, 'C', 0u8, terminal.KEY_PRESS)
+        assert ui.pending_clear && ui.state.comments.len() == 3u64
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert !ui.pending_clear && ui.state.comments.len() == 3u64
+        let _ = on_key(mut ui, 'C', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'C', 0u8, terminal.KEY_PRESS)
+        assert !ui.pending_clear && ui.state.comments.len() == 0u64 && ui.comment_rows.len() == 0u64
+        assert ui.status.contains("cleared 3")
+        let state_file: str = state_path(root, "main")
+        let exists: bool = try { std.sys.Fs.exists(state_file)? } catch { _ => true }
+        assert !exists
+    }
+}
+
+
+test "z centers selected line; configured keybind chains move and center" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let rows: Vec<Row> = []
+        for i in 0..30u64 {
+            rows.push(Row { kind: RowKind.Add, text: "line ${i}", old_no: 0u64, new_no: i + 1u64, file_index: 0u64 })
+        }
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 30u64, deleted: 0u64, row_start: 0u64, row_end: 30u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.height = 11u64
+        ui.cursor = 20u64
+        let _ = on_key(mut ui, 'z', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 20u64
+        assert ui.scroll == 16u64
+
+        // Two files with an override that chains next_file + center.
+        let rows2: Vec<Row> = []
+        for i in 0..10u64 {
+            rows2.push(Row { kind: RowKind.Add, text: "a${i}", old_no: 0u64, new_no: i + 1u64, file_index: 0u64 })
+        }
+        rows2.push(Row { kind: RowKind.FileHeader, text: "modified  b.txt", old_no: 0u64, new_no: 0u64, file_index: 1u64 })
+        for i in 0..10u64 {
+            rows2.push(Row { kind: RowKind.Add, text: "b${i}", old_no: 0u64, new_no: i + 1u64, file_index: 1u64 })
+        }
+        let rv2 = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [
+                FilePatch { path: "a.txt", status: "modified", added: 10u64, deleted: 0u64, row_start: 0u64, row_end: 10u64 },
+                FilePatch { path: "b.txt", status: "modified", added: 10u64, deleted: 0u64, row_start: 10u64, row_end: 21u64 },
+            ],
+            rows: rows2,
+        }
+        let ui2 = make_test_ui(".", ".", rv2, default_state(), [])
+        ui2.height = 11u64
+        ui2.keymap = keymap_with([KeyBindSpec { key: "] f", commands: ["next_file", "center"] }])
+        let _ = on_key(mut ui2, ']', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui2, 'f', 0u8, terminal.KEY_PRESS)
+        assert ui2.cursor == 10u64
+        assert ui2.scroll == 6u64
+    }
+}
+
+test "command palette runs commands and keybind list shows configured bindings" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let old: [u8] = std.bytes.of_str("one\ntwo\n")
+        let new: [u8] = std.bytes.of_str("one\nTWO\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Command
+            assert p.items.len() == commands().len()
+            let saw_bind: bool = false
+            for it in p.items {
+                if it.label.contains("Move down  [j, Down]") { saw_bind = true }
+            }
+            assert saw_bind
+        } else { assert false }
+        press_text(mut ui, "move down")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert ui.cursor == 1u64
+
+        // The keybind-list command has no default key; run it from the palette.
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "list configured")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Keybinds
+            assert p.items.len() == ui.keymap.len()
+            let saw_z: bool = false
+            for it in p.items {
+                if it.label.contains("z  →  Center selected line") { saw_z = true }
+            }
+            assert saw_z
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+    }
+}
+
+
+test "picker scroll stays put while moving inside the visible window" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let old: [u8] = std.bytes.of_str("one\ntwo\n")
+        let new: [u8] = std.bytes.of_str("one\nTWO\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        // height 9 -> picker body shows 4 rows (cap = min(10, 9 - 5)).
+        ui.height = 9u64
+        let _ = on_key(mut ui, 'd', 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        for _ in 0..5u64 { let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS) }
+        if ui.picker is .Some(p) {
+            assert p.sel == 5u64 && p.scroll == 2u64
+        } else { assert false }
+        // Moving up moves the cursor inside the visible window without scrolling.
+        let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.sel == 4u64 && p.scroll == 2u64 } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.sel == 3u64 && p.scroll == 2u64 } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.sel == 2u64 && p.scroll == 2u64 } else { assert false }
+        // One more step past the top edge scrolls the window.
+        let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.sel == 1u64 && p.scroll == 1u64 } else { assert false }
+        // Wrapping up to the end scrolls to the bottom window.
+        for _ in 0..2u64 { let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS) }
+        if ui.picker is .Some(p) { assert p.sel == 7u64 && p.scroll == 4u64 } else { assert false }
+    }
+}
 
 test "wrap_chunks wraps by cells and places the caret in exactly one chunk" {
     // "hello world" at 6 then 5 cells: "hello " + "world".
@@ -107,8 +520,10 @@ test "composer renders in place only, as a green-bordered box" {
         rows: built.rows,
     }
     let ui = Ui {
-        root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64, scroll: 0u64,
-        state: default_state(), comment_rows: [], input: .None, picker: .None, visual: .None,
+        root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
+        cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
+        picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
+        pending_keys: [], keymap: keymap_with([]), pending_clear: false, visual: .None,
         dirty: false, status: "", help: false, width: 60u64, height: 20u64, work_sig: "",
         pal: default_palette(),
     }
@@ -121,7 +536,7 @@ test "composer renders in place only, as a green-bordered box" {
     let quote: Vec<str> = []
     let cp = Composer {
         kind: Kind.Todo, row: 3u64, file: "a.txt", side: Side.New, start_line: 2u64, end_line: 2u64,
-        quote, text: tui.TextInputState.multiline().with_text("fix it"),
+        quote, text: tui.TextInputState.multiline().with_text("fix it"), edit_id: .None,
     }
     let ui2 = Ui { input: .Some(cp), ..ui }
     let lines2: Vec<VLine> = build_lines(ui2)

@@ -57,3 +57,46 @@ test "example config lists every configurable color key" {
         assert load_palette_at("example-config/does-not-exist.toml") is .None
     }
 }
+
+test "keybind table parses lists and example config mirrors all defaults" {
+    provide { std.sys.SystemFs } {
+        let text = """
+[keys]
+"] f" = ["next_file", "center"]
+"q" = ["quit"]
+[colors]
+"q" = ["not_a_keybind"]
+"""
+        let specs: Vec<KeyBindSpec> = parse_keybind_specs(text)
+        assert specs.len() == 2u64
+        assert specs[0].key == "] f" && specs[0].commands.len() == 2u64
+        assert specs[0].commands[1] == "center"
+        assert specs[1].key == "q" && specs[1].commands[0] == "quit"
+
+        let example: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
+        let have: Vec<KeyBindSpec> = parse_keybind_specs(example)
+        let defaults: Vec<KeyBindSpec> = default_keybind_specs()
+        assert have.len() == defaults.len()
+        for d in defaults {
+            let found: bool = false
+            for h in have {
+                if h.key == d.key {
+                    found = true
+                    if h.key == "] f" || h.key == "[ f" {
+                        assert h.commands.len() == 2u64
+                        assert h.commands[1] == "center"
+                    }
+                }
+            }
+            assert found
+        }
+        let loaded = load_config_at("example-config/bldiff.toml")
+        match loaded {
+            .Some(c) => {
+                assert c.palette.cursor_bg == terminal.hex_color(0x3c3836)
+                assert c.keybinds.len() == defaults.len()
+            },
+            .None => assert false,
+        }
+    }
+}

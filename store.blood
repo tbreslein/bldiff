@@ -38,6 +38,15 @@ pub fn state_path(git_dir: str, branch: str) -> str {
     std.path.join(branches_dir(git_dir), "${branch_key(branch)}.json")
 }
 
+/// Deletes the branch's draft/comment state file, if present.
+pub fn clear_state(git_dir: str, branch: str) needs { std.sys.Fs } {
+    let path: str = state_path(git_dir, branch)
+    let _ = try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => (),
+        _ => (),
+    }
+}
+
 pub fn submission_path(git_dir: str, id: u64) -> str {
     std.path.join(submissions_dir(git_dir), "${id_text(id)}.json")
 }

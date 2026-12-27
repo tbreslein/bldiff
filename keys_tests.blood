@@ -1,0 +1,35 @@
+namespace bldiff
+
+test "key sequences parse chords and modifiers" {
+    let ctrl: Vec<KeyChord> = parse_key_sequence("Ctrl-d")
+    assert ctrl.len() == 1u64
+    assert ctrl[0].code == 'd' && ctrl[0].mods == terminal.MOD_CTRL
+    let pair: Vec<KeyChord> = parse_key_sequence("] f")
+    assert pair.len() == 2u64
+    assert pair[0].code == ']' && pair[1].code == 'f'
+    let enter: Vec<KeyChord> = parse_key_sequence("Enter")
+    assert enter.len() == 1u64 && enter[0].code == terminal.KEY_ENTER
+    assert parse_key_sequence("Hyper-x").len() == 0u64
+}
+
+test "keymap applies overrides as command chains and resolves labels" {
+    let overrides: Vec<KeyBindSpec> = [
+        KeyBindSpec { key: "] f", commands: ["next_file", "center"] },
+    ]
+    let km: Vec<KeyBinding> = keymap_with(overrides)
+    let seq: Vec<KeyChord> = parse_key_sequence("] f")
+    match find_exact_binding(km.view_of(), seq.view_of()) {
+        .Some(idx) => {
+            let b = km[idx]
+            assert b.commands.len() == 2u64
+            assert b.commands[0] == "next_file" && b.commands[1] == "center"
+        },
+        .None => assert false,
+    }
+    assert bindings_for(km.view_of(), "move_down") == "j, Down"
+    assert bindings_for(km.view_of(), "keybind_list") == ""
+    assert command_title("center") == "Center selected line"
+    let prefix: Vec<KeyChord> = parse_key_sequence("[")
+    assert has_prefix_binding(km.view_of(), prefix.view_of())
+    assert parse_key_sequence("q").len() == 1u64
+}

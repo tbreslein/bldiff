@@ -1,0 +1,216 @@
+/// Readline layer in front of `tui.TextInputState.handle_key`: Ctrl-b/f, Alt-b/f, Alt-d,
+/// Alt-Backspace, a kill ring and Ctrl-y/Alt-y yank. Shared by the composer and picker query.
+namespace bldiff
+
+@derive(std.Show)
+pub struct KillRing {
+    pub items: Vec<str>
+    pub idx: u64
+    pub yank_start: u64
+    pub yank_end: u64
+    pub last_yank: bool
+}
+
+pub fn KillRing.new() -> KillRing {
+    KillRing { items: [], idx: 0u64, yank_start: 0u64, yank_end: 0u64, last_yank: false }
+}
+
+pub fn KillRing.push(mut r: KillRing, text: str) {
+    if text.len() == 0u64 { return }
+    r.items.push(text.clone())
+    r.idx = r.items.len() - 1u64
+    r.last_yank = false
+}
+
+fn is_space_cp(c: u32) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+        || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A)
+        || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+fn is_word_cp(c: u32) -> bool {
+    if c >= 'a' && c <= 'z' { return true }
+    if c >= 'A' && c <= 'Z' { return true }
+    if c >= '0' && c <= '9' { return true }
+    if c == '_' { return true }
+    if c < 128 { return false }
+    if is_space_cp(c) { return false }
+    if (c >= 0x2000 && c <= 0x206F) || (c >= 0x2190 && c <= 0x2BFF)
+        || (c >= 0x3000 && c <= 0x303F) || (c >= 0x1F000 && c <= 0x1FAFF) {
+        return false
+    }
+    true
+}
+
+fn char_class_at(text: str, at: u64) -> u8 {
+    if at >= text.len() { return 0u8 }
+    let c = text.scalar_at(at)
+    if is_space_cp(c) { 1u8 } else if is_word_cp(c) { 2u8 } else { 3u8 }
+}
+
+fn clamp_at(text: str, at: u64) -> u64 {
+    if at >= text.len() { text.len() } else { std.text.floor_char_boundary(text, at) }
+}
+
+fn prev_word(text: str, at: u64) -> u64 {
+    let p = clamp_at(text, at)
+    while p > 0u64 {
+        let q = std.text.prev_grapheme(text, p)
+        if char_class_at(text, q) != 1u8 { break }
+        p = q
+    }
+    if p == 0u64 { return 0u64 }
+    let q0 = std.text.prev_grapheme(text, p)
+    let cls = char_class_at(text, q0)
+    while p > 0u64 {
+        let q = std.text.prev_grapheme(text, p)
+        if char_class_at(text, q) != cls { break }
+        p = q
+    }
+    p
+}
+
+fn next_word(text: str, at: u64) -> u64 {
+    let n = text.len()
+    let p = clamp_at(text, at)
+    while p < n {
+        if char_class_at(text, p) != 1u8 { break }
+        p = std.text.next_grapheme(text, p)
+    }
+    if p >= n { return n }
+    let cls = char_class_at(text, p)
+    while p < n {
+        if char_class_at(text, p) != cls { break }
+        p = std.text.next_grapheme(text, p)
+    }
+    p
+}
+
+fn line_start(text: str, at: u64) -> u64 {
+    let p = if at > text.len() { text.len() } else { at }
+    let i = p
+    while i > 0u64 {
+        if text.byte(i - 1u64) == 10u8 { return i }
+        i -= 1u64
+    }
+    0u64
+}
+
+fn line_bounds(text: str, at: u64) -> (u64, u64) {
+    let n = text.len()
+    let p = if at > n { n } else { at }
+    let start = line_start(text, p)
+    let i = p
+    while i < n && text.byte(i) != 10u8 { i += 1u64 }
+    let nl = i
+    let ce = if nl > start && text.byte(nl - 1u64) == 13u8 { nl - 1u64 } else { nl }
+    (ce, nl)
+}
+
+fn letter_is(code: u32, lower: u32) -> bool {
+    code == lower || code == lower - 32u32
+}
+
+fn kill_range(mut text: tui.TextInputState, mut ring: KillRing, start: u64, end: u64) -> tui.InputAction {
+    if end <= start { return tui.InputAction.None }
+    let s = text.text()
+    let killed = s[start..end].clone()
+    let changed = text.replace_range(start, end, "")
+    if !changed { return tui.InputAction.None }
+    ring.push(killed)
+    tui.InputAction.Changed
+}
+
+fn kill_to_end(mut text: tui.TextInputState, mut ring: KillRing) -> tui.InputAction {
+    let s = text.text()
+    let p = clamp_at(s, text.caret())
+    let (ce, nl) = line_bounds(s, p)
+    let end = if p < ce { ce } else if nl < s.len() { nl + 1u64 } else { ce }
+    kill_range(mut text, mut ring, p, end)
+}
+
+fn kill_to_start(mut text: tui.TextInputState, mut ring: KillRing) -> tui.InputAction {
+    let s = text.text()
+    let p = clamp_at(s, text.caret())
+    let start = line_start(s, p)
+    kill_range(mut text, mut ring, start, p)
+}
+
+fn kill_word_back(mut text: tui.TextInputState, mut ring: KillRing) -> tui.InputAction {
+    let s = text.text()
+    let p = clamp_at(s, text.caret())
+    let start = prev_word(s, p)
+    kill_range(mut text, mut ring, start, p)
+}
+
+fn kill_word_forward(mut text: tui.TextInputState, mut ring: KillRing) -> tui.InputAction {
+    let s = text.text()
+    let p = clamp_at(s, text.caret())
+    let end = next_word(s, p)
+    kill_range(mut text, mut ring, p, end)
+}
+
+fn yank_last(mut text: tui.TextInputState, mut ring: KillRing) -> tui.InputAction {
+    if ring.items.len() == 0u64 {
+        ring.last_yank = false
+        return tui.InputAction.None
+    }
+    let idx = ring.items.len() - 1u64
+    let yanked = ring.items[idx].clone()
+    let start = text.caret()
+    let changed = text.insert(yanked)
+    if !changed { return tui.InputAction.None }
+    ring.idx = idx
+    ring.yank_start = start
+    ring.yank_end = text.caret()
+    ring.last_yank = true
+    tui.InputAction.Changed
+}
+
+fn yank_pop(mut text: tui.TextInputState, mut ring: KillRing) -> tui.InputAction {
+    if !ring.last_yank || ring.items.len() == 0u64 { return tui.InputAction.None }
+    let next = if ring.idx > 0u64 { ring.idx - 1u64 } else { ring.items.len() - 1u64 }
+    if next == ring.idx { return tui.InputAction.None }
+    let s = text.text()
+    if ring.yank_start > ring.yank_end || ring.yank_end > s.len() {
+        ring.last_yank = false
+        return tui.InputAction.None
+    }
+    let item = ring.items[next].clone()
+    let changed = text.replace_range(ring.yank_start, ring.yank_end, item.clone())
+    if !changed { return tui.InputAction.None }
+    ring.idx = next
+    ring.yank_end = ring.yank_start + item.len()
+    ring.last_yank = true
+    tui.InputAction.Changed
+}
+
+/// Handles one key for a text input, intercepting the extra readline keys before
+/// `TextInputState.handle_key`. Ctrl-y yanks (redo stays on Ctrl-Shift-z).
+pub fn edit_key(mut text: tui.TextInputState, mut ring: KillRing, code: u32, mods: u8, kind: u8) -> tui.InputAction {
+    if kind == terminal.KEY_RELEASE { return tui.InputAction.None }
+    let has_ctrl = (mods & terminal.MOD_CTRL) != 0u8
+    let has_alt = (mods & terminal.MOD_ALT) != 0u8
+    let has_shift = (mods & terminal.MOD_SHIFT) != 0u8
+
+    let ctrl_y = has_ctrl && !has_alt && !has_shift && letter_is(code, 'y')
+    let alt_y = has_alt && !has_ctrl && letter_is(code, 'y')
+    if !ctrl_y && !alt_y { ring.last_yank = false }
+
+    if has_ctrl && !has_alt && !has_shift {
+        if letter_is(code, 'b') { return text.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT, mods: 0u8, kind }) }
+        if letter_is(code, 'f') { return text.handle_key(tui.KeyEvent { code: terminal.KEY_RIGHT, mods: 0u8, kind }) }
+        if letter_is(code, 'k') { return kill_to_end(mut text, mut ring) }
+        if letter_is(code, 'u') { return kill_to_start(mut text, mut ring) }
+        if letter_is(code, 'w') { return kill_word_back(mut text, mut ring) }
+        if letter_is(code, 'y') { return yank_last(mut text, mut ring) }
+    }
+    if has_alt && !has_ctrl {
+        if letter_is(code, 'b') { return text.handle_key(tui.KeyEvent { code: terminal.KEY_LEFT, mods: terminal.MOD_ALT, kind }) }
+        if letter_is(code, 'f') { return text.handle_key(tui.KeyEvent { code: terminal.KEY_RIGHT, mods: terminal.MOD_ALT, kind }) }
+        if letter_is(code, 'd') { return kill_word_forward(mut text, mut ring) }
+        if letter_is(code, 'y') { return yank_pop(mut text, mut ring) }
+        if code == terminal.KEY_BACKSPACE { return kill_word_back(mut text, mut ring) }
+    }
+    text.handle_key(tui.KeyEvent { code, mods, kind })
+}

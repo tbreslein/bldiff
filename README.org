@@ -13,13 +13,17 @@ submissions can go to GitHub or GitLab.
 Draft comments never leave the repo: state lives under =.git/bldiff/= and is
 never committed or pushed.
 
-* Status — v0.1
+* Status — v0.2
 
 Works today:
 
-- TUI diff reviewer: continuous unified diff, j/k + page/hunk/top-bottom
-  movement, range selection with visible highlight, inline comment boxes
-  (todo / question) with readline editing and wrapping.
+- TUI diff reviewer: continuous unified diff, j/k + page/hunk/file/thread/
+  draft movement, range selection with visible highlight, inline comment
+  boxes (todo / question) with readline editing, wrapping, a kill ring,
+  =$EDITOR= hand-off, search, editable/deletable drafts, configurable
+  keybinds (including command chains), a command palette, and viewport
+  centering. The cursor can land on a whole comment box, which highlights
+  the box and lets you edit or delete drafts.
 - All eight review scopes through a fuzzy picker: uncommitted, unstaged,
   staged, last commit, HEAD vs commit, commit A vs B, HEAD vs branch,
   branch A vs B (branch comparisons use the merge-base).
@@ -31,11 +35,10 @@ Works today:
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
   and an example config.
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): =e= and =Ctrl-o= do not
-spawn =$EDITOR=, =/= search is not implemented, stale comments are hidden
-rather than displayed, saved comments cannot be edited or deleted, the
-missing readline keys are deferred, and forge (=gh=/=glab=) submission and
-semantic anchors are later work.
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): stale comments are
+hidden rather than displayed, sealed comments are immutable (drafts can be
+edited/deleted), and forge (=gh=/=glab=) submission and semantic anchors
+are later work.
 
 * Requirements
 
@@ -87,10 +90,14 @@ The loop:
 
 | Key | Action |
 |-----+--------|
-| =j= / =k=, =Up= / =Down= | move one line |
+| =j= / =k=, =Up= / =Down= | move one line or select the next/previous comment box |
 | =Ctrl-d= / =Ctrl-u= | half page down / up |
 | =g= / =G= | top / bottom |
-| =[= / =]= | previous / next hunk |
+| =z= | center the selected line in the viewport (cursor stays put) |
+| =[= then =f= / =]= then =f= | previous / next file |
+| =[= then =h= / =]= then =h= | previous / next hunk |
+| =[= then =t= / =]= then =t= | previous / next thread (comment) |
+| =[= then =d= / =]= then =d= | previous / next draft |
 | =v= | start / cancel range selection, then move and press =t= or =a= |
 | =t= | comment as =todo= on the current line |
 | =a= | comment as =question= ("ask") |
@@ -99,11 +106,22 @@ The loop:
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
 | =?= | toggle the key-hint footer |
 | =q=, =Ctrl-c= | close help first, then quit |
+| =e= | open the current file at the cursor line in =$EDITOR= (=$VISUAL= then =$EDITOR= then =vi=) |
+| =:= | open the command palette (fuzzy list of commands with configured keys) |
+| =/= | search the diff (case-insensitive) |
+| =n= / =N= | next / previous search match |
+| =Enter= | edit the selected draft in the comment box |
+| =x= | delete the selected draft |
+| =C= then =C= | clear all comment state for this branch (=Esc= cancels) |
 | in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
-| in the comment box: =Ctrl-a/e/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z= / =Ctrl-y=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing |
+| in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
+| in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
 
-Not implemented yet: =/= search, =e= (open file in =$EDITOR=), =Ctrl-o=
-(edit comment body in =$EDITOR=) — they currently show a status message.
+All navigation wraps at the ends (files, hunks, threads, drafts, search
+matches). Clearing with =C= removes the branch's comment state (drafts and
+sealed history); sealed submissions under =submissions/= are immutable and
+kept. The command palette also has a =List configured keybinds= command
+(no default keybinding) that opens a floating list of the active keymap.
 
 ** Pickers
 
@@ -114,6 +132,8 @@ refs open a second picker:
   up to 300 from HEAD and all branch tips);
 - branches list local branches first (current marked), then =origin/*=
   remotes;
+- scrollable result lists keep their scroll position while the cursor moves
+  inside the window and show a scrollbar thumb on the right border;
 - typing filters with fuzzy matching; =↑/↓= or =Ctrl-p/n= move, =Enter=
   picks, =Esc= cancels.
 
@@ -142,20 +162,44 @@ First existing file wins. =bldiff --config FILE= (also =-c FILE=,
 =--config=FILE=) skips discovery and loads FILE on top of the defaults; an
 unreadable file exits 2. Without a config file the default palette uses the
 terminal's 16-color ANSI palette (muted text ANSI 8, adds green, deletes red,
-files blue, hunks magenta) with =comment_bg= at 256-color 237.
+files blue, hunks magenta) with =comment_bg= at 256-color 237,
+=comment_selected_bg= at 238, =comment_selected_border= at ANSI 7, and
+=cursor_bg= at 238.
 
-Config is a TOML subset today: a flat =[colors]= table with
-=key = "value"= lines. Values are hex (=#RRGGBB=), ANSI names
+Config is a TOML subset today: a =[colors]= table with =key = "value"=
+lines and a =[keys]= table with =key sequence = ["command", ...]= lines.
+Color values are hex (=#RRGGBB=), ANSI names
 (=red=, =bright-blue=, =grey= = =bright-black=, …), =default=, or an index
 string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
-sections and keys are ignored. Keys:
+sections and keys are ignored. Color keys:
 
 =fg=, =muted=, =file=, =hunk=, =add=, =del=, =todo=, =ask=, =editing=,
-=sent=, =panel_bg=, =panel_border=, =range_bg=, =comment_bg=.
+=sent=, =panel_bg=, =panel_border=, =range_bg=, =comment_bg=,
+=comment_selected_bg=, =comment_selected_border=, =cursor_bg=.
+
+Keybinds live in a =[keys]= table, mapping a space-separated key sequence to
+a list of commands run in order. Key names are single characters or
+=Enter=, =Esc=, =Up=, =Down=, =Left=, =Right=, =Home=, =End=, =Tab=,
+=Space=, =Backspace=, =Delete=, =PageUp=, =PageDown=; modifiers are
+prefixed =Ctrl-=, =Alt-=, =Shift-= (e.g. =Ctrl-d=, =Alt-b=, =Ctrl-Shift-z=).
+A later binding for the same sequence replaces the default; an empty list
+unbinds it. The example config mirrors every default binding and overrides
+the =[=/=]= navigation keys to chain movement and =center=:
+
+#+begin_src toml
+[keys]
+"z" = ["center"]
+"] f" = ["next_file", "center"]
+"[ f" = ["prev_file", "center"]
+":" = ["command_palette"]
+#+end_src
+
+Run =List configured keybinds= from the =:= palette to see the active map.
 
 See [[file:example-config/bldiff.toml][example-config/bldiff.toml]] for the
-gruvsimple.nvim-based palette used in development; a test asserts that file
-lists every configurable color key.
+gruvsimple.nvim-based palette and full keymap used in development; tests
+assert that file lists every configurable color key and mirrors every
+default keybind.
 
 * Storage
 
@@ -182,9 +226,13 @@ blood build -o bldiff
 
 The suite covers markdown rendering, JSON round-trips, submission sealing and
 consumer cursors, git scope loading against a temporary repository, quote
-relocation, wrapping/caret placement, the palette config parser (including
-that =example-config/bldiff.toml= lists every key), and the TUI key flow
-driven headlessly through =Ui=.
+relocation, wrapping/caret placement, search and navigation prefixes,
+comment-box selection, draft edit/delete/clear, centering, configurable
+keybind chains and the command palette/keybind list, the readline helper and
+kill ring, editor selection/argv and the fake-editor temp-file roundtrip,
+the config parser (including that =example-config/bldiff.toml= lists every
+color key and default keybind), and the TUI key flow headlessly through
+=Ui=.
 
 | File | Role |
 |------+------|
@@ -192,13 +240,16 @@ driven headlessly through =Ui=.
 | =repo.blood= | git scopes, row building, relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
-| =config.blood= | config discovery and =[colors]= parsing |
-| =app.blood= | TUI state, key handling, pickers, line building, painting |
+| =config.blood= | config discovery, =[colors]=, and =[keys]= parsing |
+| =keys.blood= | command metadata, default keymap, key parsing/matching |
+| =input.blood= | readline layer and kill ring shared by composer and picker |
+| =editor.blood= | =$EDITOR= discovery, argv, launching, temp-file body roundtrip |
+| =app.blood= | TUI state, keybind dispatch, command palette, pickers, line building, painting |
 | =main.blood= | CLI verbs, =wait= loop, TUI host loop |
 
 - [[file:DESIGN.org][DESIGN.org]] — decisions, rationale, roadmap, open
   questions, implementation status and config reference.
-- [[file:HANDOFF.md][HANDOFF.md]] — the next task for a fresh agent.
+- [[file:HANDOFF.md][HANDOFF.md]] — v0.2 state and remaining backlog.
 
 * Neovim and the agent
 

@@ -14,4 +14,52 @@ sent = "#7c6f64"
 panel_bg = "#363636"
 panel_border = "#d4be98"
 range_bg = "#363636"
-comment_bg = "#363636"
+comment_bg = "#2e2e2e"
+comment_selected_bg = "#363636"
+comment_selected_border = "#d4be98"
+cursor_bg = "#3c3836"
+
+# Normal-mode keybindings: each key sequence maps to a list of commands run in order.
+# Key sequences are space-separated tokens ("Ctrl-d", "Alt-b", "Shift-...", named keys
+# like Enter/Esc/Up/Down, or single characters). Press `:` for the command palette,
+# then run `List configured keybinds` to see the active bindings. This file mirrors
+# all defaults; the `[`/`]`
+# navigation bindings additionally chain `center` so the viewport follows
+# each jump.
+[keys]
+"j" = ["move_down"]
+"Down" = ["move_down"]
+"k" = ["move_up"]
+"Up" = ["move_up"]
+"Ctrl-d" = ["page_down"]
+"Ctrl-u" = ["page_up"]
+"g" = ["top"]
+"G" = ["bottom"]
+"[ f" = ["prev_file", "center"]
+"] f" = ["next_file", "center"]
+"[ h" = ["prev_hunk", "center"]
+"] h" = ["next_hunk", "center"]
+"[ t" = ["prev_thread", "center"]
+"] t" = ["next_thread", "center"]
+"[ d" = ["prev_draft", "center"]
+"] d" = ["next_draft", "center"]
+"z" = ["center"]
+"t" = ["new_todo"]
+"a" = ["new_question"]
+"v" = ["toggle_range"]
+"Enter" = ["edit_draft"]
+"x" = ["delete_draft"]
+"s" = ["send"]
+"r" = ["reload"]
+"d" = ["scope_picker"]
+"e" = ["open_editor"]
+"/" = ["search"]
+"n" = ["search_next"]
+"N" = ["search_prev"]
+"C" = ["clear_state"]
+"?" = ["help"]
+"Esc" = ["cancel"]
+"q" = ["quit"]
+"Ctrl-c" = ["quit"]
+":" = ["command_palette"]
+# keybind_list has no default key binding; run it from the command palette (:).

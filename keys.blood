@@ -1,0 +1,271 @@
+/// Command metadata, keybind configuration parsing, and key sequence matching.
+namespace bldiff
+
+@derive(Copy, std.Eq, std.Show)
+pub struct KeyChord {
+    pub code: u32
+    pub mods: u8
+}
+
+@derive(std.Eq, std.Show)
+pub struct KeyBindSpec {
+    pub key: str
+    pub commands: Vec<str>
+}
+
+@derive(std.Eq, std.Show)
+pub struct KeyBinding {
+    pub key: str
+    pub chords: Vec<KeyChord>
+    pub commands: Vec<str>
+}
+
+@derive(std.Eq, std.Show)
+pub struct CommandInfo {
+    pub id: str
+    pub title: str
+}
+
+fn cmd(id: str, title: str) -> CommandInfo { CommandInfo { id: id.clone(), title: title.clone() } }
+
+pub fn commands() -> Vec<CommandInfo> {
+    [
+        cmd("move_down", "Move down"),
+        cmd("move_up", "Move up"),
+        cmd("page_down", "Page down"),
+        cmd("page_up", "Page up"),
+        cmd("top", "Top of diff"),
+        cmd("bottom", "Bottom of diff"),
+        cmd("prev_file", "Previous file"),
+        cmd("next_file", "Next file"),
+        cmd("prev_hunk", "Previous hunk"),
+        cmd("next_hunk", "Next hunk"),
+        cmd("prev_thread", "Previous thread"),
+        cmd("next_thread", "Next thread"),
+        cmd("prev_draft", "Previous draft"),
+        cmd("next_draft", "Next draft"),
+        cmd("center", "Center selected line"),
+        cmd("toggle_range", "Toggle range selection"),
+        cmd("new_todo", "New todo comment"),
+        cmd("new_question", "New question comment"),
+        cmd("edit_draft", "Edit selected draft"),
+        cmd("delete_draft", "Delete selected draft"),
+        cmd("send", "Send drafts"),
+        cmd("reload", "Reload diff"),
+        cmd("scope_picker", "Change diff scope"),
+        cmd("open_editor", "Open file in $$EDITOR"),
+        cmd("search", "Search diff"),
+        cmd("search_next", "Next search match"),
+        cmd("search_prev", "Previous search match"),
+        cmd("clear_state", "Clear branch comment state"),
+        cmd("help", "Toggle help"),
+        cmd("cancel", "Cancel / clear selection"),
+        cmd("quit", "Quit"),
+        cmd("command_palette", "Open command palette"),
+        cmd("keybind_list", "List configured keybinds"),
+    ]
+}
+
+pub fn command_title(id: str) -> str {
+    for c in commands() {
+        if c.id == id { return c.title.clone() }
+    }
+    id.clone()
+}
+
+fn kb(key: str, cmds: Vec<str>) -> KeyBindSpec { KeyBindSpec { key: key.clone(), commands: cmds.clone() } }
+
+/// Default normal-mode keybindings. The example config mirrors all of these, overriding
+/// the `[`/`]` navigation bindings to chain `[<move>, "center"]`.
+pub fn default_keybind_specs() -> Vec<KeyBindSpec> {
+    [
+        kb("j", ["move_down"]),
+        kb("Down", ["move_down"]),
+        kb("k", ["move_up"]),
+        kb("Up", ["move_up"]),
+        kb("Ctrl-d", ["page_down"]),
+        kb("Ctrl-u", ["page_up"]),
+        kb("g", ["top"]),
+        kb("G", ["bottom"]),
+        kb("[ f", ["prev_file"]),
+        kb("] f", ["next_file"]),
+        kb("[ h", ["prev_hunk"]),
+        kb("] h", ["next_hunk"]),
+        kb("[ t", ["prev_thread"]),
+        kb("] t", ["next_thread"]),
+        kb("[ d", ["prev_draft"]),
+        kb("] d", ["next_draft"]),
+        kb("z", ["center"]),
+        kb("t", ["new_todo"]),
+        kb("a", ["new_question"]),
+        kb("v", ["toggle_range"]),
+        kb("Enter", ["edit_draft"]),
+        kb("x", ["delete_draft"]),
+        kb("s", ["send"]),
+        kb("r", ["reload"]),
+        kb("d", ["scope_picker"]),
+        kb("e", ["open_editor"]),
+        kb("/", ["search"]),
+        kb("n", ["search_next"]),
+        kb("N", ["search_prev"]),
+        kb("C", ["clear_state"]),
+        kb("?", ["help"]),
+        kb("Esc", ["cancel"]),
+        kb("q", ["quit"]),
+        kb("Ctrl-c", ["quit"]),
+        kb(":", ["command_palette"]),
+    ]
+}
+
+pub fn parse_key_chord(token: str) -> Option<KeyChord> {
+    let rest = token.trim().clone()
+    let mods: u8 = 0u8
+    let parsing: bool = true
+    while parsing {
+        if std.text.starts_with(rest, "Ctrl-") {
+            mods = mods | terminal.MOD_CTRL
+            rest = rest[5u64..rest.len()].clone()
+        } else if std.text.starts_with(rest, "Alt-") {
+            mods = mods | terminal.MOD_ALT
+            rest = rest[4u64..rest.len()].clone()
+        } else if std.text.starts_with(rest, "Shift-") {
+            mods = mods | terminal.MOD_SHIFT
+            rest = rest[6u64..rest.len()].clone()
+        } else {
+            parsing = false
+        }
+    }
+    if rest.len() == 0u64 { return .None }
+    let named: Option<u32> = match rest {
+        "Enter" => .Some(terminal.KEY_ENTER),
+        "Esc" | "Escape" => .Some(terminal.KEY_ESCAPE),
+        "Up" => .Some(terminal.KEY_UP),
+        "Down" => .Some(terminal.KEY_DOWN),
+        "Left" => .Some(terminal.KEY_LEFT),
+        "Right" => .Some(terminal.KEY_RIGHT),
+        "Home" => .Some(terminal.KEY_HOME),
+        "End" => .Some(terminal.KEY_END),
+        "Backspace" => .Some(terminal.KEY_BACKSPACE),
+        "Delete" => .Some(terminal.KEY_DELETE),
+        "Tab" => .Some(terminal.KEY_TAB),
+        "Space" => .Some(32u32),
+        "PageUp" => .Some(terminal.KEY_PAGE_UP),
+        "PageDown" => .Some(terminal.KEY_PAGE_DOWN),
+        _ => .None,
+    }
+    match named {
+        .Some(code) => .Some(KeyChord { code, mods }),
+        .None => {
+            if std.text.char_count(rest.clone()) != 1u64 { return .None }
+            let code: u32 = std.text.scalar_at(rest.clone(), 0u64)
+            .Some(KeyChord { code, mods })
+        },
+    }
+}
+
+/// Space-separated key tokens, e.g. `"] f"` or `"Ctrl-d"`. Invalid tokens yield an empty list.
+pub fn parse_key_sequence(key: str) -> Vec<KeyChord> {
+    let out: Vec<KeyChord> = []
+    for tok in key.split(" ") {
+        let t: str = tok.trim().clone()
+        if t.len() == 0u64 { continue }
+        match parse_key_chord(t) {
+            .Some(c) => out.push(c),
+            .None => return [],
+        }
+    }
+    out
+}
+
+fn same_chords(a: [KeyChord], b: [KeyChord]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].code != b[i].code || a[i].mods != b[i].mods { return false }
+    }
+    true
+}
+
+/// Defaults with config overrides applied: matching key sequences replace the default
+/// command list; new sequences append.
+pub fn keymap_with(overrides: Vec<KeyBindSpec>) -> Vec<KeyBinding> {
+    let out: Vec<KeyBinding> = []
+    for spec in default_keybind_specs() {
+        let chords: Vec<KeyChord> = parse_key_sequence(spec.key.clone())
+        if chords.len() > 0u64 {
+            out.push(KeyBinding { key: spec.key.clone(), chords, commands: spec.commands.clone() })
+        }
+    }
+    for ov in overrides {
+        let chords: Vec<KeyChord> = parse_key_sequence(ov.key.clone())
+        if chords.len() == 0u64 { continue }
+        let found: bool = false
+        for i in 0..out.len() {
+            if same_chords(out[i].chords.view_of(), chords.view_of()) {
+                out[i] = KeyBinding { key: ov.key.clone(), chords: chords.clone(), commands: ov.commands.clone() }
+                found = true
+                break
+            }
+        }
+        if !found {
+            out.push(KeyBinding { key: ov.key.clone(), chords, commands: ov.commands.clone() })
+        }
+    }
+    out
+}
+
+fn chord_equal(event: KeyChord, bound: KeyChord) -> bool {
+    if event.code != bound.code { return false }
+    let em: u8 = event.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)
+    let bm: u8 = bound.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)
+    if em != bm { return false }
+    if (bound.mods & terminal.MOD_SHIFT) != 0u8 && (event.mods & terminal.MOD_SHIFT) == 0u8 { return false }
+    true
+}
+
+pub fn find_exact_binding(keymap: [KeyBinding], seq: [KeyChord]) -> Option<u64> {
+    for bi in 0..keymap.len() {
+        let b = keymap[bi]
+        if b.chords.len() != seq.len() { continue }
+        let ok: bool = true
+        for i in 0..seq.len() {
+            if !chord_equal(seq[i], b.chords[i]) { ok = false; break }
+        }
+        if ok { return .Some(bi) }
+    }
+    .None
+}
+
+pub fn has_prefix_binding(keymap: [KeyBinding], seq: [KeyChord]) -> bool {
+    if seq.len() == 0u64 { return false }
+    for bi in 0..keymap.len() {
+        let b = keymap[bi]
+        if b.chords.len() <= seq.len() { continue }
+        let ok: bool = true
+        for i in 0..seq.len() {
+            if !chord_equal(seq[i], b.chords[i]) { ok = false; break }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+pub fn bindings_for(keymap: [KeyBinding], command_id: str) -> str {
+    let out = ""
+    for b in keymap {
+        if b.commands.contains(command_id.clone()) {
+            if out.len() > 0u64 { out.push(", ") }
+            out.push(b.key.clone())
+        }
+    }
+    out
+}
+
+pub fn command_chain_title(commands: [str]) -> str {
+    if commands.len() == 0u64 { return "(unbound)".clone() }
+    let out = ""
+    for c in commands {
+        if out.len() > 0u64 { out.push(" + ") }
+        out.push(command_title(c.clone()))
+    }
+    out
+}

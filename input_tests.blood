@@ -1,0 +1,107 @@
+namespace bldiff
+
+priv fn seed(text: str) -> tui.TextInputState {
+    tui.TextInputState.single_line().with_text(text.clone())
+}
+
+priv fn press(mut s: tui.TextInputState, mut r: KillRing, code: u32, mods: u8) -> tui.InputAction {
+    edit_key(mut s, mut r, code, mods, terminal.KEY_PRESS)
+}
+
+priv fn type_text(mut s: tui.TextInputState, mut r: KillRing, text: str) {
+    for c in text.chars() {
+        let _ = edit_key(mut s, mut r, c, 0u8, terminal.KEY_PRESS)
+    }
+}
+
+test "readline Ctrl-b/f move by grapheme and Alt-b/f by word" {
+    let r = KillRing.new()
+    let s = seed("aé")
+    let _ = press(mut s, mut r, 'b', terminal.MOD_CTRL)
+    let _ = press(mut s, mut r, 'X', 0u8)
+    assert s.text() == "aXé"
+    let _ = press(mut s, mut r, 'f', terminal.MOD_CTRL)
+    let _ = press(mut s, mut r, 'Y', 0u8)
+    assert s.text() == "aXéY"
+
+    let s2 = seed("foo bar/baz")
+    let _ = press(mut s2, mut r, 'b', terminal.MOD_ALT)
+    let _ = press(mut s2, mut r, 'X', 0u8)
+    assert s2.text() == "foo bar/Xbaz"
+
+    let s3 = seed("foo bar/baz")
+    let _ = press(mut s3, mut r, 'a', terminal.MOD_CTRL)
+    let _ = press(mut s3, mut r, 'f', terminal.MOD_ALT)
+    let _ = press(mut s3, mut r, 'X', 0u8)
+    assert s3.text() == "fooX bar/baz"
+}
+
+test "readline Alt-d and Alt-Backspace kill words" {
+    let r = KillRing.new()
+    let s = seed("hello world")
+    let _ = press(mut s, mut r, 'a', terminal.MOD_CTRL)
+    let _ = press(mut s, mut r, 'd', terminal.MOD_ALT)
+    assert s.text() == " world"
+    assert r.items.len() == 1u64 && r.items[0] == "hello"
+    let _ = press(mut s, mut r, 'y', terminal.MOD_CTRL)
+    assert s.text() == "hello world"
+
+    let s2 = seed("src/auth.ts")
+    let _ = press(mut s2, mut r, terminal.KEY_BACKSPACE, terminal.MOD_ALT)
+    assert s2.text() == "src/auth."
+    let _ = press(mut s2, mut r, 'y', terminal.MOD_CTRL)
+    assert s2.text() == "src/auth.ts"
+}
+
+test "readline kill ring yank and Alt-y cycle" {
+    let r = KillRing.new()
+    let s = seed("alpha beta gamma")
+    let _ = press(mut s, mut r, 'w', terminal.MOD_CTRL)
+    assert s.text() == "alpha beta "
+    let _ = press(mut s, mut r, 'w', terminal.MOD_CTRL)
+    assert s.text() == "alpha "
+    assert r.items.len() == 2u64
+    let _ = press(mut s, mut r, 'y', terminal.MOD_CTRL)
+    assert s.text() == "alpha beta "
+    let _ = press(mut s, mut r, 'y', terminal.MOD_ALT)
+    assert s.text() == "alpha gamma"
+    let _ = press(mut s, mut r, 'y', terminal.MOD_ALT)
+    assert s.text() == "alpha beta "
+
+    let k = seed("hello world")
+    let _ = press(mut k, mut r, 'a', terminal.MOD_CTRL)
+    for _ in 0..5u64 { let _ = press(mut k, mut r, 'f', terminal.MOD_CTRL) }
+    let _ = press(mut k, mut r, 'k', terminal.MOD_CTRL)
+    assert k.text() == "hello"
+    let _ = press(mut k, mut r, 'y', terminal.MOD_CTRL)
+    assert k.text() == "hello world"
+
+    let u = seed("hello world")
+    let _ = press(mut u, mut r, 'a', terminal.MOD_CTRL)
+    for _ in 0..5u64 { let _ = press(mut u, mut r, 'f', terminal.MOD_CTRL) }
+    let _ = press(mut u, mut r, 'u', terminal.MOD_CTRL)
+    assert u.text() == " world"
+    let _ = press(mut u, mut r, 'y', terminal.MOD_CTRL)
+    assert u.text() == "hello world"
+}
+
+test "readline undo and redo survive; Ctrl-y is yank not redo" {
+    let r = KillRing.new()
+    let s = seed("abc")
+    type_text(mut s, mut r, "d")
+    assert s.text() == "abcd"
+    let _ = press(mut s, mut r, 'z', terminal.MOD_CTRL)
+    assert s.text() == "abc"
+    let _ = press(mut s, mut r, 'y', terminal.MOD_CTRL)
+    assert s.text() == "abc"
+    let _ = press(mut s, mut r, 'z', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+    assert s.text() == "abcd"
+
+    let k = seed("one two")
+    let _ = press(mut k, mut r, 'w', terminal.MOD_CTRL)
+    assert k.text() == "one "
+    let _ = press(mut k, mut r, 'z', terminal.MOD_CTRL)
+    assert k.text() == "one two"
+    let _ = press(mut k, mut r, 'z', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+    assert k.text() == "one "
+}
