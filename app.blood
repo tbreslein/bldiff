@@ -90,7 +90,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest, GrammarInstall }
 
 pub struct PickerItem { pub label: str, pub value: str }
 
@@ -164,9 +164,11 @@ pub struct Ui {
     pub height: u64,
     pub work_sig: str,
     pub pal: Palette,
+    pub grammar: GrammarSettings = GrammarSettings {},
+    pub grammar_prompts: Vec<str> = [],
 }
 
-pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette) -> Ui needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: GrammarSettings = GrammarSettings {}) -> Ui needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
     let ui = Ui {
         root: root.clone(),
         git_dir: git_dir.clone(),
@@ -202,8 +204,20 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette) -> Ui needs { s
         height: 24u64,
         work_sig: "",
         pal,
+        grammar: grammar.clone(),
+        grammar_prompts: [],
+    }
+    let auto_msgs: Vec<str> = []
+    if grammar.enabled && grammar.auto_install.len() > 0u64 {
+        match grammar_cache_root() {
+            .Some(cache_root) => auto_msgs = auto_install_grammars(grammar.clone(), cache_root),
+            .None => auto_msgs.push("no grammar cache directory for auto_install".clone()),
+        }
     }
     reload(mut ui)
+    if auto_msgs.len() > 0u64 {
+        ui.status = "${ui.status} — ${std.text.join(auto_msgs, "; ")}"
+    }
     ui
 }
 
@@ -215,8 +229,35 @@ fn set_status(mut ui: Ui, text: str) {
     ui.status = text.clone()
 }
 
+fn open_grammar_install_prompt(mut ui: Ui, name: str, ext: str) {
+    let items: Vec<PickerItem> = [
+        PickerItem { label: "Install grammar '${name}' for .${ext}".clone(), value: "yes".clone() },
+        PickerItem { label: "Not now".clone(), value: "no".clone() },
+    ]
+    open_picker(mut ui, PickKind.GrammarInstall, "Missing tree-sitter grammar", items, ScopeMode.Uncommitted, name)
+}
+
+fn maybe_ask_grammar_with_root(mut ui: Ui, cache_root: str) needs { std.sys.Fs } {
+    if !ui.grammar.enabled || !ui.grammar.ask_install { return }
+    if ui.picker is .Some(_) || ui.input is .Some(_) || ui.editor is .Some(_) { return }
+    let installed = installed_grammars(cache_root)
+    let paths: Vec<str> = []
+    for f in ui.review.files { paths.push(f.path.clone()) }
+    match missing_grammar_for_paths(ui.grammar.clone(), installed, paths, ui.grammar_prompts.clone()) {
+        .Some((name, ext)) => open_grammar_install_prompt(mut ui, name, ext),
+        .None => (),
+    }
+}
+
+fn maybe_ask_grammar(mut ui: Ui) needs { std.sys.Env, std.sys.Fs } {
+    match grammar_cache_root() {
+        .Some(root) => maybe_ask_grammar_with_root(mut ui, root),
+        .None => (),
+    }
+}
+
 pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
-    let loaded: Option<Review> = try load_review(ui.root, ui.scope.clone())
+    let loaded: Option<Review> = try load_review_with(ui.root, ui.scope.clone(), ui.grammar.enabled)
     match loaded {
         .Some(rv) => {
             ui.review = rv
@@ -263,6 +304,7 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
             ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review)
             let n: u64 = ui.review.files.len()
             ui.status = "${ui.review.summary}  (${n} files)"
+            maybe_ask_grammar(mut ui)
         },
         .None => {
             ui.status = "load failed"
@@ -1672,6 +1714,33 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             ui.thread_rows.clear()
             ui.cursor_thread = .None
             set_status(mut ui, "PR #${pr.id} — ${pr.title} (${pr.source} → ${pr.target})")
+            return Outcome.Stay
+        },
+        PickKind.GrammarInstall => {
+            let gname = p.first.clone()
+            ui.picker = .None
+            if value == "yes" {
+                match grammar_cache_root() {
+                    .Some(cache_root) => {
+                        let outcome = grammar_install_with(gname.clone(), cache_root, ui.grammar.clone())
+                        ui.grammar_prompts.push(gname.clone())
+                        if !outcome.ok {
+                            set_status(mut ui, "grammar install failed: ${outcome.error}")
+                            return Outcome.Stay
+                        }
+                        let names = std.text.join(outcome.installed, ", ")
+                        reload(mut ui)
+                        set_status(mut ui, "installed grammar ${names}")
+                    },
+                    .None => {
+                        ui.grammar_prompts.push(gname.clone())
+                        set_status(mut ui, "no grammar cache directory")
+                    },
+                }
+            } else {
+                ui.grammar_prompts.push(gname.clone())
+                set_status(mut ui, "skipped grammar '${gname}'")
+            }
             return Outcome.Stay
         },
     }

@@ -212,12 +212,25 @@ The quote-backed anchor now carries optional additive semantic metadata:
     fallback, JS/TS arrow =variable_declarator=). Plugin definitions merge
     with heuristic scanner definitions (deduped by kind/name/range), so
     coverage never shrinks when a grammar is installed.
+  - Config (=[treesitter]= / =[grammars.<name>]= in =bldiff.toml=):
+    =enabled= (default =true=; =false= skips grammar enrichment, auto-install
+    and prompts completely, leaving built-in scanner/quote only);
+    =auto_install = ["name", ...]= runs at TUI startup for missing grammars;
+    =ask_install= (default =false=) opens a yes/no picker when a review file's
+    extension has a configured/builtin fetch but no installed grammar (skip
+    remembers the choice for the session); =git=/=cc=/=cxx= override runtime
+    tool paths (empty = auto-discover). =[grammars.<name>]= supplies
+    =source= (repo URL or local path), optional =path= inside the source
+    (default ="."=; subdir manifest or root manifest entry match), =ref=
+    tag/branch, and optional =types= extension mapping; configured sources
+    override builtins for CLI install/auto-install/prompts. Example config
+    lists all builtins under =[grammars.*]= (test-enforced drift).
   - Graceful degradation: missing cache root, missing/corrupt plugin, plugin
     symbol/ABI mismatch, tree-sitter parse error (=root.has_error=), or
     unmatched extension fall back silently to the built-in scanner/quote
     path. Compile/install errors are CLI errors; =bldiff grammar doctor=
-    reports missing =cc=/=git= and missing plugins. The TUI never requires a
-    grammar, compiler, git, or network.
+    reports missing =cc=/=git= (using configured tool paths) and missing
+    plugins. The TUI never requires a grammar, compiler, git, or network.
   - Security: grammar plugins are native code loaded in-process. Only install
     trusted local grammars or the pinned known repos; no auto-download on
     file open.
@@ -657,11 +670,11 @@ Built in Blood 0.0.25 alongside this document.
 - *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
-- *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =list=, =remove <name>=, =doctor=. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + generated parser files. Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs. =load_review= enriches =FileContext= definitions from matching extension/file-type; missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Install/compile failures return readable CLI errors and =doctor= reports missing =cc=/=git=; TUI needs none of them at runtime.
+- *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =list=, =remove <name>=, =doctor=. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + generated parser files. Configured =[treesitter]= (=enabled= default true, =auto_install=, =ask_install= default false, =git=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-install runs at TUI startup for configured names; ask-install shows a yes/no picker for configured missing grammars when a review file needs them. Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
 - *Forge sinks*: =bldiff submit [--gh|--glab|--tangled]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=.
 - *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).
-- *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()= and every binding in =default_keybind_specs()=.
+- *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette, =[ui]=, =[treesitter]= options, all builtin =[grammars.<name>]= sources, and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()=, every binding in =default_keybind_specs()=, and every builtin grammar name.
 
 ** Known gaps (not yet done)
 
@@ -705,7 +718,9 @@ Built in Blood 0.0.25 alongside this document.
   configurable color key or default keybind is missing, so the example
   cannot drift from the schema.
 - *Format*: a TOML subset today — =[colors]= (=key = "value"=), =[keys]=
-  (="sequence" = ["command", ...]=), and =[ui]= (=reply_indent = N=) tables
+  (="sequence" = ["command", ...]=), =[ui]= (=reply_indent = N=),
+  =[treesitter]= (=enabled=, =auto_install=, =ask_install=, =git=, =cc=,
+  =cxx=), and =[grammars.<name>]= (=source=, =path=, =ref=, =types=) tables
   (=#= comments allowed). Unknown sections and keys are ignored so the file
   can grow.
 - *Values*: hex ="#RRGGBB"=, ANSI names =black red green yellow blue magenta
@@ -716,6 +731,12 @@ Built in Blood 0.0.25 alongside this document.
   comment_selected_border cursor_bg=.
 - *UI keys*: =[ui] reply_indent = 4= — spaces the bulk of PR-thread replies
   is indented under the first comment.
+- *Treesitter keys*: =[treesitter]= — =enabled= (bool, default =true=),
+  =auto_install= (array of grammar names, default =[]=), =ask_install= (bool,
+  default =false=), =git=, =cc=, =cxx= (empty = auto-discover). The example
+  config lists every builtin grammar source under =[grammars.<name>]=;
+  tests enforce that drift. Per-grammar keys: =source= (repo URL or local
+  path), =path= (default ="."=), =ref=, =types=.
 
 #+begin_src toml
 [colors]

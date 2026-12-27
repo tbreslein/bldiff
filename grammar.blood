@@ -11,6 +11,49 @@ pub struct GrammarMeta {
     pub source: str = ""
 }
 
+/// One configured grammar fetch override (`[grammars.<name>]` in config).
+@derive(std.Eq, std.Show)
+pub struct GrammarSourceConfig {
+    pub name: str
+    pub source: str = ""
+    pub path: str = "."
+    pub ref_name: str = ""
+    pub file_types: Vec<str> = []
+}
+
+/// Runtime dependency overrides passed to grammar build/install.
+@derive(std.Eq, std.Show)
+pub struct GrammarTools {
+    pub git: str = ""
+    pub cc: str = ""
+    pub cxx: str = ""
+}
+
+/// `[treesitter]` + `[grammars.<name>]` configuration.
+@derive(std.Eq, std.Show)
+pub struct GrammarSettings {
+    pub enabled: bool = true
+    pub auto_install: Vec<str> = []
+    pub ask_install: bool = false
+    pub git: str = ""
+    pub cc: str = ""
+    pub cxx: str = ""
+    pub sources: Vec<GrammarSourceConfig> = []
+}
+
+pub fn default_grammar_settings() -> GrammarSettings { GrammarSettings {} }
+
+pub fn GrammarSettings.tools(s: GrammarSettings) -> GrammarTools {
+    GrammarTools { git: s.git.clone(), cc: s.cc.clone(), cxx: s.cxx.clone() }
+}
+
+pub fn GrammarSettings.source_for(s: GrammarSettings, name: str) -> Option<GrammarSourceConfig> {
+    for src in s.sources {
+        if src.name == name { return .Some(src.clone()) }
+    }
+    .None
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct TsGrammarEntry {
     pub name: str = ""
@@ -55,6 +98,7 @@ struct KnownGrammar {
     pub name: str,
     pub repo: str,
     pub ref_name: str,
+    pub file_types: Vec<str>,
 }
 
 /// Override cache root (used by tests and power users), else XDG data, else ~/.local/share.
@@ -356,6 +400,21 @@ pub fn default_cxx() -> str needs { std.sys.Env, std.sys.Process } {
     "c++".clone()
 }
 
+pub fn grammar_git_cmd(tools: GrammarTools) -> str {
+    let t = tools.git.trim().clone()
+    if t.len() > 0u64 { t } else { "git".clone() }
+}
+
+pub fn grammar_cc_cmd(tools: GrammarTools) -> str needs { std.sys.Env, std.sys.Process } {
+    let t = tools.cc.trim().clone()
+    if t.len() > 0u64 { t } else { default_cc() }
+}
+
+pub fn grammar_cxx_cmd(tools: GrammarTools) -> str needs { std.sys.Env, std.sys.Process } {
+    let t = tools.cxx.trim().clone()
+    if t.len() > 0u64 { t } else { default_cxx() }
+}
+
 priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(path)? } catch { _ => false }
 }
@@ -375,6 +434,7 @@ priv fn build_one_grammar(
     entry: TsGrammarEntry,
     cache_root: str,
     source_label: str,
+    tools: GrammarTools,
 ) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let name = entry.name.clone()
     if !valid_grammar_name(name.clone()) { return (false, "invalid grammar name '${name}'") }
@@ -406,7 +466,7 @@ priv fn build_one_grammar(
         scanner = scanner_cpp
         is_cpp = true
     }
-    let compiler: str = if is_cpp { default_cxx() } else { default_cc() }
+    let compiler: str = if is_cpp { grammar_cxx_cmd(tools.clone()) } else { grammar_cc_cmd(tools.clone()) }
     let cache_dir = grammar_dir(cache_root.clone(), name.clone())
     let made: bool = try { std.sys.Fs.make_dir_all(cache_dir)?; true } catch { _ => false }
     if !made { return (false, "could not create grammar cache directory '${cache_dir}'") }
@@ -449,13 +509,13 @@ priv fn build_one_grammar(
     (true, "")
 }
 
-/// Builds every grammar listed in `source_dir/tree-sitter.json` into `cache_root`.
-pub fn grammar_install_dir(source_dir: str, cache_root: str, source_label: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+/// Builds every grammar listed in `source_dir/tree-sitter.json` or `package.json`.
+pub fn grammar_install_dir_tools(source_dir: str, cache_root: str, source_label: str, tools: GrammarTools) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let installed: Vec<str> = []
     let (ok, err, entries) = load_manifest(source_dir.clone())
     if !ok { return InstallOutcome { ok: false, error: err, installed } }
     for e in entries {
-        let (built, build_err) = build_one_grammar(source_dir.clone(), e.clone(), cache_root.clone(), source_label.clone())
+        let (built, build_err) = build_one_grammar(source_dir.clone(), e.clone(), cache_root.clone(), source_label.clone(), tools.clone())
         if !built {
             return InstallOutcome { ok: false, error: build_err, installed }
         }
@@ -464,27 +524,31 @@ pub fn grammar_install_dir(source_dir: str, cache_root: str, source_label: str) 
     InstallOutcome { ok: true, error: "", installed }
 }
 
+pub fn grammar_install_dir(source_dir: str, cache_root: str, source_label: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    grammar_install_dir_tools(source_dir, cache_root, source_label, GrammarTools {})
+}
+
 priv fn known_grammars() -> Vec<KnownGrammar> {
     [
-        KnownGrammar { name: "typescript".clone(), repo: "https://github.com/tree-sitter/tree-sitter-typescript.git".clone(), ref_name: "v0.23.2".clone() },
-        KnownGrammar { name: "javascript".clone(), repo: "https://github.com/tree-sitter/tree-sitter-javascript.git".clone(), ref_name: "v0.23.1".clone() },
-        KnownGrammar { name: "python".clone(), repo: "https://github.com/tree-sitter/tree-sitter-python.git".clone(), ref_name: "v0.23.6".clone() },
-        KnownGrammar { name: "rust".clone(), repo: "https://github.com/tree-sitter/tree-sitter-rust.git".clone(), ref_name: "v0.23.2".clone() },
-        KnownGrammar { name: "go".clone(), repo: "https://github.com/tree-sitter/tree-sitter-go.git".clone(), ref_name: "v0.23.4".clone() },
-        KnownGrammar { name: "c".clone(), repo: "https://github.com/tree-sitter/tree-sitter-c.git".clone(), ref_name: "v0.24.1".clone() },
-        KnownGrammar { name: "cpp".clone(), repo: "https://github.com/tree-sitter/tree-sitter-cpp.git".clone(), ref_name: "v0.23.4".clone() },
-        KnownGrammar { name: "blood".clone(), repo: "https://github.com/anomalyco/tree-sitter-blood.git".clone(), ref_name: "main".clone() },
-        KnownGrammar { name: "yaml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-yaml.git".clone(), ref_name: "v0.7.2".clone() },
-        KnownGrammar { name: "toml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-toml.git".clone(), ref_name: "v0.7.0".clone() },
-        KnownGrammar { name: "makefile".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-make.git".clone(), ref_name: "v1.1.1".clone() },
-        KnownGrammar { name: "html".clone(), repo: "https://github.com/tree-sitter/tree-sitter-html.git".clone(), ref_name: "v0.23.2".clone() },
-        KnownGrammar { name: "css".clone(), repo: "https://github.com/tree-sitter/tree-sitter-css.git".clone(), ref_name: "v0.25.0".clone() },
-        KnownGrammar { name: "markdown".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-markdown.git".clone(), ref_name: "v0.5.4".clone() },
-        KnownGrammar { name: "org".clone(), repo: "https://github.com/nvim-orgmode/tree-sitter-org.git".clone(), ref_name: "v1.3.2".clone() },
-        KnownGrammar { name: "bash".clone(), repo: "https://github.com/tree-sitter/tree-sitter-bash.git".clone(), ref_name: "v0.25.1".clone() },
-        KnownGrammar { name: "zsh".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-zsh.git".clone(), ref_name: "master".clone() },
-        KnownGrammar { name: "fish".clone(), repo: "https://github.com/ram02z/tree-sitter-fish.git".clone(), ref_name: "3.7.0".clone() },
-        KnownGrammar { name: "lua".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-lua.git".clone(), ref_name: "v0.5.0".clone() },
+        KnownGrammar { name: "typescript".clone(), repo: "https://github.com/tree-sitter/tree-sitter-typescript.git".clone(), ref_name: "v0.23.2".clone(), file_types: ["ts".clone(), "tsx".clone()] },
+        KnownGrammar { name: "javascript".clone(), repo: "https://github.com/tree-sitter/tree-sitter-javascript.git".clone(), ref_name: "v0.23.1".clone(), file_types: ["js".clone(), "jsx".clone(), "mjs".clone(), "cjs".clone()] },
+        KnownGrammar { name: "python".clone(), repo: "https://github.com/tree-sitter/tree-sitter-python.git".clone(), ref_name: "v0.23.6".clone(), file_types: ["py".clone()] },
+        KnownGrammar { name: "rust".clone(), repo: "https://github.com/tree-sitter/tree-sitter-rust.git".clone(), ref_name: "v0.23.2".clone(), file_types: ["rs".clone()] },
+        KnownGrammar { name: "go".clone(), repo: "https://github.com/tree-sitter/tree-sitter-go.git".clone(), ref_name: "v0.23.4".clone(), file_types: ["go".clone()] },
+        KnownGrammar { name: "c".clone(), repo: "https://github.com/tree-sitter/tree-sitter-c.git".clone(), ref_name: "v0.24.1".clone(), file_types: ["c".clone(), "h".clone()] },
+        KnownGrammar { name: "cpp".clone(), repo: "https://github.com/tree-sitter/tree-sitter-cpp.git".clone(), ref_name: "v0.23.4".clone(), file_types: ["cc".clone(), "cpp".clone(), "cxx".clone(), "hpp".clone(), "hxx".clone(), "h".clone()] },
+        KnownGrammar { name: "blood".clone(), repo: "https://github.com/anomalyco/tree-sitter-blood.git".clone(), ref_name: "main".clone(), file_types: ["blood".clone()] },
+        KnownGrammar { name: "yaml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-yaml.git".clone(), ref_name: "v0.7.2".clone(), file_types: ["yml".clone(), "yaml".clone()] },
+        KnownGrammar { name: "toml".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-toml.git".clone(), ref_name: "v0.7.0".clone(), file_types: ["toml".clone()] },
+        KnownGrammar { name: "makefile".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-make.git".clone(), ref_name: "v1.1.1".clone(), file_types: ["makefile".clone(), "gnumakefile".clone(), "mk".clone(), "mak".clone(), "dsp".clone()] },
+        KnownGrammar { name: "html".clone(), repo: "https://github.com/tree-sitter/tree-sitter-html.git".clone(), ref_name: "v0.23.2".clone(), file_types: ["html".clone()] },
+        KnownGrammar { name: "css".clone(), repo: "https://github.com/tree-sitter/tree-sitter-css.git".clone(), ref_name: "v0.25.0".clone(), file_types: ["css".clone()] },
+        KnownGrammar { name: "markdown".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-markdown.git".clone(), ref_name: "v0.5.4".clone(), file_types: ["md".clone()] },
+        KnownGrammar { name: "org".clone(), repo: "https://github.com/nvim-orgmode/tree-sitter-org.git".clone(), ref_name: "v1.3.2".clone(), file_types: ["org".clone()] },
+        KnownGrammar { name: "bash".clone(), repo: "https://github.com/tree-sitter/tree-sitter-bash.git".clone(), ref_name: "v0.25.1".clone(), file_types: ["sh".clone(), "bash".clone(), "bashrc".clone(), "bash_profile".clone(), "ebuild".clone(), "eclass".clone()] },
+        KnownGrammar { name: "zsh".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-zsh.git".clone(), ref_name: "master".clone(), file_types: ["zsh".clone()] },
+        KnownGrammar { name: "fish".clone(), repo: "https://github.com/ram02z/tree-sitter-fish.git".clone(), ref_name: "3.7.0".clone(), file_types: ["fish".clone()] },
+        KnownGrammar { name: "lua".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-lua.git".clone(), ref_name: "v0.5.0".clone(), file_types: ["lua".clone()] },
     ]
 }
 
@@ -500,12 +564,29 @@ priv fn known_matches(k: KnownGrammar, requested: str) -> bool {
     false
 }
 
-pub fn grammar_install_named(name: str, cache_root: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let installed: Vec<str> = []
-    let found: Option<KnownGrammar> = .None
+priv fn find_known(name: str) -> Option<KnownGrammar> {
     for k in known_grammars() {
-        if known_matches(k.clone(), name.clone()) { found = .Some(k.clone()); break }
+        if known_matches(k.clone(), name.clone()) { return .Some(k.clone()) }
     }
+    .None
+}
+
+priv fn norm_rel_path(path: str) -> str {
+    let t = path.trim().clone()
+    if t.starts_with("./") { t = t[2u64..].clone() }
+    while t.len() > 1u64 && t.ends_with("/") { t = t[0u64..t.len() - 1u64].clone() }
+    if t.len() == 0u64 { ".".clone() } else { t }
+}
+
+priv fn source_label_for(src: GrammarSourceConfig) -> str {
+    let base = if src.source.len() > 0u64 { src.source.clone() } else { src.name.clone() }
+    let with_ref = if src.ref_name.len() > 0u64 { "${base}@${src.ref_name}" } else { base }
+    if src.path.len() > 0u64 && src.path != "." { "${with_ref}:${src.path}" } else { with_ref }
+}
+
+pub fn grammar_install_named_tools(name: str, cache_root: str, tools: GrammarTools) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let installed: Vec<str> = []
+    let found = find_known(name.clone())
     let .Some(known) = found else {
         return InstallOutcome {
             ok: false,
@@ -515,22 +596,20 @@ pub fn grammar_install_named(name: str, cache_root: str) -> InstallOutcome needs
     }
     let tmp = std.path.join(std.sys.temp_dir(), "bldiff-grammar-${known.name}-${std.sys.Process.pid()}")
     let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
-    let clone = grammar_run_cmd("", [
-        "git".clone(),
-        "clone".clone(),
-        "--quiet".clone(),
-        "--depth".clone(),
-        "1".clone(),
-        "--branch".clone(),
-        known.ref_name.clone(),
-        known.repo.clone(),
-        tmp.clone(),
-    ])
+    let git = grammar_git_cmd(tools.clone())
+    let argv: Vec<str> = [git.clone(), "clone".clone(), "--quiet".clone(), "--depth".clone(), "1".clone()]
+    if known.ref_name.len() > 0u64 {
+        argv.push("--branch".clone())
+        argv.push(known.ref_name.clone())
+    }
+    argv.push(known.repo.clone())
+    argv.push(tmp.clone())
+    let clone = grammar_run_cmd("", argv)
     if clone.missing {
         let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
         return InstallOutcome {
             ok: false,
-            error: "git is required to fetch grammar '${name}' — install git or pass a local grammar directory",
+            error: "git '${git}' not found — install git, configure [treesitter] git, or pass a local grammar directory",
             installed,
         }
     }
@@ -543,21 +622,278 @@ pub fn grammar_install_named(name: str, cache_root: str) -> InstallOutcome needs
             installed,
         }
     }
-    let outcome = grammar_install_dir(tmp.clone(), cache_root, "${known.name}@${known.ref_name}")
+    let label = if known.ref_name.len() > 0u64 { "${known.name}@${known.ref_name}" } else { known.name.clone() }
+    let outcome = grammar_install_dir_tools(tmp.clone(), cache_root, label, tools)
     let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { _ => () }
     outcome
 }
 
-/// Installs a local grammar directory or a built-in grammar name.
-pub fn grammar_install(arg: str, cache_root: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn grammar_install_named(name: str, cache_root: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    grammar_install_named_tools(name, cache_root, GrammarTools {})
+}
+
+priv struct ResolvedSource {
+    pub ok: bool,
+    pub error: str,
+    pub root: str,
+    pub is_temp: bool,
+}
+
+priv fn resolve_source_root(src: GrammarSourceConfig, tools: GrammarTools) -> ResolvedSource needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let source = src.source.trim().clone()
+    if source.len() == 0u64 {
+        return ResolvedSource { ok: false, error: "empty grammar source", root: "", is_temp: false }
+    }
+    if file_exists(source.clone()) {
+        return ResolvedSource { ok: true, error: "", root: source, is_temp: false }
+    }
+    let tmp = std.path.join(std.sys.temp_dir(), "bldiff-grammar-src-${std.sys.Process.pid()}")
+    let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
+    let git = grammar_git_cmd(tools.clone())
+    let argv: Vec<str> = [git.clone(), "clone".clone(), "--quiet".clone(), "--depth".clone(), "1".clone()]
+    if src.ref_name.trim().len() > 0u64 {
+        argv.push("--branch".clone())
+        argv.push(src.ref_name.trim().clone())
+    }
+    argv.push(source.clone())
+    argv.push(tmp.clone())
+    let clone = grammar_run_cmd("", argv)
+    if clone.missing {
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { _ => () }
+        return ResolvedSource {
+            ok: false,
+            error: "git '${git}' not found — install git or configure [treesitter] git",
+            root: "",
+            is_temp: false,
+        }
+    }
+    if !clone.ok {
+        let detail = first_error_line(clone)
+        let _ = try { std.sys.Fs.remove_tree(tmp)? } catch { _ => () }
+        return ResolvedSource {
+            ok: false,
+            error: "git clone for '${source}' failed: ${detail}",
+            root: "",
+            is_temp: false,
+        }
+    }
+    ResolvedSource { ok: true, error: "", root: tmp, is_temp: true }
+}
+
+priv fn cleanup_resolved(res: ResolvedSource) needs { std.sys.Fs } {
+    if res.is_temp {
+        let _ = try { std.sys.Fs.remove_tree(res.root)? } catch { _ => () }
+    }
+}
+
+/// Installs a grammar from an explicit source (repo URL or local path) and optional
+/// path inside that source.
+pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_root: str, tools: GrammarTools) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let installed: Vec<str> = []
+    let resolved = resolve_source_root(src.clone(), tools.clone())
+    if !resolved.ok {
+        return InstallOutcome { ok: false, error: resolved.error, installed }
+    }
+    let label = source_label_for(src.clone())
+    let inner = norm_rel_path(if src.path.len() > 0u64 { src.path.clone() } else { ".".clone() })
+    let out: InstallOutcome = if inner == "." {
+        grammar_install_dir_tools(resolved.root.clone(), cache_root.clone(), label.clone(), tools.clone())
+    } else {
+        // Prefer a root manifest entry whose path matches the configured inner path.
+        let (mok, _, entries) = load_manifest(resolved.root.clone())
+        let selected: Option<TsGrammarEntry> = .None
+        if mok {
+            for e in entries {
+                if norm_rel_path(e.path.clone()) == inner || (e.name == name && norm_rel_path(e.path.clone()) == ".") {
+                    selected = .Some(e.clone())
+                    break
+                }
+            }
+        }
+        if selected is .Some(_) {
+            let e = selected ?? TsGrammarEntry {}
+            let (built, err) = build_one_grammar(resolved.root.clone(), e.clone(), cache_root.clone(), label.clone(), tools.clone())
+            if built {
+                let names: Vec<str> = [e.name.clone()]
+                InstallOutcome { ok: true, error: "", installed: names }
+            } else {
+                InstallOutcome { ok: false, error: err, installed }
+            }
+        } else {
+            let sub = std.path.join(resolved.root.clone(), inner.clone())
+            let (sok, _, _) = load_manifest(sub.clone())
+            if sok {
+                grammar_install_dir_tools(sub, cache_root.clone(), label.clone(), tools.clone())
+            } else {
+                InstallOutcome {
+                    ok: false,
+                    error: "no grammar found at path '${inner}' in '${src.source}'",
+                    installed,
+                }
+            }
+        }
+    }
+    cleanup_resolved(resolved)
+    out
+}
+
+/// Installs using config overrides when present, else the built-in known table.
+pub fn grammar_install_with(arg: str, cache_root: str, settings: GrammarSettings) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let installed: Vec<str> = []
     if arg.len() == 0u64 {
         return InstallOutcome { ok: false, error: "grammar install needs a name or local grammar directory", installed }
     }
+    let tools = settings.tools()
     if file_exists(arg.clone()) {
-        return grammar_install_dir(arg.clone(), cache_root, arg)
+        return grammar_install_dir_tools(arg.clone(), cache_root, arg, tools)
     }
-    grammar_install_named(arg, cache_root)
+    let known_opt = find_known(arg.clone())
+    let canonical = match known_opt {
+        .Some(k) => k.name.clone(),
+        .None => arg.clone(),
+    }
+    let src_opt = settings.source_for(canonical.clone())
+    if src_opt is .None && canonical != arg { src_opt = settings.source_for(arg.clone()) }
+    match src_opt {
+        .Some(src0) => {
+            let src = src0.clone()
+            if src.source.len() == 0u64 {
+                match known_opt {
+                    .Some(k) => {
+                        src.source = k.repo.clone()
+                        if src.ref_name.len() == 0u64 { src.ref_name = k.ref_name.clone() }
+                    },
+                    .None => (),
+                }
+            } else if src.ref_name.len() == 0u64 {
+                match known_opt {
+                    .Some(k) => src.ref_name = k.ref_name.clone(),
+                    .None => (),
+                }
+            }
+            let target_name = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
+            grammar_install_source_tools(target_name, src, cache_root, tools)
+        },
+        .None => {
+            match known_opt {
+                .Some(k) => grammar_install_named_tools(k.name.clone(), cache_root, tools),
+                .None => InstallOutcome {
+                    ok: false,
+                    error: "unknown grammar '${arg}' (known: ${known_grammar_names()}; or pass a local grammar directory)",
+                    installed,
+                },
+            }
+        },
+    }
+}
+
+/// Installs a local grammar directory or a built-in grammar name.
+pub fn grammar_install(arg: str, cache_root: str) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    grammar_install_with(arg, cache_root, default_grammar_settings())
+}
+
+priv fn grammar_installed_for(settings: GrammarSettings, installed: [GrammarMeta], name: str) -> bool {
+    let known = find_known(name.clone())
+    let canonical = match known {
+        .Some(k) => k.name.clone(),
+        .None => name.clone(),
+    }
+    let expected_name = if canonical == "makefile" { "make".clone() } else { canonical.clone() }
+    for g in installed {
+        if g.name == name || g.name == canonical || g.name == expected_name { return true }
+    }
+    match settings.source_for(canonical.clone()) {
+        .Some(raw) => {
+            let src = raw.clone()
+            if src.source.len() == 0u64 {
+                match known {
+                    .Some(k) => { src.source = k.repo.clone(); if src.ref_name.len() == 0u64 { src.ref_name = k.ref_name.clone() } },
+                    .None => (),
+                }
+            }
+            let label = source_label_for(src)
+            for g in installed {
+                if g.source == label { return true }
+            }
+            false
+        },
+        .None => false,
+    }
+}
+
+/// Installs each configured `auto_install` grammar that is not already cached.
+/// Returns human-readable status/error messages (errors never abort the caller).
+pub fn auto_install_grammars(settings: GrammarSettings, cache_root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let msgs: Vec<str> = []
+    if !settings.enabled { return msgs }
+    for name in settings.auto_install {
+        let installed = installed_grammars(cache_root.clone())
+        if grammar_installed_for(settings.clone(), installed, name.clone()) { continue }
+        let outcome = grammar_install_with(name.clone(), cache_root.clone(), settings.clone())
+        if outcome.ok {
+            msgs.push("installed ${std.text.join(outcome.installed, ", ")}")
+        } else {
+            msgs.push("grammar ${name}: ${outcome.error}")
+        }
+    }
+    msgs
+}
+
+pub fn configured_source_types(src: GrammarSourceConfig) -> Vec<str> {
+    if src.file_types.len() > 0u64 { return normalize_file_types(src.file_types.clone()) }
+    for k in known_grammars() {
+        if k.name == src.name || known_matches(k.clone(), src.name.clone()) {
+            return k.file_types.clone()
+        }
+    }
+    let one: Vec<str> = [grammar_lower(src.name.trim().clone())]
+    normalize_file_types(one)
+}
+
+pub fn configured_grammar_for_ext(settings: GrammarSettings, ext: str) -> Option<str> {
+    let key = grammar_lower(ext.trim().clone())
+    for src in settings.sources {
+        if configured_source_types(src.clone()).contains(key.clone()) { return .Some(src.name.clone()) }
+    }
+    for k in known_grammars() {
+        if k.file_types.contains(key.clone()) { return .Some(k.name.clone()) }
+    }
+    .None
+}
+
+priv fn str_slice_contains(items: [str], value: str) -> bool {
+    for item in items {
+        if item == value { return true }
+    }
+    false
+}
+
+pub fn grammar_type_installed(installed: [GrammarMeta], ext: str) -> bool {
+    let key = grammar_lower(ext.trim().clone())
+    for g in installed {
+        for t in g.file_types {
+            if grammar_lower(t.trim().clone()) == key { return true }
+        }
+    }
+    false
+}
+
+/// First review file whose extension has a configured fetch but no installed grammar,
+/// honouring `ask_install` and previously declined/prompted names.
+pub fn missing_grammar_for_paths(settings: GrammarSettings, installed: [GrammarMeta], paths: [str], already: [str]) -> Option<(str, str)> {
+    if !settings.enabled || !settings.ask_install { return .None }
+    for path in paths {
+        let ext = lang_for_path(path.clone())
+        if ext.len() == 0u64 { continue }
+        if grammar_type_installed(installed, ext.clone()) { continue }
+        let name = match configured_grammar_for_ext(settings.clone(), ext.clone()) {
+            .Some(n) => n,
+            .None => continue,
+        }
+        if str_slice_contains(already, name.clone()) { continue }
+        return .Some((name, ext))
+    }
+    .None
 }
 
 pub fn grammar_remove(cache_root: str, name: str) -> (bool, str) needs { std.sys.Fs } {

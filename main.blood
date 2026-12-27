@@ -34,13 +34,25 @@ fn grammar_usage() -> str {
     s.push("  bldiff grammar doctor              check compiler, git, cache, and plugins\n")
     s.push("\n")
     s.push("Installed grammars live in $$BLDIFF_GRAMMAR_DIR, $$XDG_DATA_HOME/bldiff/grammars,\n")
-    s.push("or ~/.local/share/bldiff/grammars. Missing grammars/tools never break the TUI:\n")
-    s.push("bldiff falls back to its built-in structural scanner and quote anchors.\n")
+    s.push("or ~/.local/share/bldiff/grammars. Config: [treesitter] enabled, auto_install,\n")
+    s.push("ask_install, git, cc, cxx; [grammars.<name>] source, path, ref, types.\n")
+    s.push("Missing grammars/tools never break the TUI: bldiff falls back to its built-in\n")
+    s.push("structural scanner and quote anchors.\n")
     s
+}
+
+fn cli_grammar_settings() -> GrammarSettings needs { std.sys.Fs, std.sys.Env } {
+    let cwd_path = cwd()
+    let root = match find_repo() {
+        .Some((r, _)) => r,
+        .None => cwd_path,
+    }
+    load_config(root).grammar
 }
 
 fn run_grammar(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let sub: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
+    let settings = cli_grammar_settings()
     if sub == "" || sub == "help" || sub == "--help" || sub == "-h" {
         write_out(grammar_usage())
         return 0
@@ -76,7 +88,7 @@ fn run_grammar(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.
             eprint("bldiff: no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
             return 2
         }
-        let outcome = grammar_install(arg, cache_root.clone())
+        let outcome = grammar_install_with(arg, cache_root.clone(), settings.clone())
         if !outcome.ok {
             eprint("bldiff: ${outcome.error}")
             if outcome.installed.len() > 0u64 {
@@ -111,18 +123,20 @@ fn run_grammar(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.
             .Some(root) => write_out("cache: ${root}\n"),
             .None => write_out("cache: (unset — set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)\n"),
         }
-        let cc: str = default_cc()
+        let tools = settings.tools()
+        let cc: str = grammar_cc_cmd(tools.clone())
         let have_cc: bool = command_available(cc.clone())
         if have_cc {
             write_out("compiler: ${cc} (found)\n")
         } else {
-            write_out("compiler: ${cc} (missing — install Clang/GCC or set CC; built-in anchors still work)\n")
+            write_out("compiler: ${cc} (missing — install Clang/GCC or set [treesitter] cc; built-in anchors still work)\n")
         }
-        let have_git: bool = command_available("git".clone())
+        let git_cmd: str = grammar_git_cmd(tools.clone())
+        let have_git: bool = command_available(git_cmd.clone())
         if have_git {
-            write_out("git: found (needed only for installing known grammars by name)\n")
+            write_out("git: ${git_cmd} (found; needed only for installing grammars by URL/name)\n")
         } else {
-            write_out("git: missing (known-name grammar installs need git; local directories still work)\n")
+            write_out("git: ${git_cmd} (missing — URL/known-name installs need git; local paths still work)\n")
         }
         match grammar_cache_root() {
             .Some(root) => {
@@ -393,8 +407,9 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let pal: Palette = loaded.palette
     let binds: Vec<KeyBindSpec> = loaded.keybinds
     let reply_indent: u64 = loaded.reply_indent
+    let grammar: GrammarSettings = loaded.grammar
     let cfg: tui.RunConfig = tui_config()
-    let ui: Ui = open(root, git_dir, Scope.default(), pal)
+    let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar)
     ui.keymap = keymap_with(binds)
     ui.reply_indent = reply_indent
     let listener: Option<std.os.Fd> = listen(git_dir)

@@ -745,6 +745,39 @@ test "composer renders in place only, as a green-bordered box" {
     assert composer_lines == 1u64
 }
 
+test "ask_install prompts for a configured missing grammar and skip remembers the choice" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "src/a.mini", status: "modified", added: 0u64, deleted: 0u64, row_start: 0u64, row_end: 0u64 }],
+            rows: [],
+        }
+        let ui = make_test_ui(".", ".git", rv, default_state(), [])
+        ui.grammar = GrammarSettings {
+            ask_install: true,
+            sources: [GrammarSourceConfig {
+                name: "mini".clone(),
+                source: "tests/fixtures/mini-grammar".clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        maybe_ask_grammar_with_root(mut ui, "/no/such/bldiff-cache".clone())
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.GrammarInstall
+            assert p.first == "mini"
+            ui.picker = .Some(Picker { sel: 1u64, ..p.clone() })
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert ui.grammar_prompts.contains("mini".clone())
+        assert ui.status.contains("skipped grammar")
+        maybe_ask_grammar_with_root(mut ui, "/no/such/bldiff-cache".clone())
+        assert ui.picker is .None
+    }
+}
+
 test "tui captures semantic anchor and refreshes it on reload" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-anchor-app")?

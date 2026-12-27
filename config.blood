@@ -7,10 +7,11 @@ pub struct ConfigFile {
     pub palette: Palette
     pub keybinds: Vec<KeyBindSpec>
     pub reply_indent: u64
+    pub grammar: GrammarSettings
 }
 
 pub fn default_config() -> ConfigFile {
-    ConfigFile { palette: default_palette(), keybinds: [], reply_indent: 4u64 }
+    ConfigFile { palette: default_palette(), keybinds: [], reply_indent: 4u64, grammar: default_grammar_settings() }
 }
 
 /// Repo-local `bldiff.toml`, else `$XDG_CONFIG_HOME/bldiff/config.toml`, else
@@ -50,7 +51,8 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
     .Some(ConfigFile {
         palette: apply_palette_text(default_palette(), text.clone()),
         keybinds: parse_keybind_specs(text.clone()),
-        reply_indent: parse_reply_indent(text),
+        reply_indent: parse_reply_indent(text.clone()),
+        grammar: parse_grammar_settings(text),
     })
 }
 
@@ -289,6 +291,120 @@ pub fn parse_reply_indent(text: str) -> u64 {
         }
     }
     4u64
+}
+
+fn parse_bool_value(raw: str) -> Option<bool> {
+    let v = unquote(raw.trim().clone()).trim().clone()
+    match v {
+        "true" | "yes" | "on" | "1" => .Some(true),
+        "false" | "no" | "off" | "0" => .Some(false),
+        _ => .None,
+    }
+}
+
+fn section_name(line: str) -> Option<str> {
+    if line.len() == 0u64 || line.byte(0u64) != '[' { return .None }
+    let close: u64 = line.len()
+    let scan: u64 = 1u64
+    while scan < line.len() {
+        if line.byte(scan) == ']' { close = scan; break }
+        scan += 1u64
+    }
+    if close > 1u64 && close < line.len() { .Some(line[1u64..close].trim().clone()) } else { .None }
+}
+
+/// Parses `[treesitter]` options and `[grammars.<name>]` source overrides.
+pub fn parse_grammar_settings(text: str) -> GrammarSettings {
+    let s: GrammarSettings = default_grammar_settings()
+    let section = ""
+    for raw in text.split("\n") {
+        let line: str = strip_comment(raw.clone()).trim().clone()
+        if line.len() == 0u64 { continue }
+        match section_name(line) {
+            .Some(name) => {
+                section = name
+                if std.text.starts_with(section.clone(), "grammars.") && section.len() > 9u64 {
+                    let gname: str = section[9u64..].trim().clone()
+                    if valid_grammar_name(gname.clone()) {
+                        let found = false
+                        for cur in s.sources {
+                            if cur.name == gname { found = true; break }
+                        }
+                        if !found {
+                            s.sources.push(GrammarSourceConfig { name: gname.clone() })
+                        }
+                    }
+                }
+                continue
+            },
+            .None => (),
+        }
+        let eq: u64 = line.len()
+        for i in 0..line.len() {
+            if line.byte(i) == '=' { eq = i; break }
+        }
+        if eq >= line.len() { continue }
+        let key: str = unquote(line[0u64..eq].trim().clone())
+        let val: str = line[eq + 1u64..line.len()].trim().clone()
+        if section == "treesitter" || section == "grammars" {
+            if key == "enabled" {
+                match parse_bool_value(val.clone()) {
+                    .Some(b) => s.enabled = b,
+                    .None => (),
+                }
+            } else if key == "ask_install" || key == "ask_missing" {
+                match parse_bool_value(val.clone()) {
+                    .Some(b) => s.ask_install = b,
+                    .None => (),
+                }
+            } else if key == "git" {
+                s.git = unquote(val.clone())
+            } else if key == "cc" {
+                s.cc = unquote(val.clone())
+            } else if key == "cxx" {
+                s.cxx = unquote(val.clone())
+            } else if key == "auto_install" {
+                s.auto_install = parse_string_array(val.clone())
+            }
+        } else if std.text.starts_with(section.clone(), "grammars.") && section.len() > 9u64 {
+            let gname: str = section[9u64..].trim().clone()
+            for i in 0..s.sources.len() {
+                if s.sources[i].name == gname {
+                    let cur = s.sources[i].clone()
+                    if key == "source" || key == "repo" || key == "url" {
+                        cur.source = unquote(val.clone())
+                    } else if key == "path" {
+                        cur.path = unquote(val.clone())
+                    } else if key == "ref" || key == "rev" || key == "tag" || key == "branch" {
+                        cur.ref_name = unquote(val.clone())
+                    } else if key == "types" || key == "file_types" {
+                        cur.file_types = normalize_file_types(parse_string_array(val.clone()))
+                    }
+                    s.sources[i] = cur
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Names of `[grammars.<name>]` tables written in `text`, in file order.
+pub fn grammar_section_names(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in text.split("\n") {
+        let line: str = strip_comment(raw.clone()).trim().clone()
+        if line.len() == 0u64 { continue }
+        match section_name(line) {
+            .Some(sec) => {
+                if std.text.starts_with(sec.clone(), "grammars.") && sec.len() > 9u64 {
+                    let name: str = sec[9u64..].trim().clone()
+                    if valid_grammar_name(name.clone()) && !out.contains(name.clone()) { out.push(name) }
+                }
+            },
+            .None => (),
+        }
+    }
+    out
 }
 
 /// Applies the `[colors]` section of a TOML document to `pal`. Unknown sections and keys are

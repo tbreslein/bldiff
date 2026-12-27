@@ -39,15 +39,19 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   lowercase/no leading dot, extensionless basename key for Makefile/.bashrc),
   `installed_grammars`,
   `enrich_review_grammars` (parses old/new snapshots with matching plugin and
-  merges defs into `FileContext`), `grammar_install_dir` (compiles
-  `src/parser.c` + optional `scanner.c|cc|cpp` with `$CC`/`$CXX` or `cc`/`c++`,
-  `-O2 -fPIC -shared`), `grammar_install_named` (pinned known table: typescript=`v0.23.2`
-  → builds typescript + tsx; javascript=`v0.23.1`; python=`v0.23.6`;
-  rust=`v0.23.2`; go=`v0.23.4`; c=`v0.24.1`; cpp=`v0.23.4`; blood=`main`;
-  yaml=`v0.7.2`; toml=`v0.7.0`; makefile=`v1.1.1` (grammar make);
-  html=`v0.23.2`; css=`v0.25.0`; markdown=`v0.5.4`; org=`v1.3.2`;
-  bash=`v0.25.1`; zsh=`master`; fish=`3.7.0`; lua=`v0.5.0`), `grammar_install` (local dir if exists else name),
-  `grammar_remove`, `grammar_run_cmd`/`default_cc`/`command_available`.
+  merges defs into `FileContext`), `GrammarSettings`/`GrammarTools`/
+  `GrammarSourceConfig`, `grammar_install_dir_tools`, `grammar_install_named_tools`
+  (pinned known table with file-type hints: typescript=`v0.23.2` → builds
+  typescript + tsx; javascript=`v0.23.1`; python=`v0.23.6`; rust=`v0.23.2`;
+  go=`v0.23.4`; c=`v0.24.1`; cpp=`v0.23.4`; blood=`main`; yaml=`v0.7.2`;
+  toml=`v0.7.0`; makefile=`v1.1.1` (grammar make); html=`v0.23.2`;
+  css=`v0.25.0`; markdown=`v0.5.4`; org=`v1.3.2`; bash=`v0.25.1`;
+  zsh=`master`; fish=`3.7.0`; lua=`v0.5.0`), `grammar_install_source_tools`
+  (repo URL or local path + inner path/ref), `grammar_install_with`
+  (config override aware), `auto_install_grammars`,
+  `configured_grammar_for_ext`/`missing_grammar_for_paths` (prompt selection),
+  `grammar_remove`, `grammar_run_cmd`/`grammar_git_cmd`/`grammar_cc_cmd`/
+  `grammar_cxx_cmd`/`default_cc`/`command_available`.
 - `ffi/ts_shim.c` — C bridge compiled into bldiff: `dlopen`s a grammar plugin,
   resolves `tree_sitter_<name>()`, uses vendored tree-sitter runtime to parse,
   emits compact `"BTS1"` node blob (40-byte records + string pool) + error
@@ -64,37 +68,52 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `repo.blood` + `repo_tests.blood` — `Review` has `contexts: Vec<FileContext>
   = []`; `Assembler` builds contexts for every non-binary changed file with an
   extension (heuristic defs for supported extensions only); `load_review` needs
-  `{ std.sys.Fs, std.sys.Env, TsPluginSys }` and calls
-  `enrich_review_grammars` when a cache root exists; `relocate` still tries
-  semantic then quote and keeps its `(row, start, end)` API.
+  `{ std.sys.Fs, std.sys.Env, TsPluginSys }`; `load_review_with(root, scope,
+  use_tree_sitter)` controls enrichment, wrapper `load_review` defaults true,
+  and `relocate` still tries semantic then quote and keeps its
+  `(row, start, end)` API.
 - `store.blood` + `store_tests.blood` — `.git/bldiff/` state, submissions,
   cursors, forge choice, `clear_state`, `seal_drafts`.
 - `ipc.blood` — per-repo Unix socket (`show`, `next`, `ping`).
-- `config.blood` + `config_tests.blood` — TOML-subset config.
+- `config.blood` + `config_tests.blood` — TOML-subset config: `[colors]`,
+  `[keys]`, `[ui]`, `[treesitter]` (`enabled` default true, `auto_install`,
+  `ask_install` default false, `git`/`cc`/`cxx` paths), and
+  `[grammars.<name>]` (`source` repo URL/local path, `path`, `ref`, `types`).
+  `parse_grammar_settings` + `grammar_section_names`; example-config drift
+  test covers all builtin grammar names.
 - `keys.blood` + `keys_tests.blood` — command registry/default keymap/parser.
 - `input.blood` + `input_tests.blood` — readline layer + kill ring.
 - `editor.blood` + `editor_tests.blood` — `$EDITOR` helpers/temp file.
 - `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled submission sinks,
   PR scopes/threads/reply/edit.
 - `skill.blood` + `skill_tests.blood` — `bldiff skill` markdown.
-- `app.blood` + `app_tests.blood` — `Ui`, key dispatch, palette/pickers,
-  drafts/stale comments, semantic anchor capture/refresh. `open`, `reload`,
-  `on_key` and dispatch helpers now need `{ std.sys.Fs, std.sys.Env,
-  TsPluginSys }`; tests provide `SystemEnv` + `TsPluginSys` where they call
-  these roots. `relocate_all` refreshes/fills anchors; stale rows are
-  `NO_ROW`.
+- `app.blood` + `app_tests.blood` — `Ui` (has `grammar: GrammarSettings`
+  default and `grammar_prompts: Vec<str>` default), key dispatch,
+  palette/pickers, drafts/stale comments, semantic anchor capture/refresh.
+  `open(..., grammar = default)` runs configured `auto_install` once before
+  reload; `reload` uses `load_review_with(..., ui.grammar.enabled)` and calls
+  `maybe_ask_grammar` (yes/no `PickKind.GrammarInstall` prompt; skip recorded
+  in `grammar_prompts`); `choose_picker` installs via `grammar_install_with`
+  and reloads. `open`, `reload`, `on_key`, dispatch helpers and pickers need
+  `{ std.sys.Fs, std.sys.Env, TsPluginSys }` (open also `std.sys.Process`);
+  tests provide these plus `SystemEnv` where they call roots. `relocate_all`
+  refreshes/fills anchors; stale rows are `NO_ROW`.
 - `main.blood` — CLI (`show`, `next`, `wait [--json]`, `submit
   [--gh|--glab|--tangled]`, `skill`, `grammar install|list|remove|doctor`,
   `--config`), TUI host loop. `main()` provides `TsPluginSys`; `run_tui` needs
-  it. `grammar` commands work outside a git repo and never need the TUI.
-- `example-config/bldiff.toml` — palette + reply_indent + full default keymap.
+  it and passes `loaded.grammar` to `open`. `grammar` commands load config
+  (repo root or cwd) and use configured tools/sources; `doctor` shows resolved
+  configured git/compiler paths. `grammar` commands work outside a git repo and
+  never need the TUI.
+- `example-config/bldiff.toml` — palette + reply_indent + `[treesitter]`
+  defaults + all builtin `[grammars.<name>]` sources + full default keymap.
 
 Build and verify:
 
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 56 tests, all pass
+blood test           # 62 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -109,6 +128,10 @@ BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar doctor
 BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar remove mini
 # Known names need git + cc, e.g. python/typescript/blood (network):
 BLDIFF_GRAMMAR_DIR=/tmp/bldiff-grammars ./bldiff grammar install python
+# Config overrides (example-config lists all builtins with source/path/ref):
+# [treesitter] enabled=true ask_install=false auto_install=["mini"]
+# git="", cc="", cxx=""
+# [grammars.mini] source="path/to/grammar-or-repo", path="subdir", ref="tag"
 ```
 
 Known behavior / constraints:

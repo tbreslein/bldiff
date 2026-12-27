@@ -199,6 +199,127 @@ test "plugin node extraction normalizes functions, arrows, declarators, and skip
     assert defs[2].kind == "function" && defs[2].name == "cfunc" && defs[2].start_line == 5u64
 }
 
+priv fn grammar_copy_text(from: str, to: str) needs { std.sys.Fs } {
+    let parent = std.path.parent(to.clone()) ?? ""
+    if parent.len() > 0u64 {
+        let made = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
+        assert made
+    }
+    let text = try { std.sys.Fs.read_text(from)? } catch { _ => { assert false; return } }
+    let wrote = try { std.sys.write_text(to, text)?; true } catch { _ => false }
+    assert wrote
+}
+
+test "configured grammar source/path, auto_install, tool overrides, and prompt selection" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-cfg")?
+        defer t.close_quiet()
+        let repo = std.path.join(t.path(), "repo")
+        let src_root = std.path.join(repo, "grammars/mini/src")
+        let fixture = "tests/fixtures/mini-grammar/src"
+        grammar_copy_text("${fixture}/parser.c", std.path.join(src_root.clone(), "parser.c"))
+        grammar_copy_text("${fixture}/tree_sitter/parser.h", std.path.join(std.path.join(src_root.clone(), "tree_sitter"), "parser.h"))
+        try { std.sys.write_text(std.path.join(repo.clone(), "tree-sitter.json"), "{\"grammars\":[{\"name\":\"mini\",\"path\":\"grammars/mini\",\"file-types\":[\"mini\"]}]}")? } catch { _ => assert false }
+        let cache = std.path.join(t.path(), "cache")
+        let source_cfg = GrammarSourceConfig {
+            name: "mini".clone(),
+            source: repo.clone(),
+            path: "grammars/mini".clone(),
+            file_types: ["mini".clone()],
+        }
+        let settings = GrammarSettings {
+            auto_install: ["mini".clone()],
+            sources: [source_cfg.clone()],
+        }
+        let msgs = auto_install_grammars(settings.clone(), cache.clone())
+        assert msgs.len() == 1u64 && msgs[0].contains("installed mini")
+        assert try { std.sys.Fs.exists(grammar_plugin_path(cache.clone(), "mini".clone()))? } catch { _ => false }
+        // Second run sees it installed and does nothing.
+        assert auto_install_grammars(settings.clone(), cache.clone()).len() == 0u64
+        // disabled skips auto install.
+        let off = GrammarSettings { enabled: false, auto_install: ["mini".clone()], sources: [source_cfg.clone()] }
+        assert auto_install_grammars(off, std.path.join(t.path(), "cache-off")).len() == 0u64
+
+        // Configured C compiler is honored (and missing path is reported clearly).
+        let bad_cc_settings = GrammarSettings {
+            cc: std.path.join(t.path(), "no-such-cc"),
+            sources: [GrammarSourceConfig { name: "mini".clone(), source: "tests/fixtures/mini-grammar".clone(), path: ".".clone(), file_types: [] }],
+        }
+        let bad_cc = grammar_install_with("mini".clone(), std.path.join(t.path(), "cache-badcc"), bad_cc_settings)
+        assert !bad_cc.ok && bad_cc.error.contains("no-such-cc")
+        // Configured git path is honored for remote source URLs.
+        let bad_git_settings = GrammarSettings {
+            git: std.path.join(t.path(), "no-such-git"),
+            sources: [GrammarSourceConfig { name: "remote".clone(), source: "https://example.invalid/grammar.git".clone(), path: ".".clone(), file_types: [] }],
+        }
+        let bad_git = grammar_install_with("remote".clone(), std.path.join(t.path(), "cache-badgit"), bad_git_settings)
+        assert !bad_git.ok && bad_git.error.contains("no-such-git")
+
+        // ask_install prompt selection (default off).
+        let installed: Vec<GrammarMeta> = []
+        let paths: Vec<str> = ["src/a.mini".clone()]
+        let no_ask = GrammarSettings { ask_install: false, sources: [source_cfg.clone()] }
+        assert missing_grammar_for_paths(no_ask, installed.clone(), paths.clone(), []) is .None
+        let ask = GrammarSettings { ask_install: true, sources: [source_cfg.clone()] }
+        let found = missing_grammar_for_paths(ask.clone(), installed.clone(), paths.clone(), [])
+        assert found is .Some(_)
+        let (gname, gext) = found ?? ("".clone(), "".clone())
+        assert gname == "mini" && gext == "mini"
+        let already: Vec<str> = ["mini".clone()]
+        assert missing_grammar_for_paths(ask, installed, paths, already) is .None
+        // Builtin mapping also drives prompts, and enabled=false disables all grammars.
+        let py_paths: Vec<str> = ["src/a.py".clone()]
+        let builtin_ask = GrammarSettings { ask_install: true }
+        let py = missing_grammar_for_paths(builtin_ask.clone(), [], py_paths.clone(), [])
+        assert py is .Some(_)
+        let (pn, pe) = py ?? ("".clone(), "".clone())
+        assert pn == "python" && pe == "py"
+        let disabled_ask = GrammarSettings { enabled: false, ask_install: true }
+        assert missing_grammar_for_paths(disabled_ask, [], py_paths, []) is .None
+    }
+}
+
+priv fn grammar_test_git(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a.clone()) }
+    let out: std.sys.Output = try { std.sys.Process.run_status(cmd)? } catch { _ => { assert false; return } }
+    match out.status {
+        std.sys.Exit.Code { code } => { if code != 0u8 { assert false } },
+        _ => assert false,
+    }
+}
+
+test "load_review_with respects the treesitter enabled flag" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-toggle")?
+        defer t.close_quiet()
+        let cache = std.path.join(t.path(), "cache")
+        let installed = grammar_install_dir("tests/fixtures/mini-grammar", cache.clone(), "fixture")
+        assert installed.ok
+        let root = std.path.join(t.path(), "repo")
+        try { std.sys.Fs.make_dir_all(root.clone())? } catch { _ => assert false }
+        grammar_test_git(root.clone(), ["init", "-q", "-b", "main"])
+        grammar_test_git(root.clone(), ["config", "user.email", "t@example.test"])
+        grammar_test_git(root.clone(), ["config", "user.name", "tester"])
+        try { std.sys.write_text(std.path.join(root.clone(), "a.mini"), "fn add {\n  x;\n}\n")? } catch { _ => assert false }
+        grammar_test_git(root.clone(), ["add", "-A"])
+        grammar_test_git(root.clone(), ["commit", "-qm", "init"])
+        try { std.sys.write_text(std.path.join(root.clone(), "a.mini"), "fn add {\n  y;\n}\n")? } catch { _ => assert false }
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        let on: Review = provide { std.sys.Env.Fixed(move env_map) } {
+            load_review_with(root.clone(), Scope.default(), true)?
+        }
+        assert on.contexts.len() == 1u64 && on.contexts[0].new_defs.len() == 1u64
+        assert on.contexts[0].new_defs[0].name == "add"
+        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache)])?
+        let off: Review = provide { std.sys.Env.Fixed(move env_map2) } {
+            load_review_with(root.clone(), Scope.default(), false)?
+        }
+        assert off.contexts.len() == 1u64 && off.contexts[0].new_defs.len() == 0u64
+    }
+}
+
 test "grammar install reports missing sources and compile failures gracefully" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let t = std.test.TempDir.with_prefix("bldiff-grammar-bad")?

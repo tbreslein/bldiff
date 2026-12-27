@@ -248,12 +248,25 @@ bldiff grammar remove python
   =$XDG_DATA_HOME/bldiff/grammars=, else =~/.local/share/bldiff/grammars=.
   Each grammar has its own directory with =plugin.so= (or =.dylib= on macOS)
   and =meta.json= (=name=, =symbol=, =file_types=, =source=).
+- Configurable in =bldiff.toml= (see Configuration): =[treesitter] enabled=
+  (default =true=; =false= disables parsing/enrichment/auto-install/prompts
+  and keeps the built-in scanner), =auto_install = ["python", ...]= (installed
+  on TUI startup when missing), =ask_install = true= (default =false=; asks
+  yes/no in the TUI when a review file's extension has a configured fetch but
+  no installed grammar; skipping remembers the choice for the session), and
+  runtime tool paths =git=, =cc=, =cxx= (empty = auto-discover =git=,
+  =$CC=/=BLOOD_CC=/cc/clang/gcc=, =$CXX=/c++/clang++/g++=). Per-grammar
+  =[grammars.<name>] source = "repo-url-or-local-path"=, optional =path =
+  "subdir/in/repo"= (default ="."=), =ref = "tag-or-branch"=, and optional
+  =types = ["ext", ...]= drive =install=, =auto_install=, and prompts.
 - Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
   mismatch, parse error, or unmatched extension all fall back silently to the
   built-in structural scanner and quote relocation. Install/compile failures
-  print a clear CLI error; =grammar doctor= reports missing =git=/=cc=.
+  print a clear CLI error; =grammar doctor= reports missing =git=/=cc= (and
+  honors configured tool paths).
 - Grammar plugins are native code. Install only trusted local grammars or the
-  pinned known repos; =install= does not auto-download on file open.
+  pinned known repos; =install= does not auto-download on file open unless an
+  explicit =auto_install= or =ask_install= choice requests it.
 - Semantic anchor definitions currently map functions/classes/structs/enums/
   interfaces/impls/etc; code grammars (cpp, bash, zsh, fish, lua) contribute
   enclosing functions/classes, while config/markup grammars (yaml, toml,
@@ -281,9 +294,10 @@ files blue, hunks magenta) with =comment_bg= at 256-color 237,
 =comment_selected_bg= at 238, =comment_selected_border= at ANSI 7, and
 =cursor_bg= at 238.
 
-Config is a TOML subset today: a =[colors]= table with =key = "value"=
-lines and a =[keys]= table with =key sequence = ["command", ...]= lines.
-Color values are hex (=#RRGGBB=), ANSI names
+Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
+(=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=),
+=[treesitter]= (grammar options), and =[grammars.<name>]= (grammar fetch
+overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
 (=red=, =bright-blue=, =grey= = =bright-black=, …), =default=, or an index
 string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
 sections and keys are ignored. Color keys:
@@ -318,6 +332,28 @@ whole reply bulk is indented under a PR thread's first comment:
 [ui]
 reply_indent = 4
 #+end_src
+
+The =[treesitter]= table configures optional grammar plugins:
+
+#+begin_src toml
+[treesitter]
+enabled = true              # false = built-in structural scanner only
+auto_install = ["python"]   # installed on TUI startup if missing (default [])
+ask_install = false         # ask before installing a configured missing grammar
+git = ""                    # tool path; empty = auto-discover
+cc = ""                     # C compiler path; empty = $CC / cc / clang / gcc
+cxx = ""                    # C++ compiler for C++ scanners
+
+[grammars.python]
+source = "https://github.com/tree-sitter/tree-sitter-python.git"  # or local path
+path = "."                  # grammar subdirectory inside repo/source
+ref = "v0.23.6"             # tag/branch/commit (optional)
+types = ["py"]              # optional prompt/extension mapping override
+#+end_src
+
+The example config lists all built-in grammar sources under
+=[grammars.<name>]= so they can be overridden or pointed at local checkouts.
+Tests enforce that every builtin grammar name has an entry there.
 
 See [[file:example-config/bldiff.toml][example-config/bldiff.toml]] for the
 gruvsimple.nvim-based palette and full keymap used in development; tests
@@ -412,9 +448,10 @@ JSON without semantic fields), submission sealing and consumer cursors, git
 scope loading against a temporary repository, semantic-anchor capture/relocation
 (shifted lines, renamed symbols, old/new sides, ranges, Python, unsupported
 types, parse failures) with quote fallback, grammar manifest/install/remove,
-fixture plugin compile/parse/enrichment, corrupt/missing plugin fallback, and
-missing compiler/source errors, wrapping/caret placement, search
-and navigation prefixes,
+fixture plugin compile/parse/enrichment, corrupt/missing plugin fallback,
+missing compiler/source errors, configure source/path overrides and tool
+paths, auto-install, ask-install prompt selection, treesitter enabled toggle,
+wrapping/caret placement, search and navigation prefixes,
 comment-box selection, draft edit/delete/clear, stale-comment visibility and
 send skipping, centering, configurable
 keybind chains and the command palette/keybind list, the readline helper and

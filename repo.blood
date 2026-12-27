@@ -267,6 +267,11 @@ priv fn load_tree_diff(mut a: Assembler, mut store: git.object.Store, old_tree: 
 
 /// Loads the review for `scope` in the repository at `root`.
 pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs, std.sys.Env, TsPluginSys } fails { git.Error, std.sys.IoError, git.index.Error } {
+    load_review_with(root, scope, true)?
+}
+
+/// Loads the review, optionally skipping tree-sitter grammar enrichment.
+pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Review needs { std.sys.Fs, std.sys.Env, TsPluginSys } fails { git.Error, std.sys.IoError, git.index.Error } {
     let repo: git.Repo = git.open(root)?
     let store: git.object.Store = git.object.Store.open(repo)?
     let branch: str = git.refs.head_branch(repo)? ?? ""
@@ -379,9 +384,11 @@ pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs, std.sy
         rows: a.rows,
         contexts: a.contexts,
     }
-    match grammar_cache_root() {
-        .Some(cache_root) => enrich_review_grammars(mut rv, cache_root),
-        .None => (),
+    if use_tree_sitter {
+        match grammar_cache_root() {
+            .Some(cache_root) => enrich_review_grammars(mut rv, cache_root),
+            .None => (),
+        }
     }
     rv
 }
