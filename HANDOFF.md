@@ -104,8 +104,10 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `skill.blood` + `skill_tests.blood` — `bldiff skill` markdown.
 - `app.blood` + `app_tests.blood` — `Ui` (has `grammar: GrammarSettings`,
   `grammar_prompts`, `grammar_job: Option<GrammarJob>`, `grammar_busy`,
-  `grammar_frame` defaults), key dispatch, palette/pickers, drafts/stale
-  comments, semantic anchor capture/refresh. `open(..., grammar = default,
+  `grammar_frame`, plus `submit_plan: Option<SubmitPlan>` and
+  `review_input: Option<TextInputState>` defaults), key dispatch,
+  palette/pickers, drafts/stale comments, semantic anchor capture/refresh,
+  and the in-TUI forge submission summary/state/body flow. `open(..., grammar = default,
   defer_auto = false)` runs configured `auto_update` then `auto_install` once
   before reload when not deferred; `run_tui` passes `defer_auto = true` so
   startup auto becomes a queued `GrammarJob { action: "auto" }` with busy
@@ -154,7 +156,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 78 tests, all pass
+blood test           # 86 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -273,6 +275,27 @@ Known behavior / constraints:
 - Range-highlight follow-up: selecting a live comment box or composing/editing
   a comment highlights its file/side/line range with `range_bg`, alongside
   the existing explicit visual-range highlight.
+- In-TUI forge submission: `S` (`submit_pr`, configured forge or forge picker)
+  plus unbound palette commands `submit_github`, `submit_gitlab`,
+  `submit_tangled`; checks auth, resolves pending submission + current branch
+  PR/MR, shows a scrollable summary of target/comments, then review-state
+  picker and optional review-comment prompt (GitHub/GitLab) before posting
+  through shared `post_submission` and advancing the forge cursor. Esc cancels
+  any step. Forge refactor now returns errors instead of printing so TUI can
+  show them in status.
+- Composer scroll fix: `follow_cursor` tracks the composer's full wrapped
+  range (or caret line if taller than the viewport), so boxes anchored on
+  the bottom row / range end stay visible while typing multiline comments.
+- Forge discard warnings: comments whose file is outside the PR/MR changed
+  files (best-effort `gh pr view --json files` / `glab api .../diffs`) are
+  filtered before summary/posting with warnings; remaining empty plain
+  comment submissions skip the forge call but still advance the cursor.
+- Scope sessions + restore: comments persist per scope/PR session
+  (`sessions/<branch>/<session-key>.json`; default uncommitted remains
+  `branches/<branch>.json`); last scope + PR metadata save to
+  `views/<branch>.json` and restore on startup (PR header/status too), with
+  legacy branch state adopted by the first non-default session while no view
+  exists. `C C` clears only the active session. 86 tests pass.
 
 ## Performance follow-ups (noted, not blocking correctness)
 

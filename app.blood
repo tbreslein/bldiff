@@ -25,10 +25,24 @@ pub struct GrammarJob {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ForgePending { None, Prs(PrFilter), Threads }
+pub enum ForgePending { None, Prs(PrFilter), Threads, Submit }
 
 @derive(std.Eq, std.Show)
 pub enum ForgeAction { Reply { thread: u64 }, Edit { thread: u64, comment: str } }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum SubmitStep { Summary, State, Body }
+
+pub struct SubmitPlan {
+    pub forge: Forge
+    pub sub: Submission
+    pub pr: PullRequest
+    pub state: ReviewState
+    pub body: str
+    pub step: SubmitStep
+    pub scroll: u64
+    pub warnings: Vec<str>
+}
 
 @derive(Copy, std.Eq)
 enum Stop { Row(u64), Comment(u64), Thread(u64) }
@@ -100,7 +114,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest, ReviewState, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog }
 
 pub struct PickerItem { pub label: str, pub value: str }
 
@@ -164,7 +178,7 @@ pub struct Ui {
     pub cursor_thread: Option<u64>,
     /// Keys accumulated while matching a multi-key binding.
     pub pending_keys: Vec<KeyChord>,
-    /// `C` pressed once; a second `C` clears the branch review state.
+    /// `C` pressed once; a second `C` clears the active scope/session review state.
     pub pending_clear: bool,
     pub visual: Option<u64>,
     pub dirty: bool,
@@ -181,6 +195,10 @@ pub struct Ui {
     pub grammar_frame: u64 = 0u64,
     /// Stale draft id waiting for a live diff row/range to re-anchor onto.
     pub reanchor: Option<u64> = .None,
+    /// Active TUI forge-submission summary/state/body flow.
+    pub submit_plan: Option<SubmitPlan> = .None,
+    /// Optional review body being typed for `submit_plan`.
+    pub review_input: Option<tui.TextInputState> = .None,
 }
 
 pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: GrammarSettings = GrammarSettings {}, defer_auto: bool = false) -> Ui needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
@@ -225,6 +243,8 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         grammar_busy: "",
         grammar_frame: 0u64,
         reanchor: .None,
+        submit_plan: .None,
+        review_input: .None,
     }
     let auto_msgs: Vec<str> = []
     let has_auto: bool = grammar.enabled
@@ -243,7 +263,23 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         ui.grammar_busy = "Installing/updating grammars".clone()
         ui.grammar_frame = 0u64
     }
-    let _ = reload(mut ui)
+    let started_branch: str = head_branch(root.clone())
+    let requested_scope: Scope = ui.scope.clone()
+    let saved_applied: bool = match load_saved_view(git_dir.clone(), started_branch) {
+        .Some(view) => apply_saved_view(mut ui, view),
+        .None => false,
+    }
+    let loaded: bool = reload(mut ui)
+    if !loaded && saved_applied {
+        ui.scope = requested_scope
+        ui.pull = .None
+        ui.show_threads = false
+        ui.forge_threads.clear()
+        ui.thread_rows.clear()
+        let _ = reload(mut ui)
+        save_current_view(ui)
+        set_status(mut ui, "could not restore saved scope — showing uncommitted changes")
+    }
     if auto_msgs.len() > 0u64 {
         ui.status = "${ui.status} — ${std.text.join(auto_msgs, "; ")}"
     }
@@ -252,6 +288,88 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
 
 fn empty_review_now() -> Review {
     Review { branch: "", base: "", head: "", head_short: "", summary: "", files: [], rows: [] }
+}
+
+fn scope_mode_key(mode: ScopeMode) -> str {
+    match mode {
+        ScopeMode.Uncommitted => "uncommitted".clone(),
+        ScopeMode.Unstaged => "unstaged".clone(),
+        ScopeMode.Staged => "staged".clone(),
+        ScopeMode.LastCommit => "last".clone(),
+        ScopeMode.HeadVsCommit => "head_commit".clone(),
+        ScopeMode.CommitVsCommit => "commit_pair".clone(),
+        ScopeMode.HeadVsBranch => "head_branch".clone(),
+        ScopeMode.BranchVsBranch => "branch_pair".clone(),
+    }
+}
+
+fn scope_session_key(scope: Scope) -> str {
+    let base: str = scope_mode_key(scope.mode)
+    if scope.a.len() == 0u64 && scope.b.len() == 0u64 { return base }
+    if scope.b.len() == 0u64 { return "${base}:${scope.a}" }
+    "${base}:${scope.a}:${scope.b}"
+}
+
+fn is_pr_scope(ui: Ui) -> bool {
+    ui.scope.mode is ScopeMode.BranchVsBranch && ui.pull is .Some(_)
+}
+
+fn current_session_key(ui: Ui) -> str {
+    if is_pr_scope(ui) {
+        if ui.pull is .Some(pr) { return "pr:${pr.id}:${pr.source}:${pr.target}" }
+    }
+    scope_session_key(ui.scope)
+}
+
+fn is_default_scope(scope: Scope) -> bool {
+    scope.mode is ScopeMode.Uncommitted && scope.a.len() == 0u64 && scope.b.len() == 0u64
+}
+
+fn apply_saved_view(mut ui: Ui, view: SavedView) -> bool {
+    let mode_opt: Option<ScopeMode> = scope_mode_of(view.mode.clone())
+    let .Some(mode) = mode_opt else { return false }
+    let scope = Scope { mode, a: view.a.clone(), b: view.b.clone() }
+    let pull: Option<PullRequest> = if view.pull_id.len() > 0u64 {
+        .Some(PullRequest {
+            id: view.pull_id.clone(),
+            title: view.pull_title.clone(),
+            source: view.pull_source.clone(),
+            target: view.pull_target.clone(),
+            author: view.pull_author.clone(),
+        })
+    } else {
+        .None
+    }
+    if is_default_scope(scope.clone()) && pull is .None { return false }
+    ui.scope = scope
+    ui.pull = pull
+    ui.show_threads = false
+    ui.forge_threads.clear()
+    ui.thread_rows.clear()
+    ui.cursor_thread = .None
+    ui.cursor = 0u64
+    ui.cursor_comment = .None
+    ui.scroll = 0u64
+    true
+}
+
+fn save_current_view(ui: Ui) needs { std.sys.Fs } {
+    if ui.review.branch.len() == 0u64 { return }
+    let view = SavedView {
+        mode: scope_mode_key(ui.scope.mode),
+        a: ui.scope.a.clone(),
+        b: ui.scope.b.clone(),
+    }
+    if is_pr_scope(ui) {
+        if ui.pull is .Some(pr) {
+            view.pull_id = pr.id.clone()
+            view.pull_title = pr.title.clone()
+            view.pull_source = pr.source.clone()
+            view.pull_target = pr.target.clone()
+            view.pull_author = pr.author.clone()
+        }
+    }
+    let _ = try { save_saved_view(ui.git_dir, ui.review.branch.clone(), view)? } catch { _ => () }
 }
 
 fn set_status(mut ui: Ui, text: str) {
@@ -415,7 +533,8 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
             ui.visual = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
-            ui.state = load_state(ui.git_dir, ui.review.branch.clone())
+            let session: str = current_session_key(ui)
+            ui.state = load_state_key(ui.git_dir, ui.review.branch.clone(), session)
             relocate_all(mut ui)
             let saved: bool = if ui.state.comments.len() > 0u64 { persist(mut ui) } else { true }
             relocate_threads(mut ui)
@@ -454,7 +573,15 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
             }
             ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review.files.view_of())
             let n: u64 = ui.review.files.len()
-            ui.status = "${ui.review.summary}  (${n} files)"
+            if is_pr_scope(ui) {
+                if ui.pull is .Some(pr) {
+                    ui.status = "PR #${pr.id} — ${pr.title} (${pr.source} → ${pr.target})"
+                } else {
+                    ui.status = "${ui.review.summary}  (${n} files)"
+                }
+            } else {
+                ui.status = "${ui.review.summary}  (${n} files)"
+            }
             if !saved { ui.status = "${ui.status} — could not save state" }
             maybe_ask_grammar(mut ui)
             true
@@ -549,11 +676,36 @@ fn line_of_selection(lines: [VLine], ui: Ui) -> u64 {
     line_of_row(lines, ui.cursor)
 }
 
-fn follow_cursor(mut ui: Ui, lines: [VLine]) {
-    let cur_line: u64 = line_of_selection(lines, ui)
+fn composer_line_span(lines: [VLine], ui: Ui) -> Option<(u64, u64)> {
+    if ui.input is .None { return .None }
+    let first: u64 = NO_ROW
+    let last: u64 = NO_ROW
+    let caret: u64 = NO_ROW
+    for i in 0..lines.len() {
+        if lines[i].class is .Composer {
+            if first == NO_ROW { first = i }
+            last = i
+            if lines[i].cursor_col != NO_ROW { caret = i }
+        }
+    }
+    if first == NO_ROW { return .None }
     let h: u64 = visible_rows(ui)
-    if cur_line < ui.scroll { ui.scroll = cur_line }
-    if cur_line >= ui.scroll + h { ui.scroll = cur_line + 1u64 - h }
+    if last - first + 1u64 <= h { return .Some((first, last)) }
+    let c: u64 = if caret != NO_ROW { caret } else { last }
+    .Some((c, c))
+}
+
+fn follow_cursor(mut ui: Ui, lines: [VLine]) {
+    let (lo, hi) = match composer_line_span(lines, ui) {
+        .Some(span) => span,
+        .None => {
+            let cur: u64 = line_of_selection(lines, ui)
+            (cur, cur)
+        },
+    }
+    let h: u64 = visible_rows(ui)
+    if lo < ui.scroll { ui.scroll = lo }
+    if hi >= ui.scroll + h { ui.scroll = hi + 1u64 - h }
     let total: u64 = lines.len()
     if total <= h { ui.scroll = 0u64 } else if ui.scroll > total - h { ui.scroll = total - h }
 }
@@ -1440,7 +1592,8 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
 }
 
 fn persist(mut ui: Ui) -> bool needs { std.sys.Fs } {
-    let ok: bool = try { save_state(ui.git_dir, ui.review.branch.clone(), ui.state.clone())?; true } catch { _ => false }
+    let session: str = current_session_key(ui)
+    let ok: bool = try { save_state_key(ui.git_dir, ui.review.branch.clone(), session, ui.state.clone())?; true } catch { _ => false }
     if !ok { set_status(mut ui, "could not save state") }
     ok
 }
@@ -1516,7 +1669,8 @@ fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs } {
 
 fn clear_review_state(mut ui: Ui) needs { std.sys.Fs } {
     let n: u64 = ui.state.comments.len()
-    if !clear_state(ui.git_dir, ui.review.branch.clone()) {
+    let session: str = current_session_key(ui)
+    if !clear_state_key(ui.git_dir, ui.review.branch.clone(), session) {
         set_status(mut ui, "could not clear review state")
         return
     }
@@ -1527,7 +1681,7 @@ fn clear_review_state(mut ui: Ui) needs { std.sys.Fs } {
     ui.pending_keys.clear()
     ui.visual = .None
     if n > 0u64 {
-        set_status(mut ui, "cleared ${n} comment(s) for this branch")
+        set_status(mut ui, "cleared ${n} comment(s) for this scope")
     } else {
         set_status(mut ui, "review state already empty")
     }
@@ -1542,10 +1696,12 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
             if !ui.state.comments[k].sealed { stale_drafts += 1u64 }
         }
     }
+    let session: str = current_session_key(ui)
     let result = try {
-        seal_drafts(
+        seal_drafts_key(
             ui.git_dir,
             ui.review.branch.clone(),
+            session.clone(),
             ui.review.base.clone(),
             ui.review.head.clone(),
             ui.review.head_short.clone(),
@@ -1557,11 +1713,11 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
     }
     match result {
         .Some(sub) => {
-            ui.state = load_state(ui.git_dir, ui.review.branch.clone())
+            ui.state = load_state_key(ui.git_dir, ui.review.branch.clone(), session)
             relocate_all(mut ui)
             let msg: str = "sealed submission #${sub.id} with ${sub.comments.len()} comment(s)"
             if stale_drafts > 0u64 { msg.push(" — skipped ${stale_drafts} stale draft(s)") }
-            msg.push(" — the agent can receive it with: bldiff wait")
+            msg.push(" — bldiff wait for the agent, or S to submit to a PR")
             set_status(mut ui, msg)
         },
         .None => {
@@ -1864,6 +2020,227 @@ fn edit_selected_forge_comment(mut ui: Ui) {
     set_status(mut ui, "editing PR comment — Ctrl-s saves, Esc cancels")
 }
 
+fn submit_pr_ref(forge: Forge, pr: PullRequest) -> str {
+    if forge is Forge.GitLab { "!${pr.id}".clone() } else { "#${pr.id}".clone() }
+}
+
+fn submit_summary_lines(plan: SubmitPlan, width: u64) -> Vec<str> {
+    let w: u64 = if width < 4u64 { 4u64 } else { width }
+    let out: Vec<str> = []
+    let pr_label: str = "${forge_label(plan.forge)} ${submit_pr_ref(plan.forge, plan.pr.clone())}"
+    for ch in wrap_chunks("${pr_label}: ${plan.pr.title}", w.clone(), w.clone(), NO_ROW) { out.push(ch.text.clone()) }
+    let branch: str = if plan.sub.branch.len() == 0u64 { "detached HEAD".clone() } else { "branch ${plan.sub.branch}" }
+    for ch in wrap_chunks("${plan.pr.source} → ${plan.pr.target} · ${branch} · HEAD ${plan.sub.head_short}", w.clone(), w.clone(), NO_ROW) {
+        out.push(ch.text.clone())
+    }
+    let n: u64 = plan.sub.comments.len()
+    let files: u64 = distinct_files(plan.sub.comments)
+    out.push("".clone())
+    for ch in wrap_chunks("Submission #${plan.sub.id}: ${n} comment(s) across ${files} file(s)", w.clone(), w.clone(), NO_ROW) {
+        out.push(ch.text.clone())
+    }
+    for warning in plan.warnings {
+        for ch in wrap_chunks("warning: ${warning}", w.clone(), w.clone(), NO_ROW) { out.push(ch.text.clone()) }
+    }
+    out.push("".clone())
+    let body_w: u64 = if w > 4u64 { w - 2u64 } else { 4u64 }
+    let first: bool = true
+    for c in plan.sub.comments {
+        if !first { out.push("".clone()) }
+        first = false
+        for ch in wrap_chunks("[${c.kind.tag()}] ${c.location()}", w.clone(), w.clone(), NO_ROW) { out.push(ch.text.clone()) }
+        for ch in wrap_chunks(c.body.clone(), body_w.clone(), body_w.clone(), NO_ROW) {
+            if ch.text.len() == 0u64 { out.push("  ".clone()) } else { out.push("  ${ch.text}") }
+        }
+    }
+    out
+}
+
+fn submit_summary_geometry(width: u64, height: u64, n_lines: u64) -> (u64, u64, u64, u64) {
+    let max_w: u64 = if width > 4u64 { width - 4u64 } else { 8u64 }
+    let box_w: u64 = std.num.min<u64>(max_w, 76u64)
+    let inner: u64 = if box_w > 2u64 { box_w - 2u64 } else { 6u64 }
+    let max_h: u64 = if height > 2u64 { height - 2u64 } else { 4u64 }
+    let want_h: u64 = n_lines + 2u64
+    let box_h: u64 = if want_h > max_h { max_h } else if want_h < 4u64 { 4u64 } else { want_h }
+    let view_h: u64 = if box_h > 2u64 { box_h - 2u64 } else { 1u64 }
+    let max_scroll: u64 = if n_lines > view_h { n_lines - view_h } else { 0u64 }
+    (box_w, inner, box_h, max_scroll)
+}
+
+fn paint_submit_summary(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    if w < 12u64 || h < 6u64 { return }
+    let (_, inner_probe, _, _) = submit_summary_geometry(w, h, 0u64)
+    let lines: Vec<str> = submit_summary_lines(plan.clone(), inner_probe)
+    let (box_w, inner, box_h, max_scroll) = submit_summary_geometry(w, h, lines.len())
+    let view_h: u64 = if box_h > 2u64 { box_h - 2u64 } else { 1u64 }
+    let scroll: u64 = if plan.scroll > max_scroll { max_scroll } else { plan.scroll }
+    let x0: u64 = (w - box_w) / 2u64
+    let y0: u64 = (h - box_h) / 2u64
+    let border = make_style(pal.panel_border, pal.panel_bg, terminal.ATTR_BOLD)
+    let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
+    for yy in y0..y0 + box_h {
+        let _ = terminal.put_str(mut g, x0, yy, repeat_text(" ", box_w), panel)
+    }
+    let title: str = " Submit ${plan.sub.comments.len()} comment(s) to ${forge_label(plan.forge)} ${submit_pr_ref(plan.forge, plan.pr.clone())} "
+    let tw: u64 = title.str_width()
+    let top: str = if tw + 3u64 <= box_w {
+        "┌─${title}${repeat_text("─", box_w - 3u64 - tw)}┐"
+    } else {
+        "┌${repeat_text("─", inner)}┐"
+    }
+    let _ = terminal.put_str(mut g, x0, y0, top, border)
+    for k in 0..view_h {
+        let idx: u64 = scroll + k
+        if idx >= lines.len() { break }
+        let _ = terminal.put_str(mut g, x0 + 1u64, y0 + 1u64 + k, pad_to(lines[idx].clone(), inner), panel)
+    }
+    let verb: str = if plan.forge is Forge.Tangled { "submit".clone() } else { "continue".clone() }
+    let hint: str = if max_scroll > 0u64 {
+        " ↑↓ scroll · Enter ${verb} · Esc cancel "
+    } else {
+        " Enter ${verb} · Esc cancel "
+    }
+    let hw: u64 = hint.str_width()
+    let bottom: str = if hw + 3u64 <= box_w {
+        "└─${hint}${repeat_text("─", box_w - 3u64 - hw)}┘"
+    } else {
+        "└${repeat_text("─", inner)}┘"
+    }
+    let _ = terminal.put_str(mut g, x0, y0 + box_h - 1u64, bottom, border)
+}
+
+fn start_submit(mut ui: Ui, forge: Forge) needs { std.sys.Fs, std.sys.Process } {
+    let _ = try { save_forge_choice(ui.git_dir, forge_consumer(forge))? } catch { _ => () }
+    match forge_auth_error(forge, ui.root.clone()) {
+        .Some(err) => {
+            set_status(mut ui, "submit failed: ${err}")
+            return
+        },
+        .None => (),
+    }
+    let consumer: str = forge_consumer(forge)
+    let pending: Option<Submission> = next_pending(ui.git_dir, consumer.clone())
+    let .Some(sub) = pending else {
+        set_status(mut ui, "no pending submission for ${consumer} — press s to seal drafts first")
+        return
+    }
+    let pr_opt: Option<PullRequest> = current_pull_request(forge, ui.root.clone())
+    let .Some(pr) = pr_opt else {
+        set_status(mut ui, "no open ${forge_label(forge)} for the current branch")
+        return
+    }
+    let filtered = filter_submission_for_forge(forge, ui.root.clone(), sub)
+    ui.submit_plan = .Some(SubmitPlan {
+        forge,
+        sub: filtered.sub,
+        pr,
+        state: ReviewState.Comment,
+        body: "",
+        step: SubmitStep.Summary,
+        scroll: 0u64,
+        warnings: filtered.warnings,
+    })
+    ui.review_input = .None
+    ui.picker = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    set_status(mut ui, "")
+}
+
+fn submit_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
+    match configured_forge(ui) {
+        .Some(f) => start_submit(mut ui, f),
+        .None => open_forge_picker(mut ui, ForgePending.Submit),
+    }
+}
+
+fn finish_submit(mut ui: Ui, plan: SubmitPlan) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let consumer: str = forge_consumer(plan.forge)
+    match post_prepared_submission(plan.forge, ui.root.clone(), ui.git_dir.clone(), plan.sub.clone(), plan.state, plan.body.clone()) {
+        .Some(err) => set_status(mut ui, "submit failed: ${err}"),
+        .None => {
+            let msg: str = "submitted submission #${plan.sub.id} to ${consumer} (${plan.sub.comments.len()} comment(s))"
+            if plan.warnings.len() > 0u64 {
+                msg.push(" — discarded ${plan.warnings.len()} comment(s) not in PR/MR changes")
+            }
+            set_status(mut ui, msg)
+        },
+    }
+}
+
+fn handle_submit_summary(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if kind == terminal.KEY_RELEASE { return }
+    let plan = match move ui.submit_plan { .Some(p) => p, .None => { ui.submit_plan = .None; return } }
+    if code == terminal.KEY_ENTER {
+        if plan.forge is Forge.Tangled {
+            ui.submit_plan = .None
+            finish_submit(mut ui, plan)
+        } else {
+            ui.submit_plan = .Some(SubmitPlan { step: SubmitStep.State, ..plan })
+            let items: Vec<PickerItem> = [
+                PickerItem { label: "Comment (inline comments only)".clone(), value: "comment".clone() },
+                PickerItem { label: "Approve".clone(), value: "approved".clone() },
+                PickerItem { label: "Request changes".clone(), value: "request-changes".clone() },
+            ]
+            open_picker(mut ui, PickKind.ReviewState, "Review state", items, ScopeMode.Uncommitted, "")
+        }
+        return
+    }
+    if code == terminal.KEY_ESCAPE || ctrl(code, mods, 'c') {
+        ui.submit_plan = .None
+        set_status(mut ui, "submission cancelled")
+        return
+    }
+    let (_, inner, _, _) = submit_summary_geometry(ui.width, ui.height, 0u64)
+    let lines: Vec<str> = submit_summary_lines(plan.clone(), inner)
+    let (_, _, box_h, max_scroll) = submit_summary_geometry(ui.width, ui.height, lines.len())
+    let page: u64 = if box_h > 2u64 { box_h - 2u64 } else { 1u64 }
+    let updated = plan
+    if code == terminal.KEY_UP || code == 'k' {
+        if updated.scroll > 0u64 { updated.scroll -= 1u64 }
+    } else if code == terminal.KEY_DOWN || code == 'j' {
+        if updated.scroll < max_scroll { updated.scroll += 1u64 }
+    } else if code == terminal.KEY_PAGE_UP || ctrl(code, mods, 'u') {
+        if updated.scroll > page { updated.scroll -= page } else { updated.scroll = 0u64 }
+    } else if code == terminal.KEY_PAGE_DOWN || ctrl(code, mods, 'd') {
+        let next: u64 = updated.scroll + page
+        updated.scroll = if next > max_scroll { max_scroll } else { next }
+    } else if code == 'g' || code == terminal.KEY_HOME {
+        updated.scroll = 0u64
+    } else if code == 'G' || code == terminal.KEY_END {
+        updated.scroll = max_scroll
+    }
+    ui.submit_plan = .Some(updated)
+}
+
+fn handle_review_input(mut ui: Ui, code: u32, mods: u8, kind: u8) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if kind == terminal.KEY_RELEASE { return }
+    let s = match move ui.review_input { .Some(s) => s, .None => { ui.review_input = .None; return } }
+    let action = edit_key(mut s, mut ui.kill_ring, code, mods, kind)
+    match action {
+        .Cancel => {
+            ui.review_input = .None
+            ui.submit_plan = .None
+            set_status(mut ui, "submission cancelled")
+        },
+        .Submit => {
+            let body: str = s.text().trim().clone()
+            ui.review_input = .None
+            let plan_opt: Option<SubmitPlan> = move ui.submit_plan
+            ui.submit_plan = .None
+            match plan_opt {
+                .Some(plan) => finish_submit(mut ui, SubmitPlan { body, ..plan }),
+                .None => (),
+            }
+        },
+        _ => { ui.review_input = .Some(s) },
+    }
+}
+
 fn open_scope_picker(mut ui: Ui) {
     let items: Vec<PickerItem> = []
     for kv in SCOPE_LABELS {
@@ -1892,6 +2269,10 @@ fn start_ref_picker(mut ui: Ui, mode: ScopeMode, first: str, stage_b: bool) need
 }
 
 fn finish_scope(mut ui: Ui, move scope: Scope) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+    finish_scope_with_pull(mut ui, scope, .None)
+}
+
+fn finish_scope_with_pull(mut ui: Ui, move scope: Scope, pull: Option<PullRequest>) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     ui.picker = .None
     ui.scope = scope
     ui.cursor = 0u64
@@ -1901,11 +2282,13 @@ fn finish_scope(mut ui: Ui, move scope: Scope) -> bool needs { std.sys.Fs, std.s
     ui.visual = .None
     ui.pending_keys.clear()
     ui.pending_clear = false
-    ui.pull = .None
+    ui.pull = pull.clone()
     ui.show_threads = false
     ui.forge_threads.clear()
     ui.thread_rows.clear()
-    reload(mut ui)
+    let ok: bool = reload(mut ui)
+    if ok { save_current_view(ui) }
+    ok
 }
 
 fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
@@ -1959,6 +2342,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             match pending {
                 ForgePending.Prs(filter) => open_pr_picker(mut ui, f, filter),
                 ForgePending.Threads => toggle_forge_threads(mut ui),
+                ForgePending.Submit => start_submit(mut ui, f),
                 ForgePending.None => (),
             }
             return Outcome.Stay
@@ -1970,15 +2354,25 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 if pr.id.len() == value.len() && pr.id.starts_with(value.clone()) { chosen = .Some(pr.clone()) }
             }
             let .Some(pr) = chosen else { return Outcome.Stay }
-            if !finish_scope(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: pr.target.clone(), b: pr.source.clone() }) {
+            if !finish_scope_with_pull(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: pr.target.clone(), b: pr.source.clone() }, .Some(pr.clone())) {
                 return Outcome.Stay
             }
-            ui.pull = .Some(pr.clone())
-            ui.show_threads = false
-            ui.forge_threads.clear()
-            ui.thread_rows.clear()
-            ui.cursor_thread = .None
             set_status(mut ui, "PR #${pr.id} — ${pr.title} (${pr.source} → ${pr.target})")
+            return Outcome.Stay
+        },
+        PickKind.ReviewState => {
+            ui.picker = .None
+            let st_opt: Option<ReviewState> = parse_review_state(value)
+            let .Some(st) = st_opt else { return Outcome.Stay }
+            match move ui.submit_plan {
+                .Some(plan) => {
+                    ui.submit_plan = .Some(SubmitPlan { state: st, step: SubmitStep.Body, ..plan })
+                    ui.review_input = .Some(tui.TextInputState.single_line())
+                    ui.kill_ring.last_yank = false
+                    set_status(mut ui, "review comment (optional) — Enter submits, Esc cancels")
+                },
+                .None => { ui.submit_plan = .None },
+            }
             return Outcome.Stay
         },
         PickKind.GrammarInstall => {
@@ -2045,7 +2439,14 @@ fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { s
     let action = edit_key(mut p.query, mut ui.kill_ring, code, mods, kind)
     let changed: bool = p.query.rev() != before
     match action {
-        .Cancel => { ui.picker = .None; Outcome.Stay },
+        .Cancel => {
+            ui.picker = .None
+            if p.kind is PickKind.ReviewState {
+                ui.submit_plan = .None
+                set_status(mut ui, "submission cancelled")
+            }
+            Outcome.Stay
+        },
         .Submit => { ui.picker = .Some(p); choose_picker(mut ui) },
         _ => {
             ui.picker = .Some(p)
@@ -2431,12 +2832,16 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "toggle_threads" => toggle_forge_threads(mut ui),
         "reply_thread" => reply_selected_thread(mut ui),
         "edit_forge_comment" => edit_selected_forge_comment(mut ui),
+        "submit_pr" => submit_command(mut ui),
+        "submit_github" => start_submit(mut ui, Forge.GitHub),
+        "submit_gitlab" => start_submit(mut ui, Forge.GitLab),
+        "submit_tangled" => start_submit(mut ui, Forge.Tangled),
         "clear_state" => {
             if ui.pending_clear {
                 clear_review_state(mut ui)
             } else {
                 ui.pending_clear = true
-                set_status(mut ui, "clear all comments for this branch? press the key again to confirm, Esc cancels")
+                set_status(mut ui, "clear all comments for this scope? press the key again to confirm, Esc cancels")
             }
         },
         "help" => ui.help = !ui.help,
@@ -2509,6 +2914,11 @@ fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs,
 
 pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
+    if ui.submit_plan is .Some(plan) && plan.step is SubmitStep.Summary {
+        handle_submit_summary(mut ui, code, mods, kind)
+        return Outcome.Stay
+    }
+    if ui.review_input is .Some(_) { handle_review_input(mut ui, code, mods, kind); return Outcome.Stay }
     if ui.picker is .Some(_) { return handle_picker(mut ui, code, mods, kind) }
     if ui.input is .Some(_) { handle_composer(mut ui, code, mods, kind); return Outcome.Stay }
     if ui.search is .Some(_) { handle_search(mut ui, code, mods, kind); return Outcome.Stay }
@@ -2764,12 +3174,22 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     if w == 0u64 || h == 0u64 { return }
     let pal: Palette = ui.pal
     let picking: bool = ui.picker is .Some(_)
+    let summary_open: bool = match ui.submit_plan {
+        .Some(plan) => plan.step is SubmitStep.Summary,
+        .None => false,
+    }
+    let dim: bool = picking || summary_open
     let selected_comment: u64 = ui.cursor_comment ?? NO_ROW
     let selected_thread: u64 = ui.cursor_thread ?? NO_ROW
     let active_range: Option<RangeHighlight> = active_range_highlight(ui)
     // Header.
-    let head: str = if ui.dirty { "${ui.review.summary}   ● changed — r reload" } else { ui.review.summary.clone() }
-    let head_style: terminal.Style = if picking {
+    let title_text: str = if is_pr_scope(ui) {
+        if ui.pull is .Some(pr) { "PR #${pr.id} — ${pr.title}".clone() } else { ui.review.summary.clone() }
+    } else {
+        ui.review.summary.clone()
+    }
+    let head: str = if ui.dirty { "${title_text}   ● changed — r reload" } else { title_text }
+    let head_style: terminal.Style = if dim {
         muted_style(pal)
     } else if ui.dirty {
         make_style(pal.todo, terminal.Color.Default, terminal.ATTR_BOLD)
@@ -2798,7 +3218,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             let text_fg: terminal.Color = if ln.class is .CommentSealed || ln.class is .ThreadFooter { pal.muted } else { pal.fg }
             let bg: terminal.Color = if is_selected || is_composer { pal.comment_selected_bg } else { pal.comment_bg }
             let ind: u64 = ln.indent
-            if picking {
+            if dim {
                 let pad: str = repeat_text(" ", ind)
                 let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${pad}${content}", muted_style(pal))
             } else {
@@ -2828,7 +3248,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 .Some(hr) => ln.row != NO_ROW && row_in_range_highlight(ui, ln.row, hr),
                 .None => false,
             }
-            let style: terminal.Style = if picking {
+            let style: terminal.Style = if dim {
                 muted_style(pal)
             } else if comment_or_composer_range {
                 // Comment/composer range highlight: keep foreground, lift background.
@@ -2845,6 +3265,12 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         }
         i += 1u64
         y += 1u64
+    }
+    if ui.submit_plan is .Some(plan) {
+        if plan.step is SubmitStep.Summary {
+            paint_submit_summary(mut g, plan, pal)
+            return
+        }
     }
     // Footer: muted while a floating window owns the screen.
     let foot: u64 = h - 1u64
@@ -2871,8 +3297,22 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         }
         return
     }
+    if ui.review_input is .Some(s) {
+        let q: str = s.text()
+        let caret: u64 = s.caret()
+        let prefix: str = "Review comment (optional): "
+        let shown: str = " ${prefix}${q}"
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, shown.clone(), make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE))
+        let safe: u64 = if caret > q.len() { q.len() } else { caret }
+        let col: u64 = 2u64 + prefix.str_width() + std.text.str_width(q[0u64..safe].clone())
+        if col < w {
+            let ch: str = cell_at(shown.clone(), col)
+            let _ = terminal.put_str(mut g, col, foot, ch, reverse_style())
+        }
+        return
+    }
     if ui.help {
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  t todo  a ask  s send  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  t todo  a ask  s send  S submit  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
         return
     }
     let busy: str = grammar_busy_status(ui)

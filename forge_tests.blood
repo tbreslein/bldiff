@@ -180,6 +180,34 @@ test "thread parsers group replies and map positions" {
     assert tng[1].comments[0].author == "bob" && !tng[1].comments[0].mine
 }
 
+test "comments outside the PR/MR changed files are discarded with warnings" {
+    let sub = Submission {
+        id: 4u64,
+        branch: "feat",
+        base: "main",
+        head: "abc",
+        head_short: "abc",
+        comments: [
+            forge_comment(1u64, "src/a.ts", Side.New, 2u64, 2u64, "keep a"),
+            forge_comment(2u64, "other/file.txt", Side.New, 1u64, 1u64, "drop me"),
+            forge_comment(3u64, "src/b.ts", Side.New, 3u64, 3u64, "keep b"),
+        ],
+    }
+    let files: Vec<str> = ["src/a.ts".clone(), "src/b.ts".clone()]
+    let filtered = filter_comments_for_changed_files(Forge.GitLab, sub.clone(), .Some(files))
+    assert filtered.sub.comments.len() == 2u64
+    assert filtered.sub.comments[0].file == "src/a.ts" && filtered.sub.comments[1].file == "src/b.ts"
+    assert filtered.warnings.len() == 1u64
+    assert filtered.warnings[0].contains("discarded comment on other/file.txt:1")
+    assert filtered.warnings[0].contains("GitLab MR changes")
+    // Unknown changed-file list falls back to sending everything.
+    let all = filter_comments_for_changed_files(Forge.GitLab, sub.clone(), .None)
+    assert all.sub.comments.len() == 3u64 && all.warnings.len() == 0u64
+    // Renamed files keep both old and new paths in the fetched list.
+    let both = filter_comments_for_changed_files(Forge.GitHub, sub, .Some(["other/file.txt".clone()]))
+    assert both.sub.comments.len() == 1u64 && both.warnings.len() == 2u64
+}
+
 test "reply and edit argv for all forges" {
     let pr = PullRequest { id: "12".clone(), title: "T".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() }
     let comment = ForgeComment { id: "5".clone(), author: "me".clone(), body: "old".clone(), mine: true }

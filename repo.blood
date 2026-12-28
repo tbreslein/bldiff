@@ -287,6 +287,12 @@ priv fn load_tree_diff(mut a: Assembler, mut store: git.object.Store, old_tree: 
     }
 }
 
+/// Current branch name, or empty when detached/unreadable.
+pub fn head_branch(root: str) -> str needs { std.sys.Fs } {
+    let repo: git.Repo = try { git.open(root)? } catch { _ => return "".clone() }
+    try { git.refs.head_branch(repo)? ?? "".clone() } catch { _ => "".clone() }
+}
+
 /// Loads the review for `scope` in the repository at `root`.
 pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs, std.sys.Env, TsPluginSys } fails { git.Error, std.sys.IoError, git.index.Error } {
     load_review_with(root, scope, true)?

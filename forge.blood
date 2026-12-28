@@ -27,6 +27,14 @@ pub fn parse_forge_name(name: str) -> Option<Forge> {
     }
 }
 
+pub fn forge_label(f: Forge) -> str {
+    match f {
+        Forge.GitHub => "GitHub PR".clone(),
+        Forge.GitLab => "GitLab MR".clone(),
+        Forge.Tangled => "Tangled PR".clone(),
+    }
+}
+
 pub fn parse_review_state(text: str) -> Option<ReviewState> {
     match text.trim().clone() {
         "" | "comment" | "c" => .Some(ReviewState.Comment),
@@ -319,25 +327,22 @@ pub fn tangled_auth_output_valid(text: str) -> bool {
     false
 }
 
-fn check_forge_auth(forge: Forge, root: str) -> bool needs { std.sys.Stdio, std.sys.Process } {
+pub fn forge_auth_error(forge: Forge, root: str) -> Option<str> needs { std.sys.Process } {
     match forge {
         Forge.GitHub => {
             let r = run_tool(root, ["gh", "auth", "status"])
-            if r.ok { return true }
-            forge_err("bldiff: gh is not authenticated — run 'gh auth login' and retry")
-            false
+            if r.ok { return .None }
+            .Some("gh is not authenticated — run 'gh auth login' and retry".clone())
         },
         Forge.GitLab => {
             let r = run_tool(root, ["glab", "auth", "status"])
-            if r.ok { return true }
-            forge_err("bldiff: glab is not authenticated — run 'glab auth login' and retry")
-            false
+            if r.ok { return .None }
+            .Some("glab is not authenticated — run 'glab auth login' and retry".clone())
         },
         Forge.Tangled => {
             let r = run_tool(root, ["tangled", "auth", "status", "--template", "json"])
-            if r.ok && tangled_auth_output_valid(r.stdout.clone()) { return true }
-            forge_err("bldiff: tangled is not logged in — run 'tangled auth login <handle>' and retry")
-            false
+            if r.ok && tangled_auth_output_valid(r.stdout.clone()) { return .None }
+            .Some("tangled is not logged in — run 'tangled auth login <handle>' and retry".clone())
         },
     }
 }
@@ -361,95 +366,177 @@ fn run_tool(cwd: str, argv: Vec<str>) -> ToolRun needs { std.sys.Process } {
     ToolRun { ok, stdout: out, stderr: err }
 }
 
-fn report_tool_error(what: str, run: ToolRun) needs { std.sys.Stdio } {
-    let detail: str = if run.stderr.trim().len() > 0u64 { run.stderr.trim().clone() } else { run.stdout.trim().clone() }
-    if detail.len() > 0u64 {
-        forge_err("bldiff: ${what} failed: ${detail}")
-    } else {
-        forge_err("bldiff: ${what} failed")
-    }
-}
-
 fn forge_temp_path(sub_id: u64) -> str needs { std.sys.Env, std.sys.Process } {
     std.path.join(std.sys.temp_dir(), "bldiff-gh-review-${std.sys.Process.pid()}-${sub_id}.json")
 }
 
-fn submit_github(root: str, sub: Submission, state: ReviewState, body: str) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+fn github_changed_files(root: str) -> Option<Vec<str>> needs { std.sys.Process } {
+    let r = run_tool(root, ["gh", "pr", "view", "--json", "files", "--jq", ".files[].path"])
+    if !r.ok { return .None }
+    let out: Vec<str> = []
+    for line in r.stdout.split("\n") {
+        let t: str = line.trim().clone()
+        if t.len() > 0u64 { out.push(t) }
+    }
+    .Some(out)
+}
+
+fn gitlab_changed_files(root: str) -> Option<Vec<str>> needs { std.sys.Process } {
+    let view = run_tool(root, ["glab", "mr", "view", "--output", "json"])
+    if !view.ok { return .None }
+    let mr: GlMrJson = try { std.json.decode<GlMrJson>(view.stdout.clone())? } catch { _ => return .None }
+    if mr.iid == 0u64 { return .None }
+    let endpoint: str = "projects/:fullpath/merge_requests/${mr.iid}/diffs"
+    let r = run_tool(root, ["glab", "api", endpoint, "--paginate"])
+    if !r.ok { return .None }
+    let diffs_opt: Option<Vec<GlDiffJson>> = decode_json_one_or_many<GlDiffJson>(r.stdout.clone())
+    let .Some(diffs) = diffs_opt else { return .None }
+    let out: Vec<str> = []
+    for d in diffs {
+        if d.old_path.len() > 0u64 && !out.contains(d.old_path.clone()) { out.push(d.old_path.clone()) }
+        if d.new_path.len() > 0u64 && !out.contains(d.new_path.clone()) { out.push(d.new_path.clone()) }
+    }
+    .Some(out)
+}
+
+pub struct FilteredSubmission {
+    pub sub: Submission
+    pub warnings: Vec<str>
+}
+
+/// Drops comments whose file is not in the PR/MR diff, returning them as warnings. If the
+/// forge file list is unavailable (`None`), leaves the submission unchanged for the sink.
+pub fn filter_comments_for_changed_files(forge: Forge, sub: Submission, files_opt: Option<Vec<str>>) -> FilteredSubmission {
+    let .Some(files) = files_opt else {
+        return FilteredSubmission { sub: sub.clone(), warnings: [] }
+    }
+    let kept: Vec<Comment> = []
+    let warnings: Vec<str> = []
+    for c in sub.comments.clone() {
+        if files.contains(c.file.clone()) {
+            kept.push(c.clone())
+        } else {
+            warnings.push("discarded comment on ${c.location()} — file is not part of the ${forge_label(forge)} changes".clone())
+        }
+    }
+    if warnings.len() == 0u64 {
+        return FilteredSubmission { sub: sub.clone(), warnings }
+    }
+    let filtered = Submission {
+        id: sub.id,
+        branch: sub.branch.clone(),
+        base: sub.base.clone(),
+        head: sub.head.clone(),
+        head_short: sub.head_short.clone(),
+        comments: kept,
+    }
+    FilteredSubmission { sub: filtered, warnings }
+}
+
+/// Fetches the PR/MR changed files (best-effort) and filters comments to those files.
+pub fn filter_submission_for_forge(forge: Forge, root: str, sub: Submission) -> FilteredSubmission needs { std.sys.Process } {
+    let files_opt: Option<Vec<str>> = match forge {
+        Forge.GitHub => github_changed_files(root),
+        Forge.GitLab => gitlab_changed_files(root),
+        Forge.Tangled => .None,
+    }
+    filter_comments_for_changed_files(forge, sub, files_opt)
+}
+
+pub struct SubmitResult {
+    pub error: Option<str>
+    pub warnings: Vec<str>
+    pub sent: u64
+}
+
+fn submit_github(root: str, sub: Submission, state: ReviewState, body: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let view_cmd: Vec<str> = ["gh", "pr", "view", "--json", "number", "--jq", ".number"]
     let view = run_tool(root, view_cmd)
-    if !view.ok {
-        report_tool_error("gh pr view", view)
-        return false
-    }
+    if !view.ok { return .Some(tool_error_text("gh pr view", view)) }
     let num_text: str = view.stdout.trim().clone()
     let number: Option<u64> = try { .Some(std.num.parse_u64(num_text.clone())?) } catch { _ => .None }
     let .Some(pr_number) = number else {
-        forge_err("bldiff: gh pr view did not return a pull request number for this branch")
-        return false
+        return .Some("gh pr view did not return a pull request number for this branch".clone())
     }
     let payload: str = github_review_json(sub.clone(), state, body)
     let tmp: str = forge_temp_path(sub.id)
     let wrote: bool = try { std.sys.write_text(tmp, payload)?; true } catch { _ => false }
-    if !wrote {
-        forge_err("bldiff: could not write temporary GitHub review payload")
-        return false
-    }
+    if !wrote { return .Some("could not write temporary GitHub review payload".clone()) }
     let endpoint: str = "repos/{owner}/{repo}/pulls/${pr_number}/reviews"
     let api_cmd: Vec<str> = ["gh", "api", endpoint, "--method", "POST", "--input", tmp.clone()]
     let res = run_tool(root, api_cmd)
     let _ = try { std.sys.Fs.remove(tmp)? } catch { _ => () }
-    if !res.ok {
-        report_tool_error("gh api review create", res)
-        return false
-    }
-    true
+    if !res.ok { return .Some(tool_error_text("gh api review create", res)) }
+    .None
 }
 
-fn submit_gitlab(root: str, sub: Submission, state: ReviewState, body: str) -> bool needs { std.sys.Stdio, std.sys.Process } {
+fn submit_gitlab(root: str, sub: Submission, state: ReviewState, body: str) -> Option<str> needs { std.sys.Process } {
     for c in sub.comments {
         let run = run_tool(root, glab_draft_create_args(c.clone()))
-        if !run.ok {
-            report_tool_error("glab mr note draft create (${c.file})", run)
-            return false
-        }
+        if !run.ok { return .Some(tool_error_text("glab mr note draft create (${c.file})", run)) }
     }
-    let published = run_tool(root, glab_draft_publish_args(state, body))
-    if !published.ok {
-        report_tool_error("glab mr note draft publish", published)
-        return false
+    let need_publish: bool = sub.comments.len() > 0u64
+        || body.trim().len() > 0u64
+        || state is ReviewState.RequestChanges
+    if need_publish {
+        let published = run_tool(root, glab_draft_publish_args(state, body))
+        if !published.ok { return .Some(tool_error_text("glab mr note draft publish", published)) }
     }
     if state is ReviewState.Approve {
         let approved = run_tool(root, glab_approve_args())
-        if !approved.ok {
-            report_tool_error("glab mr approve", approved)
-            return false
-        }
+        if !approved.ok { return .Some(tool_error_text("glab mr approve", approved)) }
     }
-    true
+    .None
 }
 
-fn submit_tangled(root: str, sub: Submission) -> bool needs { std.sys.Stdio, std.sys.Process } {
+fn submit_tangled(root: str, sub: Submission) -> Option<str> needs { std.sys.Process } {
     let view_cmd: Vec<str> = ["tangled", "pull", "view", "--template", "json", "--no-patch"]
     let view = run_tool(root, view_cmd)
-    if !view.ok {
-        report_tool_error("tangled pull view", view)
-        return false
-    }
+    if !view.ok { return .Some(tool_error_text("tangled pull view", view)) }
     let ticket: Option<str> = parse_tangled_ticket_id(view.stdout.clone())
     let .Some(tid) = ticket else {
-        forge_err("bldiff: tangled pull view did not include a pull request id")
-        return false
+        return .Some("tangled pull view did not include a pull request id".clone())
     }
     let run = run_tool(root, tangled_comment_args(tid, sub))
-    if !run.ok {
-        report_tool_error("tangled comment create", run)
-        return false
+    if !run.ok { return .Some(tool_error_text("tangled comment create", run)) }
+    .None
+}
+
+/// Posts an already-filtered submission and advances the forge cursor only after success.
+pub fn post_prepared_submission(forge: Forge, root: str, git_dir: str, sub: Submission, state: ReviewState, body: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let nothing_to_post: bool = sub.comments.len() == 0u64 && body.trim().len() == 0u64 && state is ReviewState.Comment
+    if !nothing_to_post {
+        let err: Option<str> = match forge {
+            Forge.GitHub => submit_github(root, sub.clone(), state, body),
+            Forge.GitLab => submit_gitlab(root, sub.clone(), state, body),
+            Forge.Tangled => submit_tangled(root, sub.clone()),
+        }
+        match err {
+            .Some(e) => return .Some(e),
+            .None => (),
+        }
     }
-    true
+    let consumer: str = forge_consumer(forge)
+    let advanced: bool = try { write_cursor(git_dir, consumer.clone(), sub.id)?; true } catch { _ => false }
+    if !advanced {
+        return .Some("posted submission #${sub.id} to ${consumer}, but could not advance its cursor".clone())
+    }
+    .None
+}
+
+/// Filters comments to the PR/MR diff, posts the remainder, and advances the forge cursor.
+pub fn post_submission(forge: Forge, root: str, git_dir: str, sub: Submission, state: ReviewState, body: str) -> SubmitResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let filtered = filter_submission_for_forge(forge, root.clone(), sub)
+    let sent: u64 = filtered.sub.comments.len()
+    let error: Option<str> = post_prepared_submission(forge, root, git_dir, filtered.sub, state, body)
+    SubmitResult { error, warnings: filtered.warnings, sent }
 }
 
 pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
-    if !check_forge_auth(forge, root) { return 1 }
+    match forge_auth_error(forge, root) {
+        .Some(e) => { forge_err("bldiff: ${e}"); return 1 },
+        .None => (),
+    }
     let consumer: str = forge_consumer(forge)
     let pending: Option<Submission> = next_pending(git_dir, consumer.clone())
     let .Some(sub) = pending else {
@@ -461,18 +548,13 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
         forge_err("bldiff: review prompt cancelled")
         return 1
     }
-    let ok: bool = match forge {
-        Forge.GitHub => submit_github(root, sub.clone(), meta.state, meta.body),
-        Forge.GitLab => submit_gitlab(root, sub.clone(), meta.state, meta.body),
-        Forge.Tangled => submit_tangled(root, sub.clone()),
+    let result = post_submission(forge, root, git_dir.clone(), sub.clone(), meta.state, meta.body)
+    for w in result.warnings { forge_err("bldiff: warning: ${w}") }
+    match result.error {
+        .Some(e) => { forge_err("bldiff: ${e}"); return 1 },
+        .None => (),
     }
-    if !ok { return 1 }
-    let advanced: bool = try { write_cursor(git_dir, consumer.clone(), sub.id)?; true } catch { _ => false }
-    if !advanced {
-        forge_err("bldiff: posted submission #${sub.id} to ${consumer}, but could not advance its cursor")
-        return 1
-    }
-    forge_say("bldiff: submitted submission #${sub.id} to ${consumer} (${sub.comments.len()} comment(s))\n")
+    forge_say("bldiff: submitted submission #${sub.id} to ${consumer} (${result.sent} comment(s))\n")
     0
 }
 
@@ -564,6 +646,12 @@ struct GlPosJson {
     old_path: str = ""
     new_line: Option<u64>
     old_line: Option<u64>
+}
+
+@derive(std.Json)
+struct GlDiffJson {
+    old_path: str = ""
+    new_path: str = ""
 }
 
 @derive(std.Json)

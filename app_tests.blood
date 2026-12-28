@@ -1312,3 +1312,256 @@ test "tui captures semantic anchor and refreshes it on reload" {
         assert persisted2.comments[0].anchor is .Some(_)
     }
 }
+
+
+test "submit summary lists target, locations, bodies, and commands are registered" {
+    let names: Vec<str> = []
+    for c in commands() { names.push(c.id.clone()) }
+    assert names.contains("submit_pr".clone()) && names.contains("submit_github".clone())
+    assert names.contains("submit_gitlab".clone()) && names.contains("submit_tangled".clone())
+    assert bindings_for(keymap_with([]), "submit_pr") == "S"
+
+    let sub = Submission {
+        id: 3u64,
+        branch: "feat".clone(),
+        base: "main".clone(),
+        head: "abcdef".clone(),
+        head_short: "abcdef1".clone(),
+        comments: [
+            Comment {
+                id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 10u64, end_line: 12u64,
+                kind: Kind.Todo, body: "fix this across several wrapped words".clone(),
+                quote: ["q".clone()], sealed: true,
+            },
+            Comment {
+                id: 2u64, file: "src/b.ts".clone(), side: Side.Old, start_line: 5u64, end_line: 5u64,
+                kind: Kind.Question, body: "why?\nsecond line".clone(),
+                quote: ["q".clone()], sealed: true,
+            },
+        ],
+    }
+    let pr = PullRequest {
+        id: "7".clone(), title: "Fix bug".clone(), source: "feat".clone(),
+        target: "main".clone(), author: "me".clone(),
+    }
+    let plan = SubmitPlan {
+        forge: Forge.GitHub, sub, pr, state: ReviewState.Comment, body: "",
+        step: SubmitStep.Summary, scroll: 0u64,
+        warnings: ["discarded comment on src/old.ts:1 — file is not part of the GitHub PR changes".clone()],
+    }
+    let lines: Vec<str> = submit_summary_lines(plan, 40u64)
+    let text: str = std.text.join(lines, "\n")
+    assert text.contains("GitHub PR #7: Fix bug")
+    assert text.contains("feat → main")
+    assert text.contains("Submission #3: 2 comment(s)")
+    assert text.contains("across 2")
+    assert text.contains("warning: discarded comment")
+    assert text.contains("src/old")
+    assert text.contains("[todo] src/a.ts:10-12")
+    assert text.contains("[question] src/b.ts:~5")
+    assert text.contains("fix this")
+    assert text.contains("second line")
+    for line in lines { assert line.str_width() <= 40u64 }
+}
+
+test "tui submit summary scrolls, picks review state, and cancels cleanly" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let sub = Submission {
+            id: 1u64,
+            branch: "feat".clone(),
+            base: "main".clone(),
+            head: "abc".clone(),
+            head_short: "abc1234".clone(),
+            comments: [
+                Comment {
+                    id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 4u64, end_line: 4u64,
+                    kind: Kind.Question, body: "why?\nsecond line\nthird line".clone(),
+                    quote: ["q1".clone(), "q2".clone()], sealed: true,
+                },
+            ],
+        }
+        let pr = PullRequest {
+            id: "7".clone(), title: "Fix bug".clone(), source: "feat".clone(),
+            target: "main".clone(), author: "me".clone(),
+        }
+        let plan = SubmitPlan {
+            forge: Forge.GitLab, sub, pr, state: ReviewState.Comment, body: "",
+            step: SubmitStep.Summary, scroll: 0u64, warnings: [],
+        }
+        let rv = Review {
+            branch: "feat".clone(), base: "main".clone(), head: "abc".clone(), head_short: "abc1234".clone(),
+            summary: "PR".clone(), files: [], rows: [],
+        }
+        let ui = make_test_ui(".", ".git", rv, default_state(), [])
+        ui.height = 7u64
+        ui.submit_plan = .Some(plan.clone())
+        let _ = on_key(mut ui, terminal.KEY_PAGE_DOWN, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.scroll > 0u64 } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_HOME, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.scroll == 0u64 } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.submit_plan is .None
+        assert ui.status.contains("submission cancelled")
+
+        // Enter opens the review-state picker, then the optional review comment prompt.
+        ui.submit_plan = .Some(plan.clone())
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) { assert p.kind is PickKind.ReviewState } else { assert false }
+        press_text(mut ui, "request")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None && ui.review_input is .Some(_)
+        if ui.submit_plan is .Some(p) {
+            assert p.state is ReviewState.RequestChanges && p.step is SubmitStep.Body
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.review_input is .None && ui.submit_plan is .None
+        assert ui.status.contains("submission cancelled")
+
+        // Esc at the picker cancels the whole flow.
+        ui.submit_plan = .Some(plan)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .Some(_)
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None && ui.submit_plan is .None
+        assert ui.status.contains("submission cancelled")
+    }
+}
+
+test "composer box and caret stay visible when anchored at the viewport bottom" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = []
+        for i in 0..12u64 {
+            rows.push(Row { kind: RowKind.Add, text: "line ${i}", old_no: 0u64, new_no: i + 1u64, file_index: 0u64 })
+        }
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 12u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.height = 8u64
+        ui.cursor = 11u64
+        ui.scroll = 6u64
+        let quote: Vec<str> = ["line 11".clone()]
+        ui.input = .Some(Composer {
+            kind: Kind.Todo, row: 11u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 12u64, end_line: 12u64, quote: quote.clone(),
+            text: tui.TextInputState.multiline().with_text("x"),
+            edit_id: .None, forge_action: .None,
+        })
+        let lines: Vec<VLine> = build_lines(ui)
+        fit_scroll(mut ui, lines.view_of())
+        let h: u64 = visible_rows(ui)
+        let first: u64 = NO_ROW
+        let last: u64 = NO_ROW
+        for i in 0..lines.len() {
+            if lines[i].class is .Composer {
+                if first == NO_ROW { first = i }
+                last = i
+            }
+        }
+        assert first != NO_ROW && last == first
+        assert first >= ui.scroll && last < ui.scroll + h
+
+        // A multiline box that fits the viewport reveals all of its lines.
+        ui.input = .Some(Composer {
+            kind: Kind.Todo, row: 11u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 12u64, end_line: 12u64, quote: quote.clone(),
+            text: tui.TextInputState.multiline().with_text("one\ntwo\nthree"),
+            edit_id: .None, forge_action: .None,
+        })
+        let lines2: Vec<VLine> = build_lines(ui)
+        fit_scroll(mut ui, lines2.view_of())
+        let first2: u64 = NO_ROW
+        let last2: u64 = NO_ROW
+        for i in 0..lines2.len() {
+            if lines2[i].class is .Composer {
+                if first2 == NO_ROW { first2 = i }
+                last2 = i
+            }
+        }
+        assert first2 != NO_ROW && last2 - first2 + 1u64 == 3u64
+        assert first2 >= ui.scroll && last2 < ui.scroll + visible_rows(ui)
+
+        // A box taller than the viewport keeps the caret line visible instead.
+        ui.input = .Some(Composer {
+            kind: Kind.Todo, row: 11u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 12u64, end_line: 12u64, quote,
+            text: tui.TextInputState.multiline().with_text("l0\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9"),
+            edit_id: .None, forge_action: .None,
+        })
+        let lines3: Vec<VLine> = build_lines(ui)
+        fit_scroll(mut ui, lines3.view_of())
+        let caret: u64 = NO_ROW
+        for i in 0..lines3.len() {
+            if lines3[i].class is .Composer && lines3[i].cursor_col != NO_ROW { caret = i }
+        }
+        assert caret != NO_ROW
+        assert caret >= ui.scroll && caret < ui.scroll + visible_rows(ui)
+    }
+}
+
+test "PR scene, scope sessions, and drafted comments survive a TUI restart" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-restore-pr")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let path = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), "base\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "base"])
+        run_git_ok(root, ["checkout", "-qb", "feat"])
+        let _ = try { std.sys.write_text(path.clone(), "base\nfeature\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "feature"])
+        let git_dir: str = std.path.join(root, ".git")
+        let pr = PullRequest {
+            id: "7".clone(), title: "Fix bug".clone(), source: "feat".clone(),
+            target: "main".clone(), author: "me".clone(),
+        }
+        let ui = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert finish_scope_with_pull(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feat".clone() }, .Some(pr.clone()))
+        let add_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is .Add && ui.review.rows[i].text == "feature" { add_row = i }
+        }
+        assert add_row != NO_ROW
+        ui.cursor = add_row
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "PR draft")
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.state.comments.len() == 1u64 && ui.state.comments[0].body == "PR draft"
+        assert load_saved_view(git_dir.clone(), "feat".clone()) is .Some(_)
+
+        // Restart: the PR scope/context and its session comments are restored.
+        let ui2 = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert ui2.scope.mode is ScopeMode.BranchVsBranch
+        assert ui2.scope.a == "main" && ui2.scope.b == "feat"
+        assert ui2.pull is .Some(_)
+        if ui2.pull is .Some(restored) {
+            assert restored.id == "7" && restored.title == "Fix bug"
+        } else { assert false }
+        assert ui2.status.contains("PR #7 — Fix bug")
+        assert ui2.state.comments.len() == 1u64 && ui2.state.comments[0].body == "PR draft"
+        assert ui2.comment_rows.len() == 1u64 && ui2.comment_rows[0] != NO_ROW
+
+        // Switching to uncommitted shows that scope's separate session, not the PR draft.
+        let ui3 = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert finish_scope(mut ui3, Scope { mode: ScopeMode.Uncommitted, a: "", b: "" })
+        assert ui3.pull is .None
+        assert ui3.state.comments.len() == 0u64
+        let saved = load_saved_view(git_dir.clone(), "feat".clone()) ?? { assert false; SavedView {} }
+        assert saved.mode == "uncommitted"
+        // Switching back to the PR scope brings its comment back.
+        assert finish_scope_with_pull(mut ui3, Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feat".clone() }, .Some(pr.clone()))
+        assert ui3.state.comments.len() == 1u64 && ui3.state.comments[0].body == "PR draft"
+        // A saved local scope restores too.
+        save_saved_view(git_dir.clone(), "feat".clone(), SavedView { mode: "last".clone(), ..SavedView {} })?
+        let ui4 = open(root, git_dir, Scope.default(), default_palette())
+        assert ui4.scope.mode is ScopeMode.LastCommit
+        assert ui4.pull is .None
+    }
+}

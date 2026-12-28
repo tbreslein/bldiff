@@ -33,11 +33,19 @@ Works today:
   live row or range with =A=, and are skipped by send.
   Semantic anchors use optional tree-sitter grammar plugins when installed
   and fall back to a built-in structural scanner otherwise.
-- Forge sinks: =bldiff submit [--gh|--glab|--tangled]= checks CLI auth,
-  remembers the chosen forge in =.git/bldiff/forge=, asks first-time/review
-  state/review comment, and posts pending sealed submissions through =gh=,
-  =glab= (draft review + bulk publish), or =tangled= (combined comment).
+- Forge sinks: =bldiff submit [--gh|--glab|--tangled]= and the TUI's =S= /
+  =Submit comments to PR= commands (plus explicit GitHub/GitLab/Tangled
+  palette entries) check CLI auth, remember the chosen forge in
+  =.git/bldiff/forge=, show a scrollable summary of the pending submission's
+  comments and target PR/MR, ask review state/review comment for
+  GitHub/GitLab, and post through =gh=, =glab= (draft review + bulk publish),
+  or =tangled= (combined comment). Comments whose file is not in the PR/MR
+  diff are discarded with a warning instead of failing the whole submission.
   Forge comment boxes use the new =c= comment kind with a yellow border.
+- Review sessions: comments are stored per scope (and per PR/MR session), and
+  the last selected scope/PR is remembered per branch and restored on
+  startup, so quitting during a PR review brings back the PR context and its
+  drafts.
 - PR threads: toggle loading the current branch PR/MR's comment threads
   (=T=), collapse/expand with =Enter=, reply with =R=, edit own comments
   with =E=. Author appears in each box footer; replies are indented by the
@@ -126,8 +134,10 @@ The loop:
 5. The agent edits again; bldiff shows a dirty badge. =r= reloads and
    relocates comments inside their enclosing semantic node (tree-sitter plugin
    or built-in scanner) when possible, otherwise by their quoted lines.
-6. Optionally, =bldiff submit= posts the next pending sealed submission to
-   the configured forge PR/MR (asking for the forge on first use, and for a
+6. Optionally, =bldiff submit= (or =S= / the =:= command palette's
+   =Submit comments to PR= commands in the TUI) shows a summary of the next
+   pending sealed submission's comments and target PR/MR, then posts it to
+   the configured forge (asking for the forge on first use, and for a
    review state/comment on GitHub/GitLab).
 
 ** TUI keys
@@ -161,7 +171,8 @@ The loop:
 | =T= | toggle loading/visibility of the PR/MR comment threads |
 | =R= | reply to the selected PR thread |
 | =E= | edit your own comment in the selected PR thread |
-| =C= then =C= | clear all comment state for this branch (=Esc= cancels) |
+| =S= | submit pending comments to the configured PR/MR (summary preview; palette also has explicit =Submit comments to GitHub PR= / =GitLab MR= / =Tangled PR=) |
+| =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
 | in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
@@ -173,11 +184,14 @@ they are selectable, drafts among them can be edited/deleted or re-anchored
 with =A= to a live line/range (updating file, side, lines, quote, and semantic
 anchor), and =s= skips them (leaving them as drafts) while reporting how many
 were skipped. Selecting a live comment box or composing a comment highlights
-its target line/range in =range_bg=. Clearing
-with =C= removes the branch's comment state (drafts and sealed history);
-sealed submissions under =submissions/= are immutable and kept. The command
-palette also has a =List configured keybinds= command (no default keybinding)
-that opens a floating list of the active keymap.
+its target line/range in =range_bg=. While composing, the viewport scrolls
+to keep the input box (or its caret line when taller than the viewport)
+visible even when anchored on the bottom row or a range ending there.
+Clearing with =C= removes the current scope/session's comment state (drafts
+and sealed history); other scope sessions and sealed submissions under
+=submissions/= are kept. The command palette also has a =List configured
+keybinds= command (no default keybinding) that opens a floating list of the
+active keymap.
 
 ** Pickers
 
@@ -185,7 +199,10 @@ that opens a floating list of the active keymap.
 plus =My pull requests= (authored by you), =My pull request reviews= (you are
 a reviewer), and =Any pull request=. The PR scopes ask for a forge if none is
 configured, save it to =.git/bldiff/forge=, then open a fuzzy PR picker and
-load the chosen PR from its target→source branches. Modes that compare refs
+load the chosen PR from its target→source branches. The selected scope and
+PR are saved per branch under =.git/bldiff/views/= and restored the next time
+bldiff starts on that branch; the PR title appears in the header/status and
+its drafts stay associated with that PR session. Modes that compare refs
 open a second picker:
 
 - commits show short hash, subject, author and relative age (newest first,
@@ -427,6 +444,18 @@ prompt for review state (=comment=, =approved=, =request-changes=) and an
 optional review comment; Tangled skips those because its CLI has comments
 only.
 
+In the TUI, =S= (=submit_pr=; it picks from the configured forge or opens
+the forge picker) and the command palette's =Submit comments to GitHub PR= /
+=GitLab MR= / =Tangled PR= commands run the same flow without leaving the
+review. They resolve the pending submission and current branch PR/MR, open
+a scrollable summary of the target and every comment's location/kind/body,
+then ask for review state and an optional review comment on GitHub/GitLab
+before posting and advancing the cursor. Comments whose file is not part of
+the PR/MR diff are dropped before sending and listed as warnings in the
+summary (and on the CLI as =bldiff: warning: discarded comment ...=). =Esc=
+cancels any step without posting. If there is no pending submission yet,
+seal drafts with =s= first.
+
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
   chosen event (=COMMENT= / =APPROVE= / =REQUEST_CHANGES=), optional summary
@@ -465,9 +494,14 @@ notes on retry.
 Everything is local to the checkout, inside the worktree's git dir
 (=<git-dir>/bldiff/=; a linked worktree gets its own):
 
-- =branches/<branch-key>.json= — drafts + sealed comments for the branch
-  (comments may carry an optional =anchor= object; older files without it
-  decode and relocate by quote);
+- =branches/<branch-key>.json= — drafts + sealed comments for the branch's
+  default uncommitted scope (comments may carry an optional =anchor= object;
+  older files without it decode and relocate by quote);
+- =sessions/<branch-key>/<session-key>.json= — per-scope/per-PR comment
+  state; =C C= clears only the active session. Legacy branch state is adopted
+  by the first non-default session selected before a saved view exists;
+- =views/<branch-key>.json= — saved last scope (and selected PR/MR metadata)
+  restored when bldiff starts on that branch;
 - =forge= — persisted forge choice (=gh=, =glab=, or =tangled=);
 - =submissions/<id>.json= — immutable submissions (JSON source of truth for
   =wait --json= and later forge submission);

@@ -31,20 +31,68 @@ priv fn hex_digit(v: u8) -> str {
 pub fn root_dir(git_dir: str) -> str { std.path.join(git_dir, SUBDIR) }
 
 pub fn branches_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "branches") }
+pub fn sessions_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "sessions") }
+pub fn views_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "views") }
 pub fn submissions_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "submissions") }
 pub fn consumers_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "consumers") }
 
+/// Default uncommitted scope state stays at the legacy branch path; other scopes and PRs
+/// live in per-session files under `sessions/<branch>/`.
 pub fn state_path(git_dir: str, branch: str) -> str {
     std.path.join(branches_dir(git_dir), "${branch_key(branch)}.json")
 }
 
-/// Deletes the branch's draft/comment state file, if present.
+pub fn state_path_key(git_dir: str, branch: str, session: str) -> str {
+    if session.len() == 0u64 || session == "uncommitted" {
+        return state_path(git_dir, branch)
+    }
+    std.path.join(std.path.join(sessions_dir(git_dir), branch_key(branch)), "${branch_key(session)}.json")
+}
+
+/// Deletes the branch's default draft/comment state file, if present.
 pub fn clear_state(git_dir: str, branch: str) -> bool needs { std.sys.Fs } {
-    let path: str = state_path(git_dir, branch)
-    try { std.sys.Fs.remove(path)?; true } catch {
+    clear_state_key(git_dir, branch, "uncommitted")
+}
+
+pub fn clear_state_key(git_dir: str, branch: str, session: str) -> bool needs { std.sys.Fs } {
+    let path: str = state_path_key(git_dir, branch, session)
+    let removed: bool = try { std.sys.Fs.remove(path)?; true } catch {
         std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => true,
         _ => false,
     }
+    if !removed { return false }
+    if session.len() > 0u64 && session != "uncommitted" {
+        // An empty session file keeps legacy fallback from resurrecting old branch comments.
+        return try { save_state_key(git_dir, branch, session, default_state())?; true } catch { _ => false }
+    }
+    true
+}
+
+/// Last selected scope/PR for a branch, restored when the TUI starts.
+@derive(std.Json)
+pub struct SavedView {
+    pub mode: str = "uncommitted"
+    pub a: str = ""
+    pub b: str = ""
+    pub pull_id: str = ""
+    pub pull_title: str = ""
+    pub pull_source: str = ""
+    pub pull_target: str = ""
+    pub pull_author: str = ""
+}
+
+pub fn view_path(git_dir: str, branch: str) -> str {
+    std.path.join(views_dir(git_dir), "${branch_key(branch)}.json")
+}
+
+pub fn load_saved_view(git_dir: str, branch: str) -> Option<SavedView> needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(view_path(git_dir, branch))? } catch { _ => return .None }
+    let view: SavedView = try { std.json.decode<SavedView>(text)? } catch { _ => return .None }
+    .Some(view)
+}
+
+pub fn save_saved_view(git_dir: str, branch: str, view: SavedView) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file_atomic(view_path(git_dir, branch), std.json.encode(view))?
 }
 
 /// The persisted forge choice (`gh`, `glab`, or `tangled`) for this worktree.
@@ -96,9 +144,7 @@ fn write_file_atomic(path: str, text: str) needs { std.sys.Fs } fails { std.sys.
 
 pub fn default_state() -> StateData { StateData { next_id: 1u64, comments: [] } }
 
-/// Reads the branch's draft store; a missing or unreadable file is an empty store.
-pub fn load_state(git_dir: str, branch: str) -> StateData needs { std.sys.Fs } {
-    let path: str = state_path(git_dir, branch)
+priv fn load_state_file(path: str) -> StateData needs { std.sys.Fs } {
     let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => return default_state() }
     let state: StateData = try { std.json.decode<StateData>(text)? } catch { _ => return default_state() }
     let s = state
@@ -107,8 +153,34 @@ pub fn load_state(git_dir: str, branch: str) -> StateData needs { std.sys.Fs } {
     s
 }
 
+/// Reads a scope/PR session's draft store; a missing or unreadable file is an empty store.
+/// Legacy branch state is adopted by the first non-default session selected before any
+/// saved view exists.
+pub fn load_state_key(git_dir: str, branch: str, session: str) -> StateData needs { std.sys.Fs } {
+    let path: str = state_path_key(git_dir, branch, session)
+    let exists: bool = try { std.sys.Fs.exists(path.clone())? } catch { _ => false }
+    if exists { return load_state_file(path) }
+    if session.len() > 0u64 && session != "uncommitted" {
+        let legacy: str = state_path(git_dir, branch)
+        let legacy_exists: bool = try { std.sys.Fs.exists(legacy.clone())? } catch { _ => false }
+        if legacy_exists && load_saved_view(git_dir, branch) is .None {
+            return load_state_file(legacy)
+        }
+    }
+    default_state()
+}
+
+/// Reads the default uncommitted scope's draft store.
+pub fn load_state(git_dir: str, branch: str) -> StateData needs { std.sys.Fs } {
+    load_state_key(git_dir, branch, "uncommitted")
+}
+
+pub fn save_state_key(git_dir: str, branch: str, session: str, state: StateData) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file_atomic(state_path_key(git_dir, branch, session), std.json.encode(state))?
+}
+
 pub fn save_state(git_dir: str, branch: str, state: StateData) needs { std.sys.Fs } fails { std.sys.IoError } {
-    write_file_atomic(state_path(git_dir, branch), std.json.encode(state))?
+    save_state_key(git_dir, branch, "uncommitted", state)?
 }
 
 /// The id the next submission will get.
@@ -142,6 +214,10 @@ pub fn load_submission(git_dir: str, id: u64) -> Option<Submission> needs { std.
 /// The submission is written before the state marks its comments sealed, so a crash in between
 /// can duplicate a send but never lose one.
 pub fn seal_drafts(git_dir: str, branch: str, base: str, head: str, head_short: str, stale_ids: Vec<u64>, state: StateData) -> Option<Submission> needs { std.sys.Fs } fails { std.sys.IoError } {
+    seal_drafts_key(git_dir, branch, "uncommitted", base, head, head_short, stale_ids, state)?
+}
+
+pub fn seal_drafts_key(git_dir: str, branch: str, session: str, base: str, head: str, head_short: str, stale_ids: Vec<u64>, state: StateData) -> Option<Submission> needs { std.sys.Fs } fails { std.sys.IoError } {
     let to_send: Vec<Comment> = []
     let updated: Vec<Comment> = []
     for c in state.comments {
@@ -164,7 +240,7 @@ pub fn seal_drafts(git_dir: str, branch: str, base: str, head: str, head_short: 
         comments: to_send,
     }
     write_file_atomic(submission_path(git_dir, id), std.json.encode(sub))?
-    save_state(git_dir, branch, StateData { next_id: state.next_id, comments: updated })?
+    save_state_key(git_dir, branch, session, StateData { next_id: state.next_id, comments: updated })?
     .Some(sub)
 }
 

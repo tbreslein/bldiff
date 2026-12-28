@@ -87,3 +87,40 @@ test "id_text pads small ids and leaves large ids intact" {
     assert id_text(123456u64) == "123456"
     assert id_text(1000000u64) == "1000000"
 }
+
+test "scope session states are separate and saved views roundtrip" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-sessions")?
+        defer t.close_quiet()
+        let git_dir = t.path()
+        save_state(git_dir, "main", StateData { next_id: 2u64, comments: [draft()] })?
+        let pr_session: str = "pr:7:feat:main".clone()
+        let pr_draft = Comment { id: 2u64, body: "pr draft", ..draft() }
+        save_state_key(git_dir, "main", pr_session.clone(), StateData { next_id: 3u64, comments: [pr_draft] })?
+        assert state_path_key(git_dir, "main", "uncommitted") == state_path(git_dir, "main")
+        assert state_path_key(git_dir, "main", pr_session.clone()) != state_path(git_dir, "main")
+        assert load_state(git_dir, "main").comments[0].body == "handle the undefined token"
+        assert load_state_key(git_dir, "main", pr_session.clone()).comments[0].body == "pr draft"
+        // Clearing one scope session leaves the other intact.
+        assert clear_state_key(git_dir, "main", pr_session.clone())
+        assert load_state_key(git_dir, "main", pr_session.clone()).comments.len() == 0u64
+        assert load_state(git_dir, "main").comments.len() == 1u64
+
+        let view = SavedView {
+            mode: "branch_pair".clone(),
+            a: "main".clone(),
+            b: "feat".clone(),
+            pull_id: "7".clone(),
+            pull_title: "Fix bug".clone(),
+            pull_source: "feat".clone(),
+            pull_target: "main".clone(),
+            pull_author: "me".clone(),
+        }
+        save_saved_view(git_dir, "main", view)?
+        let back = load_saved_view(git_dir, "main") ?? { assert false; SavedView {} }
+        assert back.mode == "branch_pair" && back.a == "main" && back.b == "feat"
+        assert back.pull_id == "7" && back.pull_title == "Fix bug"
+        assert back.pull_source == "feat" && back.pull_target == "main" && back.pull_author == "me"
+        assert load_saved_view(git_dir, "other") is .None
+    }
+}

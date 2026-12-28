@@ -77,6 +77,11 @@ head side adds. First pick is base, second is head.
   If no forge is configured in =.git/bldiff/forge=, the forge picker opens
   first; selecting a PR loads a merge-base diff from its target→source
   branches (=ScopeMode.BranchVsBranch=) and stores the chosen PR on the UI.
+  The selected scope and PR metadata are saved per branch in
+  =.git/bldiff/views/<branch-key>.json= and restored on startup; comment
+  state is sessionized per scope/PR under
+  =.git/bldiff/sessions/<branch-key>/<session-key>.json= (default
+  uncommitted stays at =.git/bldiff/branches/<branch-key>.json=).
 - *Local git access uses the bundled =pkg/git=* — no =git= subprocess for
   diffs, log, refs or merge-base: =git.discover= / =open=, =refs= (=read_head=,
   =head_branch=, =list_branches=, =list_refs=), =rev= (=rev_parse=,
@@ -281,8 +286,12 @@ in v1). JSON is the source of truth; markdown is a rendering of it.
   =kind= ("Todo" | "Question" | "Comment"), =body=, =quote= (=Vec<str>=), =sealed=,
   and additive optional =anchor= (=SemanticAnchor=, omitted when absent).
 - The snapshot lives on the submission, not on each comment. On disk:
-  =<git-dir>/bldiff/submissions/<6-digit id>.json= and per-branch state at
-  =<git-dir>/bldiff/branches/<branch-key>.json= (=next_id=, =comments=).
+  =<git-dir>/bldiff/submissions/<6-digit id>.json= and per-session state at
+  =<git-dir>/bldiff/branches/<branch-key>.json= (default uncommitted scope)
+  or =<git-dir>/bldiff/sessions/<branch-key>/<session-key>.json=
+  (=next_id=, =comments=). Each scope/PR session has its own comment set and
+  =C C= clears only the active session; =views/<branch-key>.json= stores the
+  last selected scope and PR metadata.
 
 ** Markdown (default output of =bldiff wait=)
 
@@ -410,6 +419,10 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   the other selected rows the line's own foreground on =range_bg=.
   Selecting a live comment box or composing/editing a comment also
   highlights that comment's file/side/line range on =range_bg=.
+- *Composer scrolling*: the viewport follows the composer box (and its
+  wrapped/multiline height), revealing the whole box when it fits or the
+  caret line when it is taller than the viewport; anchoring on the bottom row
+  or a range ending at the viewport bottom no longer hides the input.
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
   the state color (green while editing, red for a drafted todo, blue for a
@@ -455,9 +468,10 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   selected draft opens the same composer pre-filled (=edit_id=) and saving
   updates the draft in place; =x= deletes a selected draft. Sealed comments
   are immutable and reject edit/delete with a status message. =C= twice
-  (with =Esc= to cancel) clears the branch's comment state file (=.git/
-  bldiff/branches/<branch>.json=); sealed submissions stay in
-  =submissions/=.
+  (with =Esc= to cancel) clears the active scope/session's comment state
+  (=.git/bldiff/branches/<branch>.json= for uncommitted, or
+  =.git/bldiff/sessions/<branch>/<session>.json= for other scopes/PRs);
+  other sessions and sealed submissions stay.
 - Readline navigation comes from a shared =input.blood= layer in front of
   =pkg/tui= =TextInputState.handle_key=: =Ctrl-a= / =Ctrl-e= start/end of
   line, =Ctrl-b= / =Ctrl-f= one grapheme, =Alt-b= / =Alt-f= and
@@ -527,8 +541,9 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =x= on a selected draft | delete the draft | done |
 | =R= on a selected PR thread | reply to the thread | done |
 | =E= on a selected PR thread | edit your own last comment | done |
+| =S= | submit pending comments to the configured PR/MR after a summary preview | done |
 | =T= | toggle loading PR/MR threads | done |
-| =C= then =C= | clear branch comment state (=Esc= cancels) | done |
+| =C= then =C= | clear comment state for the active scope/session (=Esc= cancels) | done |
 | =s= | send (seal) all drafts as one submission | done |
 | =r= | reload; relocate comments; stale comments stay visible in the bottom section | done |
 | =d= | diff scope picker | done |
@@ -618,6 +633,32 @@ tree-sitter runtime + C bridge parses matching files and merges plugin
 definitions with the built-in structural scanner, with full fallback on
 missing tools/plugins/parse failures.
 
+** v0.2.x — in-TUI forge submission (done)
+
+The TUI has =S= (=submit_pr=) and unbound palette commands =submit_github=,
+=submit_gitlab=, and =submit_tangled= for posting the next pending
+submission without leaving the review. The command checks forge auth,
+resolves the pending submission and current branch PR/MR, and opens a
+scrollable summary of the target plus every comment's kind, location, and
+body; Enter continues (Tangled submits), then GitHub/GitLab ask for review
+state and an optional review comment before posting and advancing the forge
+cursor. Comments on files outside the PR/MR changed-file list are dropped
+with warnings (shown in the summary and CLI stderr) instead of failing the
+submission; if nothing remains and the review is a plain comment with no
+body, posting is skipped while still advancing the cursor. Esc cancels
+without posting; errors surface in the status line.
+
+** v0.2.x — scope sessions and window fixes (done)
+
+Comments are associated with a scope/session key (PR scopes use the selected
+PR identity) and stored separately per branch/session; the last selected
+scope and PR metadata are saved per branch and restored on startup, so
+quitting a PR review brings back the PR header/status and its drafts. Legacy
+branch state is adopted by the first non-default session selected before a
+saved view exists. Composer scrolling now accounts for the full wrapped
+multiline box/caret, keeping input visible when anchored at the viewport
+bottom.
+
 ** v0.2.x — manual re-anchoring for stale comments (done)
 
 Stale drafts can be re-anchored in the TUI: select one, press =A=, move to a
@@ -666,8 +707,9 @@ drafts.
   failure.
 - *Editing/deleting saved comments*: settled for v0.2 — drafts edit with
   =Enter= and delete with =x=, sealed comments are immutable, and =C C=
-  clears the branch state file. Whether sealed submissions ever need a
-  retraction/editing path is still open.
+  clears the active scope/session state (sessions are keyed by scope/PR and
+  viewed through =views/<branch>.json=). Whether sealed submissions ever
+  need a retraction/editing path is still open.
 - *Socket lifetime*: the TUI removes and rebinds the socket path on start;
   a second running bldiff on the same repo would take it over. Single
   instance is assumed; detection is not designed.
@@ -697,7 +739,7 @@ Built in Blood 0.0.25 alongside this document.
 | =ts_plugin.blood= | tree-sitter bridge FFI, compact node blob decoding, normalized definition extraction/merge |
 | =ffi/ts_shim.c= | C bridge: cached dlopen grammar plugin, parse, flatten named nodes (vendored tree-sitter runtime in =vendor/tree-sitter=) |
 | =repo.blood= | scope table, =load_review= via bundled =pkg/git= (captures =FileContext= snapshots/definitions + grammar enrichment), row building, =relocate= (semantic then quote fallback), commit/branch pickers |
-| =store.blood= | =.git/bldiff/= layout: branch-keyed drafts, =submissions/<id>.json=, =consumers/<name>.cursor= |
+| =store.blood= | =.git/bldiff/= layout: branch/session-keyed drafts, saved views, =submissions/<id>.json=, =consumers/<name>.cursor= |
 | =ipc.blood= | =$TMPDIR/bldiff/<fnv(git-dir)>.sock=, nonblocking listener, one-line commands |
 | =app.blood= | =Ui= state, =Palette= defaults, keybind dispatch, pickers, command palette, =wrap_chunks=, =build_lines=, =paint= (=terminal.Grid= via the =pkg/tui= runtime) |
 | =config.blood= | =bldiff.toml= discovery, =[colors]=/[keys]=/[ui]=/[treesitter]=/[grammars.*]= parsing, =color_keys()=, =load_config()= |
@@ -710,14 +752,14 @@ Built in Blood 0.0.25 alongside this document.
 
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
-- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
+- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear scope state, =s= send, =S= submit to PR/MR, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then remote tracking branches; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds, grammar install) goes through =open_picker= / =paint_picker=.
-- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, =A= re-anchors a stale draft to a live row/range, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
+- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, =A= re-anchors a stale draft to a live row/range, sealed comments are immutable, and =C C= clears the active scope/session state (other sessions and sealed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
 - *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =update [name...]=, =list=, =remove <name>=, =doctor=. =update= rebuilds installed grammars from current config source/path/ref, else current builtin pin, else recorded =meta.json= origin/repo/path/ref; local paths recompile working tree, branch refs pull latest, pinned tags rebuild same tag; failed compile keeps old plugin/meta. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + parser files, and source-only dirs with =grammar.js= auto-run =tree-sitter generate= in a temp copy when the CLI is available. Configured =[treesitter]= (=enabled= default true, =auto_install=, =auto_update= default =[]= off / ="all_installed"= / list, =ask_install= default false, =git=/=tree_sitter=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs, and loaded plugin handles are cached by path/symbol + file stamp so repeated parses avoid =dlopen= while updated plugins reload. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-update (configured installed names or all installed) runs before auto-install in a background startup job shown with the TUI spinner; ask-install shows a yes/no picker for configured missing grammars when a review file needs them (suppressed while a grammar job is running). Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=/=tree-sitter=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
-- *Forge sinks*: =bldiff submit [--gh|--glab|--tangled]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=.
-- *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).
+- *Forge sinks*: =bldiff submit [--gh|--glab|--tangled]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=. Before posting, comments whose file is not in the PR/MR changed-file list (fetched best-effort via =gh pr view --json files= / =glab api .../diffs=) are dropped with warnings; if only discarded comments remain for a plain comment review, posting is skipped while the cursor still advances. The TUI =S= / submit commands filter before the scrollable comment summary, then drive the same =post_prepared_submission= path with an in-TUI review-state picker and optional review-comment prompt.
+- *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. The chosen scope (and PR metadata) is saved per branch in =views/<branch-key>.json= and restored on startup, including the PR header/status; state is per scope/PR session under =sessions/<branch-key>/<session-key>.json= (default uncommitted remains =branches/<branch-key>.json=), with legacy branch state adopted by the first non-default session before a view exists. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).
 - *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette, =[ui]=, =[treesitter]= options, all builtin =[grammars.<name>]= sources, and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()=, every binding in =default_keybind_specs()=, and every builtin grammar name.
 
 ** Known gaps (not yet done)
