@@ -485,7 +485,10 @@ uint64_t bldiff_ts_parse(
             Builder b;
             memset(&b, 0, sizeof(b));
             int has_error = ts_node_has_error(root) ? 1 : 0;
-            walk_node(root, NULL, 0u, (const uint8_t *)source, (size_t)src_len, &b);
+            // Error trees are discarded by callers; skip materializing their node blob.
+            if (!has_error) {
+                walk_node(root, NULL, 0u, (const uint8_t *)source, (size_t)src_len, &b);
+            }
             if (b.oom) {
                 result_fail(r, "out of memory while collecting syntax nodes");
             } else {

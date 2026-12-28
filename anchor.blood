@@ -574,7 +574,7 @@ priv fn scan_python(lines: Vec<str>) -> Vec<Definition> {
 
 /// Builds snapshots and cached definitions for one changed file. Unsupported languages keep
 /// their lines but have no definitions (comments stay quote-only).
-pub fn build_file_context(path: str, old_lines: Vec<str>, new_lines: Vec<str>) -> FileContext {
+pub fn build_file_context(path: str, move old_lines: Vec<str>, move new_lines: Vec<str>) -> FileContext {
     let lang = lang_for_path(path)
     let old_defs: Vec<Definition> = []
     let new_defs: Vec<Definition> = []
@@ -588,8 +588,8 @@ pub fn build_file_context(path: str, old_lines: Vec<str>, new_lines: Vec<str>) -
     FileContext {
         path: path.clone(),
         lang,
-        old_lines: old_lines.clone(),
-        new_lines: new_lines.clone(),
+        old_lines,
+        new_lines,
         old_defs,
         new_defs,
     }

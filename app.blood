@@ -14,10 +14,13 @@ pub enum EditorJob {
     Body { text: str }
 }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum GrammarAction { Auto, Install, Update, UpdateAll }
+
 /// A grammar install/update request queued by the TUI for the host loop.
 @derive(std.Eq, std.Show)
 pub struct GrammarJob {
-    pub action: str
+    pub action: GrammarAction
     pub name: str
 }
 
@@ -30,7 +33,7 @@ pub enum ForgeAction { Reply { thread: u64 }, Edit { thread: u64, comment: str }
 @derive(Copy, std.Eq)
 enum Stop { Row(u64), Comment(u64), Thread(u64) }
 
-/// 16-color default palette; a configurable palette comes later.
+/// Default palette (ANSI/256 colors); `[colors]` in bldiff.toml overrides entries.
 @derive(Copy)
 pub struct Palette {
     pub fg: terminal.Color
@@ -236,7 +239,7 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         }
     }
     if has_auto && defer_auto {
-        ui.grammar_job = .Some(GrammarJob { action: "auto".clone(), name: "".clone() })
+        ui.grammar_job = .Some(GrammarJob { action: GrammarAction.Auto, name: "".clone() })
         ui.grammar_busy = "Installing/updating grammars".clone()
         ui.grammar_frame = 0u64
     }
@@ -261,21 +264,18 @@ pub fn take_grammar_job(mut ui: Ui) -> Option<GrammarJob> {
     job
 }
 
-fn start_grammar_job(mut ui: Ui, action: str, name: str) -> bool {
+fn start_grammar_job(mut ui: Ui, action: GrammarAction, name: str) -> bool {
     if ui.grammar_busy.len() > 0u64 {
         set_status(mut ui, "grammar operation already in progress")
         return false
     }
-    let label: str = if action == "install" {
-        "Installing grammar '${name}'"
-    } else if action == "update" {
-        "Updating grammar '${name}'"
-    } else if action == "auto" {
-        "Installing/updating grammars"
-    } else {
-        "Updating all grammars"
+    let label: str = match action {
+        GrammarAction.Install => "Installing grammar '${name}'",
+        GrammarAction.Update => "Updating grammar '${name}'",
+        GrammarAction.Auto => "Installing/updating grammars",
+        GrammarAction.UpdateAll => "Updating all grammars",
     }
-    ui.grammar_job = .Some(GrammarJob { action: action.clone(), name: name.clone() })
+    ui.grammar_job = .Some(GrammarJob { action, name: name.clone() })
     ui.grammar_busy = label
     ui.grammar_frame = 0u64
     true
@@ -315,20 +315,19 @@ fn flatten_grammar_output(text: str) -> str {
 pub fn finish_grammar_job(mut ui: Ui, job: GrammarJob, ok: bool, stdout: str, stderr: str) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     ui.grammar_busy = ""
     ui.grammar_frame = 0u64
-    let verb: str = if job.action == "install" {
-        "install".clone()
-    } else if job.action == "auto" {
-        "auto".clone()
-    } else {
-        "update".clone()
+    let verb: str = match job.action {
+        GrammarAction.Install => "install".clone(),
+        GrammarAction.Auto => "auto".clone(),
+        GrammarAction.Update | GrammarAction.UpdateAll => "update".clone(),
     }
+    let is_auto: bool = job.action is GrammarAction.Auto
     let out = flatten_grammar_output(stdout)
     let err = flatten_grammar_output(stderr)
     if ok {
         reload(mut ui)
         if out.len() > 0u64 {
             set_status(mut ui, out)
-        } else if job.action != "auto" {
+        } else if !is_auto {
             set_status(mut ui, "grammar ${verb} complete")
         }
     } else {
@@ -352,29 +351,31 @@ pub fn run_grammar_job_sync(mut ui: Ui) needs { std.sys.Fs, std.sys.Process, std
             return
         },
     }
-    if job.action == "auto" {
-        let auto = auto_grammars(ui.grammar.clone(), cache_root)
-        finish_grammar_job(mut ui, job, auto.ok, std.text.join(auto.messages, "\n"), "")
-    } else if job.action == "install" {
-        let outcome = grammar_install_with(job.name.clone(), cache_root, ui.grammar.clone())
-        if outcome.ok {
-            finish_grammar_job(mut ui, job, true, "installed ${std.text.join(outcome.installed, ", ")}", "")
-        } else {
-            finish_grammar_job(mut ui, job, false, "", outcome.error)
-        }
-    } else {
-        let names: Vec<str> = if job.action == "update" {
-            let one: Vec<str> = [job.name.clone()]
-            one
-        } else {
-            []
-        }
-        let outcome = grammar_update(ui.grammar.clone(), cache_root, names)
-        if outcome.ok {
-            finish_grammar_job(mut ui, job, true, std.text.join(outcome.updated, "\n"), "")
-        } else {
-            finish_grammar_job(mut ui, job, false, std.text.join(outcome.updated, "\n"), std.text.join(outcome.errors, "\n"))
-        }
+    match job.action {
+        GrammarAction.Auto => {
+            let auto = auto_grammars(ui.grammar.clone(), cache_root)
+            finish_grammar_job(mut ui, job, auto.ok, std.text.join(auto.messages, "\n"), "")
+        },
+        GrammarAction.Install => {
+            let outcome = grammar_install_with(job.name.clone(), cache_root, ui.grammar.clone())
+            if outcome.ok {
+                finish_grammar_job(mut ui, job, true, "installed ${std.text.join(outcome.installed, ", ")}", "")
+            } else {
+                finish_grammar_job(mut ui, job, false, "", outcome.error)
+            }
+        },
+        GrammarAction.Update | GrammarAction.UpdateAll => {
+            let names: Vec<str> = match job.action {
+                GrammarAction.Update => [job.name.clone()],
+                _ => [],
+            }
+            let outcome = grammar_update(ui.grammar.clone(), cache_root, names)
+            if outcome.ok {
+                finish_grammar_job(mut ui, job, true, std.text.join(outcome.updated, "\n"), "")
+            } else {
+                finish_grammar_job(mut ui, job, false, std.text.join(outcome.updated, "\n"), std.text.join(outcome.errors, "\n"))
+            }
+        },
     }
 }
 
@@ -600,7 +601,6 @@ pub fn wrap_chunks(text: str, first_w_in: u64, rest_w_in: u64, caret: u64) -> Ve
     let line_start: u64 = 0u64
     let first: bool = true
     let caret_done: bool = false
-    let any: bool = false
     while true {
         let nl: u64 = len
         let scan: u64 = line_start
@@ -608,12 +608,10 @@ pub fn wrap_chunks(text: str, first_w_in: u64, rest_w_in: u64, caret: u64) -> Ve
             if text.byte(scan) == 10u8 { nl = scan; break }
             scan += 1u64
         }
-        let limit: u64 = if first { first_w } else { rest_w }
-        let limit_mut: u64 = limit
         let chunk_start: u64 = line_start
         let chunk_w: u64 = 0u64
         let pos: u64 = line_start
-        let chunk_limit: u64 = limit_mut
+        let chunk_limit: u64 = if first { first_w } else { rest_w }
         while pos < nl {
             if !text.is_char_boundary(pos) { pos += 1u64; continue }
             let nxt: u64 = pos + 1u64
@@ -636,13 +634,8 @@ pub fn wrap_chunks(text: str, first_w_in: u64, rest_w_in: u64, caret: u64) -> Ve
         out.push(ch)
         caret_done = used
         first = false
-        any = true
         if nl >= len { break }
         line_start = nl + 1u64
-    }
-    if !any {
-        let (ch, used) = make_chunk(text, 0u64, 0u64, caret, caret_done)
-        out.push(ch)
     }
     out
 }
@@ -707,12 +700,37 @@ fn append_thread_lines(mut out: Vec<VLine>, th: ForgeThread, t: u64, reply_inden
 }
 
 /// Flattens the review plus in-place comment boxes, PR threads, stale comments, and composer.
+fn comments_by_row(ui: Ui) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for _ in 0..ui.review.rows.len() { out.push(Vec.new<u64>()) }
+    for k in 0..ui.state.comments.len() {
+        if k >= ui.comment_rows.len() { continue }
+        let row: u64 = ui.comment_rows[k]
+        if row < ui.review.rows.len() { out[row].push(k) }
+    }
+    out
+}
+
+fn threads_by_row(ui: Ui) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for _ in 0..ui.review.rows.len() { out.push(Vec.new<u64>()) }
+    if !ui.show_threads { return out }
+    for t in 0..ui.forge_threads.len() {
+        if t >= ui.thread_rows.len() { continue }
+        let row: u64 = ui.thread_rows[t]
+        if row < ui.review.rows.len() { out[row].push(t) }
+    }
+    out
+}
+
 pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let out: Vec<VLine> = []
     let editing_id: u64 = if ui.input is .Some(cp) { cp.edit_id ?? 0u64 } else { 0u64 }
     let w: u64 = if ui.width > 0u64 { ui.width } else { 80u64 }
     // "  " indent + left border + space; content starts at column 4.
     let body_w: u64 = if w > 6u64 { w - 4u64 } else { 4u64 }
+    let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
+    let row_threads: Vec<Vec<u64>> = threads_by_row(ui)
     for r in 0..ui.review.rows.len() {
         let row = ui.review.rows[r]
         let class: VClass = match row.kind {
@@ -732,26 +750,24 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
         let text: str = "${prefix}${row.text}"
         out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, thread: NO_ROW, indent: 0u64 })
         // Comment boxes anchored to this row.
-        for k in 0..ui.state.comments.len() {
-            if ui.comment_rows[k] == r {
-                let c = ui.state.comments[k]
-                if editing_id != 0u64 && c.id == editing_id { continue }
-                let cls: VClass = comment_class(c)
-                let tag: str = "[${c.kind.tag()}] "
-                let tag_w: u64 = tag.str_width()
-                let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
-                let chunks: Vec<ChunkLine> = wrap_chunks(c.body, first_w, body_w, NO_ROW)
-                for j in 0..chunks.len() {
-                    let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
-                    out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k, thread: NO_ROW, indent: 0u64 })
-                }
+        for ci in 0..row_comments[r].len() {
+            let k: u64 = row_comments[r][ci]
+            let c = ui.state.comments[k]
+            if editing_id != 0u64 && c.id == editing_id { continue }
+            let cls: VClass = comment_class(c)
+            let tag: str = "[${c.kind.tag()}] "
+            let tag_w: u64 = tag.str_width()
+            let first_w: u64 = if body_w > tag_w + 8u64 { body_w - tag_w } else { 8u64 }
+            let chunks: Vec<ChunkLine> = wrap_chunks(c.body, first_w, body_w, NO_ROW)
+            for j in 0..chunks.len() {
+                let content: str = if j == 0u64 { "${tag}${chunks[j].text}" } else { chunks[j].text.clone() }
+                out.push(VLine { row: NO_ROW, text: content, class: cls, cursor_col: NO_ROW, comment: k, thread: NO_ROW, indent: 0u64 })
             }
         }
         if ui.show_threads {
-            for t in 0..ui.forge_threads.len() {
-                if ui.thread_rows[t] == r {
-                    append_thread_lines(mut out, ui.forge_threads[t].clone(), t, ui.reply_indent, body_w)
-                }
+            for ti in 0..row_threads[r].len() {
+                let t: u64 = row_threads[r][ti]
+                append_thread_lines(mut out, ui.forge_threads[t].clone(), t, ui.reply_indent, body_w)
             }
         }
         // The open composer box sits under its anchor row, in place.
@@ -890,19 +906,17 @@ fn comment_sort_row(ui: Ui, k: u64) -> u64 {
 
 fn all_stops(ui: Ui) -> Vec<Stop> {
     let out: Vec<Stop> = []
+    let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
+    let row_threads: Vec<Vec<u64>> = threads_by_row(ui)
     for r in 0..ui.review.rows.len() {
         out.push(Stop.Row(r))
-        for k in 0..ui.state.comments.len() {
-            if ui.comment_rows[k] == r { out.push(Stop.Comment(k)) }
-        }
+        for k in row_comments[r] { out.push(Stop.Comment(k)) }
         if ui.show_threads {
-            for t in 0..ui.forge_threads.len() {
-                if t < ui.thread_rows.len() && ui.thread_rows[t] == r { out.push(Stop.Thread(t)) }
-            }
+            for t in row_threads[r] { out.push(Stop.Thread(t)) }
         }
     }
     for k in 0..ui.state.comments.len() {
-        if ui.comment_rows[k] == NO_ROW { out.push(Stop.Comment(k)) }
+        if k >= ui.comment_rows.len() || ui.comment_rows[k] == NO_ROW { out.push(Stop.Comment(k)) }
     }
     if ui.show_threads {
         for t in 0..ui.forge_threads.len() {
@@ -1055,15 +1069,14 @@ fn jump_file(mut ui: Ui, forward: bool) {
 
 fn ordered_comments(ui: Ui, drafts_only: bool) -> Vec<u64> {
     let out: Vec<u64> = []
+    let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
     for r in 0..ui.review.rows.len() {
-        for k in 0..ui.state.comments.len() {
-            if ui.comment_rows[k] == r {
-                if !drafts_only || !ui.state.comments[k].sealed { out.push(k) }
-            }
+        for k in row_comments[r] {
+            if !drafts_only || !ui.state.comments[k].sealed { out.push(k) }
         }
     }
     for k in 0..ui.state.comments.len() {
-        if ui.comment_rows[k] == NO_ROW {
+        if k >= ui.comment_rows.len() || ui.comment_rows[k] == NO_ROW {
             if !drafts_only || !ui.state.comments[k].sealed { out.push(k) }
         }
     }
@@ -1124,6 +1137,9 @@ fn selection_target(ui: Ui) -> Option<AnchorTarget> {
     let anchor = r.anchor()
     let .Some((side, first_line)) = anchor else { return .None }
     let start_row: u64 = ui.visual ?? row_idx
+    if start_row != row_idx {
+        if start_row >= n || ui.review.rows[start_row].file_index != r.file_index { return .None }
+    }
     let (lo, hi) = if start_row <= row_idx { (start_row, row_idx) } else { (row_idx, start_row) }
     let start_line: u64 = first_line
     let end_line: u64 = first_line
@@ -1480,7 +1496,10 @@ fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs } {
 
 fn clear_review_state(mut ui: Ui) needs { std.sys.Fs } {
     let n: u64 = ui.state.comments.len()
-    clear_state(ui.git_dir, ui.review.branch.clone())
+    if !clear_state(ui.git_dir, ui.review.branch.clone()) {
+        set_status(mut ui, "could not clear review state")
+        return
+    }
     ui.state = default_state()
     ui.comment_rows.clear()
     ui.cursor_comment = .None
@@ -1519,6 +1538,7 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
     match result {
         .Some(sub) => {
             ui.state = load_state(ui.git_dir, ui.review.branch.clone())
+            relocate_all(mut ui)
             let msg: str = "sealed submission #${sub.id} with ${sub.comments.len()} comment(s)"
             if stale_drafts > 0u64 { msg.push(" — skipped ${stale_drafts} stale draft(s)") }
             msg.push(" — the agent can receive it with: bldiff wait")
@@ -1946,7 +1966,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 match grammar_cache_root() {
                     .Some(_) => {
                         ui.grammar_prompts.push(gname.clone())
-                        let _ = start_grammar_job(mut ui, "install", gname.clone())
+                        let _ = start_grammar_job(mut ui, GrammarAction.Install, gname.clone())
                     },
                     .None => {
                         ui.grammar_prompts.push(gname.clone())
@@ -1963,7 +1983,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             ui.picker = .None
             match grammar_cache_root() {
                 .Some(_) => {
-                    let _ = start_grammar_job(mut ui, "install", value.clone())
+                    let _ = start_grammar_job(mut ui, GrammarAction.Install, value.clone())
                 },
                 .None => set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
             }
@@ -1973,7 +1993,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             ui.picker = .None
             match grammar_cache_root() {
                 .Some(_) => {
-                    let _ = start_grammar_job(mut ui, "update", value.clone())
+                    let _ = start_grammar_job(mut ui, GrammarAction.Update, value.clone())
                 },
                 .None => set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
             }
@@ -2305,7 +2325,7 @@ fn update_all_grammars_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Env } {
         set_status(mut ui, "no grammars installed to update")
         return
     }
-    let _ = start_grammar_job(mut ui, "update_all", "")
+    let _ = start_grammar_job(mut ui, GrammarAction.UpdateAll, "")
 }
 
 fn open_keybind_list(mut ui: Ui) {
@@ -2579,9 +2599,8 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     let w: u64 = g.cols
     let h: u64 = g.rows
     if w < 12u64 || h < 6u64 { return }
-    let cap: u64 = std.num.min<u64>(10u64, h - 5u64)
     let n_items: u64 = p.shown.len()
-    let n_show: u64 = if n_items == 0u64 { 1u64 } else if n_items < cap { n_items } else { cap }
+    let n_show: u64 = picker_window_rows(h, n_items)
     let box_h: u64 = n_show + 3u64
     let max_w: u64 = w - 4u64
     let box_w: u64 = std.num.min<u64>(max_w, 72u64)

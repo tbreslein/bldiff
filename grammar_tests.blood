@@ -9,7 +9,9 @@ priv fn grammar_test_review(path: str, old_text: str, new_text: str) -> Review {
     let old_b: [u8] = std.bytes.of_str(old_text)
     let new_b: [u8] = std.bytes.of_str(new_text)
     let built = build_patch(old_b, new_b, 0u64, 3u64)
-    let ctx = build_file_context(path, grammar_test_lines(old_text.clone()), grammar_test_lines(new_text.clone()))
+    let old_lines = grammar_test_lines(old_text.clone())
+    let new_lines = grammar_test_lines(new_text.clone())
+    let ctx = build_file_context(path, move old_lines, move new_lines)
     let contexts: Vec<FileContext> = []
     if !built.binary && ctx.lang.len() > 0u64 { contexts.push(ctx) }
     let file = FilePatch {
@@ -399,8 +401,12 @@ test "grammar update rebuilds installed grammars and reports errors" {
         let orphan_dir = grammar_dir(cache.clone(), "orphan".clone())
         try { std.sys.Fs.make_dir_all(orphan_dir.clone())? } catch { _ => assert false }
         try { std.sys.write_text(grammar_meta_path(cache.clone(), "orphan".clone()), "{\"name\":\"orphan\",\"symbol\":\"tree_sitter_orphan\",\"file_types\":[\"orp\"],\"source\":\"old\"}")? } catch { _ => assert false }
+        let orphan2_dir = grammar_dir(cache.clone(), "orphan2".clone())
+        try { std.sys.Fs.make_dir_all(orphan2_dir.clone())? } catch { _ => assert false }
+        try { std.sys.write_text(grammar_meta_path(cache.clone(), "orphan2".clone()), "{\"name\":\"orphan2\",\"symbol\":\"tree_sitter_orphan2\",\"file_types\":[\"orp2\"],\"source\":\"old\"}")? } catch { _ => assert false }
         let up_orphan = grammar_update(GrammarSettings {}, cache.clone(), [])
-        assert !up_orphan.ok && up_orphan.errors.len() == 1u64 && up_orphan.errors[0].contains("no update source")
+        assert !up_orphan.ok && up_orphan.errors.len() == 2u64
+        assert up_orphan.errors[0].contains("no update source") && up_orphan.errors[1].contains("no update source")
         // Old meta json decodes with additive defaults.
         let old_meta: GrammarMeta = std.json.decode<GrammarMeta>("{\"name\":\"old\",\"symbol\":\"tree_sitter_old\",\"file_types\":[\"old\"],\"source\":\"old\"}")?
         assert old_meta.origin_kind == "" && old_meta.repo == "" && old_meta.path == "." && old_meta.ref_name == ""
@@ -492,6 +498,32 @@ test "configured alias names update and remove the installed manifest grammar" {
         let (removed, msg) = grammar_remove(cache.clone(), "myc".clone())
         assert removed && msg == "removed grammar 'myc'"
         assert installed_grammars(cache).len() == 0u64
+    }
+}
+
+test "grammar remove clears all installed siblings sharing a configured alias" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-remove-siblings")?
+        defer t.close_quiet()
+        let cache = t.path()
+        for name in ["typescript", "tsx"] {
+            let dir = grammar_dir(cache.clone(), name.clone())
+            try { std.sys.Fs.make_dir_all(dir.clone())? } catch { _ => assert false }
+            let meta = GrammarMeta {
+                name: name.clone(),
+                symbol: symbol_for_name(name.clone()),
+                file_types: [name.clone()],
+                source: "builtin".clone(),
+                origin_kind: "builtin".clone(),
+                origin_name: "typescript".clone(),
+            }
+            try { std.sys.write_text(grammar_meta_path(cache.clone(), name.clone()), std.json.encode(meta))? } catch { _ => assert false }
+        }
+        let (removed, msg) = grammar_remove(cache.clone(), "typescript".clone())
+        assert removed && msg == "removed grammar 'typescript'"
+        assert installed_grammars(cache.clone()).len() == 0u64
+        assert !(try { std.sys.Fs.exists(grammar_dir(cache, "typescript".clone()))? } catch { _ => true })
+        assert !(try { std.sys.Fs.exists(grammar_dir(cache, "tsx".clone()))? } catch { _ => true })
     }
 }
 

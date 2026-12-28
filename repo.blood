@@ -71,8 +71,8 @@ pub struct Review {
     pub summary: str
     pub files: Vec<FilePatch>
     pub rows: Vec<Row>
-    /// Per-file old/new snapshots and cached definitions for semantic anchors (only for
-    /// changed files in supported languages).
+    /// Per-file old/new snapshots and cached definitions for semantic anchors (one per
+    /// changed non-binary file with an extension; grammar plugins can add definitions).
     pub contexts: Vec<FileContext> = []
 }
 
@@ -199,7 +199,7 @@ pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u
     if !built.changed { return }
     let BuiltPatch { rows, added, deleted, binary, changed: _, old_lines, new_lines } = built
     if !binary {
-        let ctx = build_file_context(path.clone(), old_lines, new_lines)
+        let ctx = build_file_context(path.clone(), move old_lines, move new_lines)
         if ctx.lang.len() > 0u64 { a.contexts.push(ctx) }
     }
     let start: u64 = a.rows.len()
@@ -468,21 +468,32 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
                 let end_ln: u64 = start_ln + span
                 let end_ok: bool = c.quote.len() == 1u64
                 if c.quote.len() > 1u64 {
-                    let jstart = i + 1u64
-                    let j = jstart
+                    let expected: u64 = start_ln + span
+                    let best_end: Option<(u64, u64)> = .None // distance, line
+                    let j = i + 1u64
                     while j < fp.row_end {
                         let rj = rv.rows[j]
                         match row_line_on_side(rj, c.side) {
                             .Some(ln) => {
-                                if ln == end_ln {
-                                    end_ok = rj.text == last
-                                    break
+                                if ln > start_ln && rj.text == last {
+                                    let dist: u64 = if ln >= expected { ln - expected } else { expected - ln }
+                                    let better: bool = match best_end {
+                                        .Some((bd, _)) => dist < bd,
+                                        .None => true,
+                                    }
+                                    if better { best_end = .Some((dist, ln)) }
                                 }
-                                if ln > end_ln { break }
                             },
                             .None => (),
                         }
                         j += 1u64
+                    }
+                    match best_end {
+                        .Some((_, found)) => {
+                            end_ln = found
+                            end_ok = true
+                        },
+                        .None => (),
                     }
                 }
                 if end_ok {

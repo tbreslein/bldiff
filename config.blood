@@ -263,6 +263,23 @@ struct ConfigLine {
     header: bool,
 }
 
+fn find_unquoted_eq(line: str) -> u64 {
+    let quote: u8 = 0u8
+    for i in 0..line.len() {
+        let b: u8 = line.byte(i)
+        if quote == 0u8 {
+            if b == '"' || b == '\'' {
+                quote = b
+            } else if b == '=' {
+                return i
+            }
+        } else if b == quote {
+            quote = 0u8
+        }
+    }
+    line.len()
+}
+
 fn parse_config_lines(text: str) -> Vec<ConfigLine> {
     let out: Vec<ConfigLine> = []
     let section = ""
@@ -277,10 +294,7 @@ fn parse_config_lines(text: str) -> Vec<ConfigLine> {
             },
             .None => (),
         }
-        let eq: u64 = line.len()
-        for i in 0..line.len() {
-            if line.byte(i) == '=' { eq = i; break }
-        }
+        let eq: u64 = find_unquoted_eq(line.clone())
         if eq >= line.len() { continue }
         out.push(ConfigLine {
             section: section.clone(),

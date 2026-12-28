@@ -154,7 +154,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 75 tests, all pass
+blood test           # 78 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -244,6 +244,14 @@ Known behavior / constraints:
   cache nanosecond stamp, persist failure reporting, IPC selection resets,
   EOF-safe prompts, Tangled auth parsing, and run_wait cursor failure handling.
   Docs corrected for `ref` (tag/branch only), schema/config/scopes drift.
+- Second review-fix pass: typed `GrammarAction` enum; indexed comments/threads
+  by row for `build_lines`/`all_stops`/`ordered_comments`; dirty signature no
+  longer retriggers redraws every 500 ms; quote relocation allows edited
+  interior ranges while keeping nearest-duplicate and gapped old-side matches;
+  legacy meta update dedupe by name; multi-meta alias remove; cross-file ranges
+  rejected; config quoted `=` keys parsed; clear-state and forced-config errors
+  surfaced; `send` rebuilds comment rows; quoted/unquoted range tests and
+  thread-relocation/id_text tests added.
 
 ## Next task: pick from the remaining backlog
 

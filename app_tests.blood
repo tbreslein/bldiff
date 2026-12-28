@@ -867,6 +867,47 @@ test "IPC show and next clear thread and range selection state" {
     assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
 }
 
+test "thread relocation anchors by file/side/lines and ranges cannot span files" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "old", old_no: 1u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "new", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.FileHeader, text: "modified  b.txt", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+        Row { kind: RowKind.Add, text: "other", old_no: 0u64, new_no: 1u64, file_index: 1u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [
+            FilePatch { path: "a.txt", row_start: 0u64, row_end: 3u64 },
+            FilePatch { path: "b.txt", row_start: 3u64, row_end: 5u64 },
+        ],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.show_threads = true
+    ui.forge_threads = [
+        ForgeThread { id: "1".clone(), file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64, collapsed: false, comments: [] },
+        ForgeThread { id: "2".clone(), file: "a.txt".clone(), side: Side.Old, start_line: 2u64, end_line: 2u64, collapsed: false, comments: [] },
+        ForgeThread { id: "3".clone(), file: "missing.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64, collapsed: false, comments: [] },
+    ]
+    relocate_threads(mut ui)
+    assert ui.thread_rows.len() == 3u64
+    assert ui.thread_rows[0] == 2u64 && ui.thread_rows[1] == NO_ROW && ui.thread_rows[2] == NO_ROW
+    let lines: Vec<VLine> = build_lines(ui)
+    let saw_unanchored: bool = false
+    for ln in lines { if ln.text == "PR threads (2)" { saw_unanchored = true } }
+    assert saw_unanchored
+
+    // Cross-file visual range is rejected instead of capturing rows from both files.
+    ui.cursor = 4u64
+    ui.visual = .Some(1u64)
+    let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+    assert ui.input is .None
+    assert ui.status.contains("move to a changed")
+    }
+}
+
 test "PR threads render with authors, reply indentation, collapse, and actions" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")

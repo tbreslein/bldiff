@@ -1274,7 +1274,7 @@ pub fn grammar_update(settings: GrammarSettings, cache_root: str, requested: Vec
         let dedupe = if (meta.origin_kind == "builtin" || meta.origin_kind == "config") && meta.origin_name.len() > 0u64 {
             "${meta.origin_kind}|${meta.origin_name}"
         } else {
-            "${meta.origin_kind}|${meta.origin_name}|${meta.repo}|${meta.path}|${meta.ref_name}"
+            "${meta.origin_kind}|${meta.origin_name}|${meta.name}|${meta.repo}|${meta.path}|${meta.ref_name}|${meta.source}"
         }
         if seen.contains(dedupe.clone()) { continue }
         seen.push(dedupe)
@@ -1293,13 +1293,26 @@ pub fn grammar_update(settings: GrammarSettings, cache_root: str, requested: Vec
 pub fn grammar_remove(cache_root: str, name: str) -> (bool, str) needs { std.sys.Fs } {
     if !valid_grammar_name(name.clone()) { return (false, "invalid grammar name '${name}'") }
     let installed = installed_grammars(cache_root.clone())
-    let actual: str = match installed_meta_for(installed, name.clone()) {
-        .Some(g) => g.name.clone(),
+    let known = find_known(name.clone())
+    let expected = match known {
+        .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
         .None => name.clone(),
     }
-    let dir = grammar_dir(cache_root, actual)
-    if !file_exists(dir.clone()) { return (false, "grammar '${name}' is not installed") }
-    let removed: bool = try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }
-    if !removed { return (false, "could not remove grammar '${name}' from cache") }
+    let targets: Vec<str> = []
+    for g in installed {
+        if g.name == name || g.name == expected || g.origin_name == name {
+            if !targets.contains(g.name.clone()) { targets.push(g.name.clone()) }
+        }
+    }
+    if targets.len() == 0u64 { targets.push(name.clone()) }
+    let removed_any = false
+    for target in targets {
+        let dir = grammar_dir(cache_root.clone(), target)
+        if !file_exists(dir.clone()) { continue }
+        removed_any = true
+        let removed: bool = try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }
+        if !removed { return (false, "could not remove grammar '${name}' from cache") }
+    }
+    if !removed_any { return (false, "grammar '${name}' is not installed") }
     (true, "removed grammar '${name}'")
 }

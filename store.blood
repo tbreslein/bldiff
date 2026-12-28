@@ -39,11 +39,11 @@ pub fn state_path(git_dir: str, branch: str) -> str {
 }
 
 /// Deletes the branch's draft/comment state file, if present.
-pub fn clear_state(git_dir: str, branch: str) needs { std.sys.Fs } {
+pub fn clear_state(git_dir: str, branch: str) -> bool needs { std.sys.Fs } {
     let path: str = state_path(git_dir, branch)
-    let _ = try { std.sys.Fs.remove(path)? } catch {
-        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => (),
-        _ => (),
+    try { std.sys.Fs.remove(path)?; true } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => true,
+        _ => false,
     }
 }
 
@@ -74,7 +74,9 @@ pub fn cursor_path(git_dir: str, consumer: str) -> str {
 pub fn id_text(id: u64) -> str {
     let s = "${id}"
     let out = ""
-    for _ in 0..(6u64 - s.len()) { out.push("0") }
+    if s.len() < 6u64 {
+        for _ in 0..(6u64 - s.len()) { out.push("0") }
+    }
     out.push(s)
     out
 }

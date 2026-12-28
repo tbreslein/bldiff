@@ -61,8 +61,8 @@ head side adds. First pick is base, second is head.
 | Last commit         | HEAD^ → HEAD                   |
 | HEAD vs commit      | HEAD → picked commit           |
 | Commit A vs B       | A → B                          |
-| HEAD vs branch      | HEAD → picked branch           |
-| Branch A vs B       | A → B                          |
+| HEAD vs branch      | merge-base(HEAD, branch) → branch |
+| Branch A vs B       | merge-base(A, B) → B           |
 
 - *Branch comparisons use the merge-base* (=A...B=, PR semantics): diffing
   from the merge-base to the head shows only what the head branch adds.
@@ -92,8 +92,8 @@ head side adds. First pick is base, second is head.
   the view never auto-refreshes under the cursor. New untracked files
   outside the loaded review are noticed only when =r= reloads. =r=
   snapshots the new state as the next round, relocates comments inside
-  their semantic anchor when possible (else by quote), and hides those
-  whose relocation failed (stale; see §12).
+  their semantic anchor when possible (else by quote), and keeps those whose
+  relocation failed visible as stale in the bottom section (see §12).
 
 ** Picker
 
@@ -152,10 +152,12 @@ The quote-backed anchor now carries optional additive semantic metadata:
   =node_end_line=, =start_offset=, =end_offset=. Line numbers are 1-based;
   offsets are 0-based lines from the enclosing node start. The quote is
   always stored alongside and remains the payload/fallback source.
-- =Review.contexts= holds one =FileContext= per changed supported file:
-  old/new line snapshots plus cached =Definition= ranges for both sides.
-  =load_review= builds them once per reload (unsupported/binary files are
-  omitted), so all comments on a file share the same parse.
+- =Review.contexts= holds one =FileContext= per changed non-binary file with
+  an extension: old/new line snapshots plus cached =Definition= ranges for
+  both sides (heuristic definitions for supported languages, optionally
+  augmented by matching tree-sitter grammar plugins for any extension).
+  =load_review= builds them once per reload (binary files are omitted), so all
+  comments on a file share the same parse.
 - Comment creation and edits capture the enclosing definition (innermost
   smallest containing node). Relocation tries =relocate_semantic= first:
   find the same =kind=+=name= definition on the new snapshot side (nearest to
@@ -524,7 +526,7 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =T= | toggle loading PR/MR threads | done |
 | =C= then =C= | clear branch comment state (=Esc= cancels) | done |
 | =s= | send (seal) all drafts as one submission | done |
-| =r= | reload; relocate comments; hide stale | done |
+| =r= | reload; relocate comments; stale comments stay visible in the bottom section | done |
 | =d= | diff scope picker | done |
 | =q=, =Ctrl-c= | close help first, then quit | done |
 | =?= | toggle the key-hint footer | done |

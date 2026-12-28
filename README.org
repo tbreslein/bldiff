@@ -147,7 +147,7 @@ The loop:
 | =a= | comment as =question= ("ask") |
 | =c= | comment as a general/forge comment (yellow border in example config) |
 | =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
-| =r= | reload the diff; relocate comments, hide stale ones |
+| =r= | reload the diff; relocate comments, keeping stale ones in the bottom section |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
 | =?= | toggle the key-hint footer |
 | =q=, =Ctrl-c= | close help first, then quit |

@@ -9,7 +9,9 @@ priv fn review_for(path: str, old_text: str, new_text: str) -> Review {
     let old_b: [u8] = std.bytes.of_str(old_text)
     let new_b: [u8] = std.bytes.of_str(new_text)
     let built = build_patch(old_b, new_b, 0u64, 3u64)
-    let ctx = build_file_context(path, lines_of(old_text.clone()), lines_of(new_text.clone()))
+    let old_lines = lines_of(old_text.clone())
+    let new_lines = lines_of(new_text.clone())
+    let ctx = build_file_context(path, move old_lines, move new_lines)
     let contexts: Vec<FileContext> = []
     if ctx.lang.len() > 0u64 { contexts.push(ctx) }
     let file = FilePatch {
@@ -204,6 +206,23 @@ test "quote relocation picks the nearest duplicate and preserves gapped old-side
     assert hit_gap is .Some(_)
     let (_, gs, ge) = hit_gap ?? (0u64, 0u64, 0u64)
     assert gs == 10u64 && ge == 12u64
+    // An edit inside a quoted range shifts the end line but endpoints still relocate.
+    let rows_edit: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "start", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "inserted", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "end", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+    ]
+    let rv_edit = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.ts", row_start: 0u64, row_end: rows_edit.len() }],
+        rows: rows_edit,
+    }
+    let c_edit = comment_at(3u64, "a.ts", Side.New, 1u64, 2u64, ["start".clone(), "end".clone()], .None)
+    let hit_edit = relocate(rv_edit, c_edit)
+    assert hit_edit is .Some(_)
+    let (_, es, ee) = hit_edit ?? (0u64, 0u64, 0u64)
+    assert es == 1u64 && ee == 3u64
 }
 
 test "python function definitions anchor and relocate" {

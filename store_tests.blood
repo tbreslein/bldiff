@@ -81,3 +81,9 @@ test "seal_drafts skips stale ids and leaves them unsealed" {
 priv fn default_state_submission() -> Submission {
     Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] }
 }
+
+test "id_text pads small ids and leaves large ids intact" {
+    assert id_text(1u64) == "000001"
+    assert id_text(123456u64) == "123456"
+    assert id_text(1000000u64) == "1000000"
+}

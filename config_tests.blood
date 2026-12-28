@@ -72,6 +72,8 @@ test "keybind table parses lists and example config mirrors all defaults" {
         assert specs[0].key == "] f" && specs[0].commands.len() == 2u64
         assert specs[0].commands[1] == "center"
         assert specs[1].key == "q" && specs[1].commands[0] == "quit"
+        let quoted_eq: Vec<KeyBindSpec> = parse_keybind_specs("[keys]\n\"Ctrl-=\" = [\"search\"]\n")
+        assert quoted_eq.len() == 1u64 && quoted_eq[0].key == "Ctrl-=" && quoted_eq[0].commands == ["search".clone()]
 
         let example: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
         let have: Vec<KeyBindSpec> = parse_keybind_specs(example)
@@ -82,9 +84,12 @@ test "keybind table parses lists and example config mirrors all defaults" {
             for h in have {
                 if h.key == d.key {
                     found = true
-                    if h.key == "] f" || h.key == "[ f" {
-                        assert h.commands.len() == 2u64
-                        assert h.commands[1] == "center"
+                    if h.commands.len() == d.commands.len() + 1u64 && h.commands[h.commands.len() - 1u64] == "center" {
+                        for j in 0..d.commands.len() {
+                            assert h.commands[j] == d.commands[j]
+                        }
+                    } else {
+                        assert h.commands == d.commands
                     }
                 }
             }
