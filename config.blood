@@ -306,14 +306,19 @@ fn parse_config_lines(text: str) -> Vec<ConfigLine> {
     out
 }
 
+fn grammar_section_name(section: str) -> Option<str> {
+    if !std.text.starts_with(section.clone(), "grammars.") || section.len() <= 9u64 { return .None }
+    let name: str = section[9u64..].trim().clone()
+    if valid_grammar_name(name.clone()) { .Some(name) } else { .None }
+}
+
 /// Parses `[treesitter]` options and `[grammars.<name>]` source overrides.
 pub fn parse_grammar_settings(text: str) -> GrammarSettings {
     let s: GrammarSettings = default_grammar_settings()
     for line in parse_config_lines(text.clone()) {
         if line.header {
-            if std.text.starts_with(line.section.clone(), "grammars.") && line.section.len() > 9u64 {
-                let gname: str = line.section[9u64..].trim().clone()
-                if valid_grammar_name(gname.clone()) {
+            match grammar_section_name(line.section.clone()) {
+                .Some(gname) => {
                     let found = false
                     for cur in s.sources {
                         if cur.name == gname { found = true; break }
@@ -321,7 +326,8 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                     if !found {
                         s.sources.push(GrammarSourceConfig { name: gname.clone() })
                     }
-                }
+                },
+                .None => (),
             }
             continue
         }
@@ -358,22 +364,26 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                     s.auto_update = []
                 }
             }
-        } else if std.text.starts_with(line.section.clone(), "grammars.") && line.section.len() > 9u64 {
-            let gname: str = line.section[9u64..].trim().clone()
-            for i in 0..s.sources.len() {
-                if s.sources[i].name == gname {
-                    let cur = s.sources[i].clone()
-                    if key == "source" || key == "repo" || key == "url" {
-                        cur.source = unquote(val.clone())
-                    } else if key == "path" {
-                        cur.path = unquote(val.clone())
-                    } else if key == "ref" || key == "rev" || key == "tag" || key == "branch" {
-                        cur.ref_name = unquote(val.clone())
-                    } else if key == "types" || key == "file_types" {
-                        cur.file_types = normalize_file_types(parse_string_array(val.clone()))
+        } else {
+            match grammar_section_name(line.section.clone()) {
+                .Some(gname) => {
+                    for i in 0..s.sources.len() {
+                        if s.sources[i].name == gname {
+                            let cur = s.sources[i].clone()
+                            if key == "source" || key == "repo" || key == "url" {
+                                cur.source = unquote(val.clone())
+                            } else if key == "path" {
+                                cur.path = unquote(val.clone())
+                            } else if key == "ref" || key == "rev" || key == "tag" || key == "branch" {
+                                cur.ref_name = unquote(val.clone())
+                            } else if key == "types" || key == "file_types" {
+                                cur.file_types = normalize_file_types(parse_string_array(val.clone()))
+                            }
+                            s.sources[i] = cur
+                        }
                     }
-                    s.sources[i] = cur
-                }
+                },
+                .None => (),
             }
         }
     }
@@ -385,9 +395,9 @@ pub fn grammar_section_names(text: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in parse_config_lines(text) {
         if !line.header { continue }
-        if std.text.starts_with(line.section.clone(), "grammars.") && line.section.len() > 9u64 {
-            let name: str = line.section[9u64..].trim().clone()
-            if valid_grammar_name(name.clone()) && !out.contains(name.clone()) { out.push(name) }
+        match grammar_section_name(line.section.clone()) {
+            .Some(name) => if !out.contains(name.clone()) { out.push(name) },
+            .None => (),
         }
     }
     out

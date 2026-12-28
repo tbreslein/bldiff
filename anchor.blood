@@ -113,6 +113,7 @@ priv fn clean_lines(lang: str, lines: Vec<str>) -> Vec<str> {
     let out_lines: Vec<str> = []
     let in_block = false
     let in_backtick = false
+    let in_py_triple: u8 = 0u8
     let hash_comments: bool = lang == "py"
     let backtick_strings: bool = lang == "ts" || lang == "tsx" || lang == "js" || lang == "jsx" || lang == "mjs" || lang == "cjs"
     for line in lines {
@@ -121,6 +122,19 @@ priv fn clean_lines(lang: str, lines: Vec<str>) -> Vec<str> {
         let n = line.len()
         while i < n {
             let b = line.byte(i)
+            if in_py_triple != 0u8 {
+                if b == in_py_triple && i + 2u64 < n && line.byte(i + 1u64) == in_py_triple && line.byte(i + 2u64) == in_py_triple {
+                    out.push_byte(' ')
+                    out.push_byte(' ')
+                    out.push_byte(' ')
+                    i += 3u64
+                    in_py_triple = 0u8
+                } else {
+                    out.push_byte(' ')
+                    i += 1u64
+                }
+                continue
+            }
             if in_block {
                 if b == '*' && i + 1u64 < n && line.byte(i + 1u64) == '/' {
                     in_block = false
@@ -165,6 +179,14 @@ priv fn clean_lines(lang: str, lines: Vec<str>) -> Vec<str> {
                 in_backtick = true
                 out.push_byte(' ')
                 i += 1u64
+                continue
+            }
+            if hash_comments && (b == '"' || b == '\'') && i + 2u64 < n && line.byte(i + 1u64) == b && line.byte(i + 2u64) == b {
+                in_py_triple = b
+                out.push_byte(' ')
+                out.push_byte(' ')
+                out.push_byte(' ')
+                i += 3u64
                 continue
             }
             if b == '"' || b == '\'' {

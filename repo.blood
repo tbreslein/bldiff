@@ -259,6 +259,18 @@ priv fn tree_blob(mut store: git.object.Store, tree_oid: Option<git.Oid>, path: 
 
 priv fn worktree_bytes(root: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let abs: str = std.path.join(root, path)
+    let st = try { std.sys.Fs.lstat(abs.clone())? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return [],
+        std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => return [],
+        _ => ?,
+    }
+    if st.kind is std.sys.FileKind.Symlink {
+        let target = try { std.sys.Fs.read_link(abs)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return [],
+            _ => ?,
+        }
+        return std.bytes.of_str(target)
+    }
     try { std.sys.Fs.read(abs)? } catch {
         std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => [],
         std.sys.IoError { kind: std.sys.IoKind.NotDir, .. } => [],
@@ -465,6 +477,15 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
         let r = rv.rows[i]
         match row_line_on_side(r, c.side) {
             .Some(start_ln) if r.text == c.quote[0] => {
+                let start_dist: u64 = if start_ln >= c.start_line { start_ln - c.start_line } else { c.start_line - start_ln }
+                let mut_can_improve: bool = match best {
+                    .Some((best_dist, _, _, _)) => start_dist < best_dist,
+                    .None => true,
+                }
+                if !mut_can_improve {
+                    i += 1u64
+                    continue
+                }
                 let end_ln: u64 = start_ln + span
                 let end_ok: bool = c.quote.len() == 1u64
                 if c.quote.len() > 1u64 {
@@ -481,7 +502,10 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
                                         .Some((bd, _)) => dist < bd,
                                         .None => true,
                                     }
-                                    if better { best_end = .Some((dist, ln)) }
+                                    if better {
+                                        best_end = .Some((dist, ln))
+                                        if dist == 0u64 { break }
+                                    }
                                 }
                             },
                             .None => (),
@@ -497,12 +521,8 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
                     }
                 }
                 if end_ok {
-                    let dist: u64 = if start_ln >= c.start_line { start_ln - c.start_line } else { c.start_line - start_ln }
-                    let better: bool = match best {
-                        .Some((best_dist, _, _, _)) => dist < best_dist,
-                        .None => true,
-                    }
-                    if better { best = .Some((dist, i, start_ln, end_ln)) }
+                    if start_dist == 0u64 { return .Some((i, start_ln, end_ln)) }
+                    best = .Some((start_dist, i, start_ln, end_ln))
                 }
             },
             _ => (),

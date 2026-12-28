@@ -859,12 +859,16 @@ test "IPC show and next clear thread and range selection state" {
     let ui = make_test_ui(".", ".", rv, default_state(), [])
     ui.cursor_thread = .Some(0u64)
     ui.visual = .Some(0u64)
-    assert request_show(mut ui, "b.txt:1".clone()) == "ok"
+    ui.reanchor = .Some(7u64)
+    assert request_show(mut ui, "./b.txt:1".clone()) == "ok"
     assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
+    assert ui.reanchor is .None
     ui.cursor_thread = .Some(0u64)
     ui.visual = .Some(1u64)
+    ui.reanchor = .Some(8u64)
     assert request_next(mut ui) == "ok"
     assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
+    assert ui.reanchor is .None
 }
 
 test "thread relocation anchors by file/side/lines and ranges cannot span files" {
@@ -1243,6 +1247,10 @@ test "tui captures semantic anchor and refreshes it on reload" {
         let b = ui.state.comments[0].anchor ?? SemanticAnchor {}
         assert b.node_start_line == 2u64 && b.node_end_line == 5u64
         assert b.start_offset == 2u64
+        // Relocated line numbers and anchors are persisted by reload.
+        let persisted = load_state(git_dir.clone(), "main".clone())
+        assert persisted.comments[0].start_line == 4u64
+        assert persisted.comments[0].anchor is .Some(_)
 
         // A quote-only comment (old state) gets its semantic anchor filled on relocation.
         ui.state.comments[0].anchor = .None
@@ -1254,5 +1262,7 @@ test "tui captures semantic anchor and refreshes it on reload" {
         assert ui.state.comments[0].anchor is .Some(_)
         let filled = ui.state.comments[0].anchor ?? SemanticAnchor {}
         assert filled.node_kind == "function" && filled.name == "add" && filled.node_start_line == 2u64
+        let persisted2 = load_state(git_dir, "main".clone())
+        assert persisted2.comments[0].anchor is .Some(_)
     }
 }

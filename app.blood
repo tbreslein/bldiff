@@ -264,10 +264,10 @@ pub fn take_grammar_job(mut ui: Ui) -> Option<GrammarJob> {
     job
 }
 
-fn start_grammar_job(mut ui: Ui, action: GrammarAction, name: str) -> bool {
+fn start_grammar_job(mut ui: Ui, action: GrammarAction, name: str) {
     if ui.grammar_busy.len() > 0u64 {
         set_status(mut ui, "grammar operation already in progress")
-        return false
+        return
     }
     let label: str = match action {
         GrammarAction.Install => "Installing grammar '${name}'",
@@ -278,7 +278,6 @@ fn start_grammar_job(mut ui: Ui, action: GrammarAction, name: str) -> bool {
     ui.grammar_job = .Some(GrammarJob { action, name: name.clone() })
     ui.grammar_busy = label
     ui.grammar_frame = 0u64
-    true
 }
 
 pub fn grammar_spinner_char(frame: u64) -> str {
@@ -418,6 +417,7 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
             ui.pending_clear = false
             ui.state = load_state(ui.git_dir, ui.review.branch.clone())
             relocate_all(mut ui)
+            let saved: bool = if ui.state.comments.len() > 0u64 { persist(mut ui) } else { true }
             relocate_threads(mut ui)
             let n: u64 = ui.review.rows.len()
             if n > 0u64 && ui.cursor >= n { ui.cursor = n - 1u64 }
@@ -455,6 +455,7 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
             ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review.files.view_of())
             let n: u64 = ui.review.files.len()
             ui.status = "${ui.review.summary}  (${n} files)"
+            if !saved { ui.status = "${ui.status} — could not save state" }
             maybe_ask_grammar(mut ui)
         },
         .None => {
@@ -713,8 +714,8 @@ fn comments_by_row(ui: Ui) -> Vec<Vec<u64>> {
 
 fn threads_by_row(ui: Ui) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
-    for _ in 0..ui.review.rows.len() { out.push(Vec.new<u64>()) }
     if !ui.show_threads { return out }
+    for _ in 0..ui.review.rows.len() { out.push(Vec.new<u64>()) }
     for t in 0..ui.forge_threads.len() {
         if t >= ui.thread_rows.len() { continue }
         let row: u64 = ui.thread_rows[t]
@@ -767,7 +768,7 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
         if ui.show_threads {
             for ti in 0..row_threads[r].len() {
                 let t: u64 = row_threads[r][ti]
-                append_thread_lines(mut out, ui.forge_threads[t].clone(), t, ui.reply_indent, body_w)
+                append_thread_lines(mut out, ui.forge_threads[t], t, ui.reply_indent, body_w)
             }
         }
         // The open composer box sits under its anchor row, in place.
@@ -836,7 +837,7 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
             })
             for t in 0..ui.forge_threads.len() {
                 if ui.thread_rows[t] == NO_ROW {
-                    append_thread_lines(mut out, ui.forge_threads[t].clone(), t, ui.reply_indent, body_w)
+                    append_thread_lines(mut out, ui.forge_threads[t], t, ui.reply_indent, body_w)
                 }
             }
         }
@@ -1305,6 +1306,17 @@ fn reanchor_allows(id: str) -> bool {
         || id == "help" || id == "quit"
 }
 
+fn composer_target_valid(files: [FilePatch], rows: [Row], cp: Composer) -> bool {
+    if cp.row >= rows.len() { return false }
+    let row = rows[cp.row]
+    if row.file_index >= files.len() { return false }
+    if files[row.file_index].path != cp.file { return false }
+    match row.anchor() {
+        .Some((side, line)) => side == cp.side && line >= cp.start_line && line <= cp.end_line,
+        .None => false,
+    }
+}
+
 fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
     let cp = match move ui.input { .Some(c) => c, .None => { ui.input = .None; return } }
     let body: str = cp.text.text().trim().clone()
@@ -1392,6 +1404,11 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
         } else {
             set_status(mut ui, "draft no longer exists")
         }
+        return
+    }
+    if !composer_target_valid(ui.review.files.view_of(), ui.review.rows.view_of(), cp.clone()) {
+        ui.input = .None
+        set_status(mut ui, "review changed — composer closed without saving")
         return
     }
     let id: u64 = ui.state.next_id
@@ -1966,7 +1983,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 match grammar_cache_root() {
                     .Some(_) => {
                         ui.grammar_prompts.push(gname.clone())
-                        let _ = start_grammar_job(mut ui, GrammarAction.Install, gname.clone())
+                        start_grammar_job(mut ui, GrammarAction.Install, gname.clone())
                     },
                     .None => {
                         ui.grammar_prompts.push(gname.clone())
@@ -1983,7 +2000,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             ui.picker = .None
             match grammar_cache_root() {
                 .Some(_) => {
-                    let _ = start_grammar_job(mut ui, GrammarAction.Install, value.clone())
+                    start_grammar_job(mut ui, GrammarAction.Install, value.clone())
                 },
                 .None => set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
             }
@@ -1993,7 +2010,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             ui.picker = .None
             match grammar_cache_root() {
                 .Some(_) => {
-                    let _ = start_grammar_job(mut ui, GrammarAction.Update, value.clone())
+                    start_grammar_job(mut ui, GrammarAction.Update, value.clone())
                 },
                 .None => set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
             }
@@ -2238,7 +2255,7 @@ fn current_file_path(ui: Ui) -> Option<str> {
 
 fn open_install_grammar_picker(mut ui: Ui) {
     let choices = known_grammar_choices()
-    let top_name: Option<str> = match current_file_path(ui.clone()) {
+    let top_name: Option<str> = match current_file_path(ui) {
         .Some(path) => {
             let ext = lang_for_path(path)
             let match_name: Option<str> = .None
@@ -2289,7 +2306,7 @@ fn open_update_grammar_picker(mut ui: Ui) needs { std.sys.Fs, std.sys.Env } {
         set_status(mut ui, "no grammars installed to update")
         return
     }
-    let ext: str = match current_file_path(ui.clone()) {
+    let ext: str = match current_file_path(ui) {
         .Some(path) => lang_for_path(path),
         .None => "".clone(),
     }
@@ -2325,7 +2342,7 @@ fn update_all_grammars_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Env } {
         set_status(mut ui, "no grammars installed to update")
         return
     }
-    let _ = start_grammar_job(mut ui, GrammarAction.UpdateAll, "")
+    start_grammar_job(mut ui, GrammarAction.UpdateAll, "")
 }
 
 fn open_keybind_list(mut ui: Ui) {

@@ -229,6 +229,12 @@ test "python function definitions anchor and relocate" {
     let path = "scripts/tool.py"
     let v1 = "def add(a, b):\n    total = a + b\n    return total\n"
     let rv1 = review_for(path, "", v1)
+    // Triple-quoted docstrings must not introduce fake definitions.
+    let doc_src = "def real():\n    '''\ndef fake():\n    pass\n'''\n    return 1\n"
+    let rv_doc = review_for("scripts/doc.py", "", doc_src)
+    assert rv_doc.contexts.len() == 1u64
+    assert rv_doc.contexts[0].new_defs.len() == 1u64
+    assert rv_doc.contexts[0].new_defs[0].name == "real"
     let a = capture_anchor_for(rv1, path, Side.New, 2u64, 2u64)
     assert a is .Some(_)
     let anchor = a ?? SemanticAnchor {}

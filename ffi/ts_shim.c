@@ -238,13 +238,15 @@ static void walk_node(
         child_depth = depth + 1u;
     }
 
-    uint32_t n = ts_node_child_count(node);
-    for (uint32_t i = 0; i < n; i++) {
-        TSNode child = ts_node_child(node, i);
-        const char *cf = ts_node_field_name_for_child(node, i);
-        walk_node(child, cf, child_depth, src, src_len, b);
-        if (b->oom) return;
+    TSTreeCursor cursor = ts_tree_cursor_new(node);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+        do {
+            TSNode child = ts_tree_cursor_current_node(&cursor);
+            const char *cf = ts_tree_cursor_current_field_name(&cursor);
+            walk_node(child, cf, child_depth, src, src_len, b);
+        } while (!b->oom && ts_tree_cursor_goto_next_sibling(&cursor));
     }
+    ts_tree_cursor_delete(&cursor);
 }
 
 static void result_fail(ParseResult *r, const char *msg) {
@@ -472,8 +474,8 @@ uint64_t bldiff_ts_parse(
         result_fail(r, "could not allocate tree-sitter parser");
     } else if (!ts_parser_set_language(parser, lang)) {
         char msg[ERR_CAP];
-        snprintf(msg, sizeof(msg), "grammar ABI %u is not supported by this runtime (expected 14 or 15)",
-                 ts_language_abi_version(lang));
+        snprintf(msg, sizeof(msg), "grammar ABI %u is not supported by this runtime (expected %u..%u)",
+                 ts_language_abi_version(lang), TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION, TREE_SITTER_LANGUAGE_VERSION);
         result_fail(r, msg);
     } else {
         const char *source = src_len ? (const char *)src : "";

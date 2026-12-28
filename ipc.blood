@@ -48,6 +48,17 @@ pub fn listen(git_dir: str) -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs
 /// `None` when no client is waiting.
 pub fn accept_request(listener: std.os.Fd) -> Option<(std.os.Fd, str)> needs { std.os.Libc } {
     let client: std.os.Fd = try { std.os.unix_accept(listener)? } catch { _ => return .None }
+    let _ = try { std.os.set_nonblocking(client)? } catch {
+        _ => { std.os.close_quiet(client); return .None },
+    }
+    let pfd: std.os.PollBatch = std.os.poll_batch_fd(client.borrow(), std.os.POLLIN)
+    let ready: i32 = try { std.os.Libc.poll(mut pfd, std.ffi.CNfds.from_u64(1u64), 20i32)? } catch {
+        _ => { std.os.close_quiet(client); return .None },
+    }
+    if ready <= 0i32 {
+        std.os.close_quiet(client)
+        return .None
+    }
     let buf: [u8; 1024] = [0u8; 1024]
     let n: u64 = try { std.os.Fd.read(client, mut buf)? } catch {
         _ => { std.os.close_quiet(client); return .None },

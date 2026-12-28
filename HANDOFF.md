@@ -252,6 +252,17 @@ Known behavior / constraints:
   rejected; config quoted `=` keys parsed; clear-state and forced-config errors
   surfaced; `send` rebuilds comment rows; quoted/unquoted range tests and
   thread-relocation/id_text tests added.
+- Third review-fix pass: `ffi/ts_shim.c` walks children with `TSTreeCursor`
+  (linear child iteration) and skips materializing error-tree blobs; C ABI
+  diagnostic reports the actual 13..15 range; quote relocation short-circuits
+  exact candidates; IPC accepts poll with a bounded wait and nonblocking
+  client; `wait` checks stdout writes before advancing its cursor; symlink
+  worktree entries use link-target bytes via `lstat`/`read_link`; reload
+  persists relocated comments/anchors; stale composer targets are rejected;
+  `show` normalizes `./`/repo-absolute paths and clears re-anchor state;
+  Python triple-quoted strings are cleaned from heuristic scans; thread
+  entries are not cloned during line building; grammar section prefix parsing
+  is centralized; docs corrected for types/prompt mapping and config roles.
 
 ## Next task: pick from the remaining backlog
 

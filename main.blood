@@ -216,6 +216,10 @@ fn write_out(text: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_out(std.bytes.of_str(text))? } catch { _ => () }
 }
 
+fn write_out_checked(text: str) -> bool needs { std.sys.Stdio, std.os.Libc } {
+    try { std.sys.Stdio.write_out_no_sigpipe(std.bytes.of_str(text))?; true } catch { _ => false }
+}
+
 fn eprint(text: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(text)
 }
@@ -243,12 +247,18 @@ fn request_show(mut ui: Ui, arg: str) -> str {
     }
     let n: u64 = ui.review.rows.len()
     if n == 0u64 { return "err empty diff" }
+    let query = path.clone()
+    if std.text.starts_with(query.clone(), "./") { query = query[2u64..query.len()].clone() }
+    let root_prefix = "${ui.root}/"
+    if std.text.starts_with(query.clone(), root_prefix.clone()) && query.len() > root_prefix.len() {
+        query = query[root_prefix.len()..query.len()].clone()
+    }
     let first_row: Option<u64> = .None
     let target: Option<u64> = .None
     for r in 0..n {
         let row = ui.review.rows[r]
         let fp = ui.review.files[row.file_index]
-        let matches: bool = fp.path == path || std.text.ends_with(fp.path, "/${path}")
+        let matches: bool = fp.path == query || std.text.ends_with(fp.path, "/${query}")
         if !matches { continue }
         if first_row is .None { first_row = .Some(r) }
         if line > 0u64 {
@@ -268,6 +278,7 @@ fn request_show(mut ui: Ui, arg: str) -> str {
             ui.cursor_comment = .None
             ui.cursor_thread = .None
             ui.visual = .None
+            ui.reanchor = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
             set_status(mut ui, "jumped to ${arg}")
@@ -288,6 +299,7 @@ fn request_next(mut ui: Ui) -> str {
             ui.cursor_comment = .None
             ui.cursor_thread = .None
             ui.visual = .None
+            ui.reanchor = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
             return "ok"
@@ -302,6 +314,7 @@ fn request_next(mut ui: Ui) -> str {
             ui.cursor_comment = .None
             ui.cursor_thread = .None
             ui.visual = .None
+            ui.reanchor = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
             return "ok"
@@ -320,18 +333,20 @@ fn handle_request(mut ui: Ui, req: str) -> str {
     "err unknown command".clone()
 }
 
-fn run_wait(git_dir: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
+fn run_wait(git_dir: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.os.Libc } {
     loop {
         match next_pending(git_dir, "agent") {
             .Some(sub) => {
-                let advanced: bool = try { write_cursor(git_dir, "agent", sub.id)?; true } catch { _ => false }
-                if !advanced {
-                    eprint("bldiff: could not advance the agent wait cursor")
+                let text: str = if json { std.json.encode(sub) } else { render_markdown(sub.clone()) }
+                if !write_out_checked(text) || (json && !write_out_checked("\n")) {
+                    eprint("bldiff: could not write submission #${sub.id} to stdout")
                     return 1
                 }
-                let text: str = if json { std.json.encode(sub) } else { render_markdown(sub.clone()) }
-                write_out(text)
-                if json { write_out("\n") }
+                let advanced: bool = try { write_cursor(git_dir, "agent", sub.id)?; true } catch { _ => false }
+                if !advanced {
+                    eprint("bldiff: could not advance the agent wait cursor (submission #${sub.id} may be delivered again)")
+                    return 1
+                }
                 return 0
             },
             .None => std.sys.Clock.sleep(std.time.millis(100i64)),

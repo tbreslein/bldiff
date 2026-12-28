@@ -289,9 +289,9 @@ bldiff grammar remove python
   =$CC=/=BLOOD_CC=/cc/clang/gcc=, =$CXX=/c++/clang++/g++=). Per-grammar
   =[grammars.<name>] source =
   "repo-url-or-local-path"=, optional =path = "subdir/in/repo"= (default
-  ="."=), =ref = "tag-or-branch"=, and optional =types = ["ext", ...]= drive
-  =install=, =auto_install=, and prompts. Startup order is auto_update then
-  auto_install.
+  ="."=), =ref = "tag-or-branch"=, and optional =types = ["ext", ...]= for
+  prompt extension mapping. Installs record file types from the grammar
+  manifest. Startup order is auto_update then auto_install.
 - Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
   mismatch, parse error, or unmatched extension all fall back silently to the
   built-in structural scanner and quote relocation. Install/compile failures
@@ -517,7 +517,7 @@ headlessly through =Ui=.
 | =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
-| =config.blood= | config discovery, =[colors]=, and =[keys]= parsing |
+| =config.blood= | config discovery and =[colors]=/[keys]=/[ui]=/[treesitter]=/[grammars.*]= parsing |
 | =keys.blood= | command metadata, default keymap, key parsing/matching |
 | =input.blood= | readline layer and kill ring shared by composer and picker |
 | =editor.blood= | =$EDITOR= discovery, argv, launching, temp-file body roundtrip |
