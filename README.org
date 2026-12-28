@@ -36,8 +36,9 @@ Works today:
 - Forge sinks: =bldiff submit [--gh|--glab|--tangled]= and the TUI's =S= /
   =Submit PR comments= commands (plus explicit GitHub/GitLab/Tangled palette
   entries) check CLI auth, remember the chosen forge in
-  =.git/bldiff/forge=, and show the unified floating review widget with
-  Summary / Review action / Review comment tabs. Only =[comment]= entries
+  =.git/bldiff/forge=, and show one master-stack floating widget: summary
+  left, review-state radio buttons top right, review-comment composer bottom
+  right. Only =[comment]= entries
   are posted through =gh=, =glab= (draft review + bulk publish), or =tangled=
   (combined comment); =[todo]= and =[ask]= entries stay agent-local.
   Comments whose file is not in the PR/MR diff are discarded with a warning
@@ -140,12 +141,12 @@ The loop:
    relocates comments inside their enclosing semantic node (tree-sitter plugin
    or built-in scanner) when possible, otherwise by their quoted lines.
 6. Optionally, =bldiff submit= (or =S= / the =:= command palette's
-   =Submit PR comments= commands in the TUI) opens the shared floating review
-   widget: a summary of the PR comments in the next pending submission, the
-   review action (comment/approve/request changes), and the review comment
-   composer, with =Tab= / =Shift-Tab= switching between them. Posting runs in
-   the background with a footer spinner; the header always shows the
-   configured forge and origin.
+   =Submit PR comments= commands in the TUI) opens the master-stack floating
+   review widget: summary on the left, review-state radio buttons top right,
+   and the review-comment composer bottom right. =Tab= / =Shift-Tab= moves
+   focus between panes; =Ctrl-s= opens a confirmation popup before posting.
+   Posting runs in the background with a footer spinner; the header always
+   shows the configured forge and origin.
 
 ** TUI keys
 
@@ -181,7 +182,8 @@ The loop:
 | =S= | submit pending PR comments to the configured PR/MR (floating summary/action/comment widget; background spinner) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
 | =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
-| =Tab= / =Shift-Tab= in the submit widget | switch between Summary, Review action, and Review comment |
+| =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review comment → Review state (all three tiles stay visible) |
+| =Ctrl-s= in the submit widget | open the small send-confirmation popup (=Enter= confirms, =Esc= goes back) |
 | in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
@@ -463,17 +465,20 @@ change the saved forge. In the TUI, =S= (=submit_pr=; it uses the configured
 forge or opens the forge picker) and the command palette's =Submit PR
 comments to GitHub / GitLab / Tangled= commands run the same flow without
 leaving the review. Preflight (auth, PR lookup, filtering) and posting both
-run as background commands with a footer spinner/status. The shared floating
-window has three tabs switched with =Tab= / =Shift-Tab=: =Summary= (target,
-PR comments, and warnings), =Review action= (=Comment=, =Approve=, =Request
-changes=), and =Review comment= (a multiline composer using the normal
-readline editing keys, =Ctrl-o= editor, and =Enter= / =Ctrl-s= to send).
-=Enter= sends from any tab; =Esc= cancels without posting. Only
-=[comment]= entries are posted to forges; =[todo]= and =[ask]= entries stay
-local for the agent with a warning. Comments whose file is not part of the
-PR/MR diff are also dropped with warnings (shown in the summary and on the
-CLI as =bldiff: warning: ...=). If there is no pending submission yet, seal
-drafts with =s= first.
+run as background commands with a footer spinner/status. One master-stack
+floating window shows =Summary= on the left (full height), =Review state= as
+radio buttons (=Comment=, =Approve=, =Request changes=) on the top right,
+and the =Review comment= multiline composer on the bottom right. =Tab= /
+=Shift-Tab= cycles focus between the three panes (comment before state);
+=Ctrl-s= opens a small confirmation popup and =Enter= in that popup sends the
+review. In the comment pane =Enter= inserts a newline, =Ctrl-o= opens
+=$EDITOR=, and the usual readline editing keys work. =Esc= backs out of the
+confirmation or cancels the widget without posting. Only =[comment]= entries
+are posted to forges; =[todo]= and =[ask]= entries stay local for the agent
+with a warning. Comments whose file is not part of the PR/MR diff are also
+dropped with warnings (shown in the summary and on the CLI as =bldiff:
+warning: ...=). If there is no pending submission yet, seal drafts with =s=
+first.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the

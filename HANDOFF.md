@@ -297,9 +297,10 @@ Known behavior / constraints:
   legacy branch state adopted by the first non-default session while no view
   exists. `C C` clears only the active session.
 - Unified review/submit UI + feedback: shared `FloatWindow` chrome (full
-  border) now backs pickers and the new tabbed submit widget
-  (Summary / Review action / Review comment, Tab/Shift-Tab, multiline
-  composer with Ctrl-o editor, Enter/Ctrl-s send). Forge preflight
+  border) now backs pickers and the master-stack submit widget (Summary left,
+  Review state radio buttons top right, Review comment composer bottom right;
+  Tab/Shift-Tab focus, Ctrl-s confirmation popup, Enter newline in comment,
+  Ctrl-o editor). Forge preflight
   (`bldiff submit-plan`) and posting (`bldiff submit --state ... [--body]`)
   run as background bldiff children with footer spinners. Header shows
   `forge: ... · origin: ...`; command palette `Switch forge` persists/saves

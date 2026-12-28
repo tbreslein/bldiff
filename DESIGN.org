@@ -431,12 +431,14 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   (full four-sided border, title, bottom hints) in =FloatWindow= /
   =paint_float_window=; pickers fill it with a query/list and the submit
   widget fills it with tabs.
-- *Unified submit widget*: GitHub/GitLab submissions use one floating window
-  with =Summary= / =Review action= / =Review comment= tabs switched by
-  =Tab= / =Shift-Tab=. Review comment is the multiline composer inside the
-  window; =Enter= / =Ctrl-s= sends from any tab, =Ctrl-o= opens =$EDITOR=.
-  The header always shows the configured forge and origin; =:= offers
-  =Switch forge=.
+- *Unified submit widget*: GitHub/GitLab submissions use one master-stack
+  floating window: =Summary= left full-height, =Review state= radio buttons
+  top right, =Review comment= multiline composer bottom right. =Tab= /
+  =Shift-Tab= cycles focus (Summary -> Review comment -> Review state);
+  =Ctrl-s= opens a small confirmation popup (=Enter= confirms, =Esc= goes
+  back); =Enter= in the comment pane inserts a newline; =Ctrl-o= opens
+  =$EDITOR=. Choosing a state only changes the radio selection. The header
+  always shows the configured forge and origin; =:= offers =Switch forge=.
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
   the state color (green while editing, red for a drafted todo, blue for a
@@ -556,9 +558,10 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =x= on a selected comment | delete draft / remove sealed comment from view | done |
 | =R= on a selected PR thread | reply to the thread | done |
 | =E= on a selected PR thread | edit your own last comment | done |
-| =S= | submit PR comments to the configured PR/MR (unified summary/action/comment widget, background spinner) | done |
+| =S= | submit PR comments to the configured PR/MR (master-stack summary/state/comment widget, background spinner) | done |
 | =:= then =Switch forge= | change the saved forge; header shows forge/origin | done |
-| =Tab= / =Shift-Tab= in submit widget | switch Summary / Review action / Review comment | done |
+| =Tab= / =Shift-Tab= in submit widget | focus Summary / Review comment / Review state tiles | done |
+| =Ctrl-s= in submit widget | confirmation popup before sending the review | done |
 | =T= | toggle loading PR/MR threads | done |
 | =C= then =C= | clear comment state for the active scope/session (=Esc= cancels) | done |
 | =s= | send (seal) all drafts as one submission | done |
@@ -657,9 +660,11 @@ The TUI has =S= (=submit_pr=) and unbound palette commands =submit_github=,
 =submit_gitlab=, and =submit_tangled= for posting the next pending
 submission without leaving the review. Preflight runs as a background
 bldiff child (=submit-plan=) with a footer spinner; its JSON plan opens the
-unified floating widget with =Summary= / =Review action= / =Review comment=
-tabs (=Tab= / =Shift-Tab=). Submitting runs a background =bldiff submit
---state ... [--body ...]= child with a spinner and status feedback. Only
+master-stack floating widget (=Summary= left, =Review state= radio tiles top
+right, =Review comment= composer bottom right; =Tab= / =Shift-Tab= cycles
+focus; =Ctrl-s= shows a send-confirmation popup). Submitting runs a
+background =bldiff submit --state ... [--body ...]= child with a spinner
+and status feedback. Only
 =[comment]= entries are posted to forges; =[todo]= and =[ask]= entries stay
 local with warnings. Comments on files outside the PR/MR changed-file list
 are dropped with warnings; if nothing remains for a plain comment review,

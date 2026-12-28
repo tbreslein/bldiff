@@ -1404,19 +1404,34 @@ test "tui submit widget switches tabs, scrolls, edits body, and cancels cleanly"
         if ui.submit_plan is .Some(p) { assert p.scroll > 0u64 } else { assert false }
         let _ = on_key(mut ui, terminal.KEY_HOME, 0u8, terminal.KEY_PRESS)
         if ui.submit_plan is .Some(p) { assert p.scroll == 0u64 } else { assert false }
-        // Tab cycles Summary -> Review action -> Review comment; Shift-Tab goes back.
+        // Focus cycles Summary -> Review comment -> Review state (comment before state);
+        // Shift-Tab goes back.
         let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
-        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.State } else { assert false }
-        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
-        if ui.submit_plan is .Some(p) { assert p.state is ReviewState.Approve } else { assert false }
+        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.Comment } else { assert false }
+        press_text(mut ui, "ship it")
+        // Enter in the comment pane inserts a newline; sending is explicit.
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.body.text() == "ship it\n" } else { assert false }
+        assert ui.forge_job is .None
         let _ = on_key(mut ui, terminal.KEY_TAB, terminal.MOD_SHIFT, terminal.KEY_PRESS)
         if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.Summary } else { assert false }
         let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
         let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
-        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.Comment } else { assert false }
-        press_text(mut ui, "ship it")
-        if ui.submit_plan is .Some(p) { assert p.body.text() == "ship it" } else { assert false }
-        // Enter from the comment tab queues a background send job.
+        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.State } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.state is ReviewState.Approve } else { assert false }
+        // Enter/choosing the state must not send; Ctrl-s opens the confirmation popup.
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.forge_job is .None && ui.submit_plan is .Some(_)
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.confirm } else { assert false }
+        assert ui.forge_job is .None
+        // Esc backs out of confirmation without closing the widget.
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert !p.confirm } else { assert false }
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.confirm } else { assert false }
+        // Confirming queues the background send job.
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
         assert ui.submit_plan is .None
         assert ui.forge_job is .Some(_)

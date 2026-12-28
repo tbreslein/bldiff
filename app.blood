@@ -56,6 +56,7 @@ pub struct SubmitPlan {
     pub scroll: u64
     pub comment_scroll: u64
     pub warnings: Vec<str>
+    pub confirm: bool = false
 }
 
 @derive(Copy, std.Eq)
@@ -2163,26 +2164,25 @@ fn submit_summary_lines(plan: SubmitPlan, width: u64) -> Vec<str> {
     out
 }
 
-fn submit_tabs_rows(plan: SubmitPlan) -> u64 {
-    match plan.forge {
-        Forge.GitHub | Forge.GitLab => 2u64,
-        _ => 0u64,
-    }
+fn submit_split(win: FloatWindow) -> (u64, u64) {
+    let avail: u64 = win.inner
+    let preferred: u64 = if avail >= 24u64 { (avail * 56u64) / 100u64 } else { avail / 2u64 }
+    let left: u64 = if preferred < 12u64 { 12u64 } else { preferred }
+    let right: u64 = if avail > left + 1u64 { avail - left - 1u64 } else { 0u64 }
+    (left, right)
 }
 
 fn submit_window(plan: SubmitPlan, width: u64, height: u64) -> FloatWindow {
-    let inner: u64 = float_window(width, 24u64, 76u64, 0u64).inner
-    let lines: Vec<str> = submit_summary_lines(plan, inner)
-    let tabs: u64 = submit_tabs_rows(plan)
-    let desired: u64 = if lines.len() < 4u64 { 4u64 } else { lines.len() }
-    float_window(width, height, 76u64, tabs + desired)
+    let _ = plan
+    let desired: u64 = if height > 8u64 { height - 4u64 } else { 4u64 }
+    float_window(width, height, 100u64, desired)
 }
 
 fn submit_summary_max_scroll(plan: SubmitPlan, width: u64, height: u64) -> (u64, u64) {
     let win: FloatWindow = submit_window(plan, width, height)
-    let tabs: u64 = submit_tabs_rows(plan)
-    let view_h: u64 = if win.rows > tabs { win.rows - tabs } else { 1u64 }
-    let n: u64 = submit_summary_lines(plan, win.inner).len()
+    let (left, _) = submit_split(win)
+    let view_h: u64 = if win.rows > 1u64 { win.rows - 1u64 } else { 1u64 }
+    let n: u64 = submit_summary_lines(plan, left).len()
     let max_scroll: u64 = if n > view_h { n - view_h } else { 0u64 }
     (max_scroll, view_h)
 }
@@ -2292,38 +2292,47 @@ fn review_state_label(state: ReviewState) -> str {
 fn handle_submit_widget(mut ui: Ui, code: u32, mods: u8, kind: u8) {
     if kind == terminal.KEY_RELEASE { return }
     let plan = match move ui.submit_plan { .Some(p) => p, .None => { ui.submit_plan = .None; return } }
+    if plan.confirm {
+        if code == terminal.KEY_ENTER || ctrl(code, mods, 's') {
+            ui.submit_plan = .None
+            start_send_review(mut ui, plan)
+            return
+        }
+        if code == terminal.KEY_ESCAPE || ctrl(code, mods, 'c') {
+            plan.confirm = false
+            ui.submit_plan = .Some(plan)
+            return
+        }
+        ui.submit_plan = .Some(plan)
+        return
+    }
     if code == terminal.KEY_ESCAPE || ctrl(code, mods, 'c') {
         ui.submit_plan = .None
         set_status(mut ui, "submission cancelled")
         return
     }
-    let has_tabs: bool = match plan.forge {
+    if ctrl(code, mods, 's') {
+        plan.confirm = true
+        ui.submit_plan = .Some(plan)
+        return
+    }
+    let multi: bool = match plan.forge {
         Forge.GitHub | Forge.GitLab => true,
         _ => false,
     }
-    if code == terminal.KEY_TAB && has_tabs {
+    if code == terminal.KEY_TAB && multi {
         let shift: bool = (mods & terminal.MOD_SHIFT) != 0u8
         let next: SubmitTab = match plan.tab {
-            SubmitTab.Summary => if shift { SubmitTab.Comment } else { SubmitTab.State },
-            SubmitTab.State => if shift { SubmitTab.Summary } else { SubmitTab.Comment },
-            SubmitTab.Comment => if shift { SubmitTab.State } else { SubmitTab.Summary },
+            SubmitTab.Summary => if shift { SubmitTab.State } else { SubmitTab.Comment },
+            SubmitTab.Comment => if shift { SubmitTab.Summary } else { SubmitTab.State },
+            SubmitTab.State => if shift { SubmitTab.Comment } else { SubmitTab.Summary },
         }
         plan.tab = next
         ui.submit_plan = .Some(plan)
         return
     }
-    if ctrl(code, mods, 's') {
-        ui.submit_plan = .None
-        start_send_review(mut ui, plan)
-        return
-    }
     match plan.tab {
         SubmitTab.Summary => {
-            if code == terminal.KEY_ENTER {
-                ui.submit_plan = .None
-                start_send_review(mut ui, plan)
-                return
-            }
             let (max_scroll, view_h) = submit_summary_max_scroll(plan, ui.width, ui.height)
             let page: u64 = if view_h > 1u64 { view_h - 1u64 } else { 1u64 }
             if code == terminal.KEY_UP || code == 'k' {
@@ -2343,11 +2352,6 @@ fn handle_submit_widget(mut ui: Ui, code: u32, mods: u8, kind: u8) {
             ui.submit_plan = .Some(plan)
         },
         SubmitTab.State => {
-            if code == terminal.KEY_ENTER {
-                ui.submit_plan = .None
-                start_send_review(mut ui, plan)
-                return
-            }
             if code == terminal.KEY_DOWN || code == 'j' || code == terminal.KEY_RIGHT || code == 'l' || code == 32u32 {
                 plan.state = next_review_state(plan.state, true)
             } else if code == terminal.KEY_UP || code == 'k' || code == terminal.KEY_LEFT || code == 'h' {
@@ -2356,6 +2360,11 @@ fn handle_submit_widget(mut ui: Ui, code: u32, mods: u8, kind: u8) {
             ui.submit_plan = .Some(plan)
         },
         SubmitTab.Comment => {
+            if code == terminal.KEY_ENTER {
+                let _ = plan.body.insert("\n".clone())
+                ui.submit_plan = .Some(plan)
+                return
+            }
             if ctrl(code, mods, 'o') {
                 let text: str = plan.body.text()
                 ui.submit_plan = .Some(plan)
@@ -2368,10 +2377,7 @@ fn handle_submit_widget(mut ui: Ui, code: u32, mods: u8, kind: u8) {
                     ui.submit_plan = .None
                     set_status(mut ui, "submission cancelled")
                 },
-                .Submit => {
-                    ui.submit_plan = .None
-                    start_send_review(mut ui, plan)
-                },
+                .Submit => { ui.submit_plan = .Some(plan) },
                 _ => { ui.submit_plan = .Some(plan) },
             }
         },
@@ -3273,32 +3279,47 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     }
 }
 
-fn paint_tab_row(mut g: terminal.Grid, win: FloatWindow, active: SubmitTab, pal: Palette) {
-    let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
-    let muted = make_style(pal.muted, pal.panel_bg, terminal.ATTR_NONE)
-    let selected = make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
-    paint_window_row(mut g, win, 0u64, "", panel)
-    let tabs: [(SubmitTab, str); 3] = [
-        (SubmitTab.Summary, "Summary".clone()),
-        (SubmitTab.State, "Review action".clone()),
-        (SubmitTab.Comment, "Review comment".clone()),
-    ]
-    let mut_x: u64 = win.x0 + 1u64
-    for (tab, name) in tabs {
-        let label: str = " ${name} "
-        let lw: u64 = label.str_width()
-        if mut_x + lw >= win.x0 + win.w - 1u64 { break }
-        let st: terminal.Style = if tab == active { selected } else { muted }
-        let _ = terminal.put_str(mut g, mut_x, win.y0 + 1u64, label, st)
-        mut_x += lw
-        if mut_x + 2u64 < win.x0 + win.w - 1u64 {
-            let _ = terminal.put_str(mut g, mut_x, win.y0 + 1u64, "  ", panel)
-            mut_x += 2u64
+fn paint_at_row(mut g: terminal.Grid, x: u64, y: u64, width: u64, text: str, style: terminal.Style) {
+    if width == 0u64 { return }
+    let clipped: str = pad_to(text, width)
+    let _ = terminal.put_str(mut g, x, y, clipped, style)
+}
+
+fn tile_header(label: str, width: u64) -> str {
+    let title: str = " ${label} "
+    if width <= title.str_width() { return clip_cells(title, width) }
+    "${title}${repeat_text("─", width - title.str_width())}"
+}
+
+fn paint_confirm_popup(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
+    let w: u64 = g.cols
+    let h: u64 = g.rows
+    let inner: u64 = float_window(w, 24u64, 58u64, 0u64).inner
+    let lines: Vec<str> = []
+    lines.push("Send this review?".clone())
+    lines.push("".clone())
+    lines.push("Target: ${forge_label(plan.forge)} ${submit_pr_ref(plan.forge, plan.pr.clone())}".clone())
+    lines.push("State: ${review_state_label(plan.state)}".clone())
+    lines.push("PR comments: ${plan.sub.comments.len()}".clone())
+    let body: str = plan.body.text().trim().clone()
+    if body.len() > 0u64 {
+        lines.push("Review comment:".clone())
+        for ch in wrap_chunks(body, inner - 2u64, inner - 2u64, NO_ROW) {
+            lines.push("  ${ch.text.clone()}".clone())
         }
+    } else {
+        lines.push("Review comment: (none)".clone())
+    }
+    let win: FloatWindow = float_window(w, h, 58u64, lines.len())
+    paint_float_window(mut g, win, "Confirm send".clone(), " Enter: confirm · Esc: back ".clone(), pal)
+    let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
+    for k in 0..lines.len() {
+        paint_window_row(mut g, win, k, lines[k].clone(), panel)
     }
 }
 
-/// The unified submit/review widget: summary, review action, and review comment tabs.
+/// One big master-stack floating window: Summary on the left; Review state on the
+/// top right and the Review comment composer on the bottom right.
 fn paint_submit_widget(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
     let w: u64 = g.cols
     let h: u64 = g.rows
@@ -3307,88 +3328,105 @@ fn paint_submit_widget(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
         Forge.GitHub | Forge.GitLab => true,
         _ => false,
     }
-    let tabs_rows: u64 = submit_tabs_rows(plan)
     let win: FloatWindow = submit_window(plan, w, h)
-    let lines: Vec<str> = submit_summary_lines(plan, win.inner)
-    let view_h: u64 = if win.rows > tabs_rows { win.rows - tabs_rows } else { 1u64 }
-    let summary_max: u64 = if lines.len() > view_h { lines.len() - view_h } else { 0u64 }
+    let (left_w, right_w) = submit_split(win)
+    let left_x: u64 = win.x0 + 1u64
+    let divider_x: u64 = left_x + left_w
+    let right_x: u64 = divider_x + 1u64
     let title: str = "Submit ${plan.sub.comments.len()} PR comment(s) to ${forge_label(plan.forge)} ${submit_pr_ref(plan.forge, plan.pr.clone())}"
     let hint: str = if multi {
         match plan.tab {
-            SubmitTab.Summary => if summary_max > 0u64 {
-                " Tab: section · ↑↓ scroll · Enter: send · Esc: cancel ".clone()
-            } else {
-                " Tab: section · Enter: send · Esc: cancel ".clone()
-            },
-            SubmitTab.State => " Tab: section · ↑↓: action · Enter: send · Esc: cancel ".clone(),
-            SubmitTab.Comment => " Tab: section · Enter: send · Ctrl-j: newline · Esc: cancel ".clone(),
+            SubmitTab.Summary => " Tab: focus · ↑↓: scroll · Ctrl-s: send · Esc: cancel ".clone(),
+            SubmitTab.Comment => " Tab: focus · Enter: newline · Ctrl-s: send · Esc: cancel ".clone(),
+            SubmitTab.State => " Tab: focus · ↑↓: state · Ctrl-s: send · Esc: cancel ".clone(),
         }
-    } else if summary_max > 0u64 {
-        " ↑↓ scroll · Enter: send · Esc: cancel ".clone()
     } else {
-        " Enter: send · Esc: cancel ".clone()
+        " ↑↓: scroll · Ctrl-s: send · Esc: cancel ".clone()
     }
     paint_float_window(mut g, win, title, hint, pal)
+    let border = make_style(pal.panel_border, pal.panel_bg, terminal.ATTR_BOLD)
     let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
-    let muted = make_style(pal.muted, pal.panel_bg, terminal.ATTR_NONE)
+    let header_normal = make_style(pal.fg, pal.panel_bg, terminal.ATTR_BOLD)
     let selected = make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
-    if multi {
-        paint_tab_row(mut g, win, plan.tab, pal)
+    if right_w > 0u64 && win.rows > 0u64 {
+        for yy in win.y0 + 1u64..win.y0 + win.h - 1u64 {
+            let _ = terminal.put_str(mut g, divider_x, yy, "│", border)
+        }
     }
-    let content_start: u64 = tabs_rows
-    match plan.tab {
-        SubmitTab.Summary => {
-            let scroll: u64 = if plan.scroll > summary_max { summary_max } else { plan.scroll }
-            for k in 0..view_h {
-                let idx: u64 = scroll + k
-                if idx >= lines.len() { break }
-                paint_window_row(mut g, win, content_start + k, lines[idx].clone(), panel)
+    // Left: Summary full height.
+    let left_focus: bool = plan.tab is SubmitTab.Summary || !multi
+    paint_at_row(mut g, left_x, win.y0 + 1u64, left_w, tile_header("Summary", left_w), if left_focus { selected } else { header_normal })
+    let lines: Vec<str> = submit_summary_lines(plan, left_w)
+    let view_h: u64 = if win.rows > 1u64 { win.rows - 1u64 } else { 1u64 }
+    let summary_max: u64 = if lines.len() > view_h { lines.len() - view_h } else { 0u64 }
+    let scroll: u64 = if plan.scroll > summary_max { summary_max } else { plan.scroll }
+    if win.rows > 1u64 {
+        for k in 0..view_h {
+            let idx: u64 = scroll + k
+            if idx >= lines.len() { break }
+            paint_at_row(mut g, left_x, win.y0 + 2u64 + k, left_w, lines[idx].clone(), panel)
+        }
+    }
+    if !multi || right_w == 0u64 {
+        if plan.confirm { paint_confirm_popup(mut g, plan, pal) }
+        return
+    }
+    // Top right: Review state radio buttons.
+    let state_focus: bool = plan.tab is SubmitTab.State
+    paint_at_row(mut g, right_x, win.y0 + 1u64, right_w, tile_header("Review state", right_w), if state_focus { selected } else { header_normal })
+    let options: [(ReviewState, str); 3] = [
+        (ReviewState.Comment, "Comment"),
+        (ReviewState.Approve, "Approve"),
+        (ReviewState.RequestChanges, "Request changes"),
+    ]
+    let opt_idx: u64 = 0u64
+    for (st, label) in options {
+        let row: u64 = 1u64 + opt_idx
+        if row < win.rows {
+            let is_cur: bool = st == plan.state
+            let mark: str = if is_cur { "●".clone() } else { "○".clone() }
+            let style: terminal.Style = if is_cur && state_focus {
+                selected
+            } else if is_cur {
+                make_style(pal.fg, pal.panel_bg, terminal.ATTR_BOLD)
+            } else {
+                panel
             }
-        },
-        SubmitTab.State => {
-            paint_window_row(mut g, win, content_start, "Choose the review action:", muted)
-            let options: [(ReviewState, str, str); 3] = [
-                (ReviewState.Comment, "Comment".clone(), "inline comments only".clone()),
-                (ReviewState.Approve, "Approve".clone(), "approve the PR/MR".clone()),
-                (ReviewState.RequestChanges, "Request changes".clone(), "request changes".clone()),
-            ]
-            let idx: u64 = 0u64
-            for (st, label, desc) in options {
-                if content_start + 1u64 + idx >= win.rows { break }
-                let cur_state: ReviewState = plan.state
-                let mark: str = if st == cur_state { "●".clone() } else { "○".clone() }
-                let style: terminal.Style = if st == cur_state { selected } else { panel }
-                paint_window_row(mut g, win, content_start + 1u64 + idx, " ${mark} ${label}  — ${desc}", style)
-                idx += 1u64
-            }
-        },
-        SubmitTab.Comment => {
-            let chunks: Vec<ChunkLine> = wrap_chunks(plan.body.text(), win.inner, win.inner, plan.body.caret())
+            paint_at_row(mut g, right_x, win.y0 + 1u64 + row, right_w, " (${mark}) ${label}", style)
+        }
+        opt_idx += 1u64
+    }
+    if win.rows > 5u64 {
+        let sep_y: u64 = win.y0 + 1u64 + 4u64
+        paint_at_row(mut g, right_x, sep_y, right_w, repeat_text("─", right_w), border)
+        let comment_focus: bool = plan.tab is SubmitTab.Comment
+        paint_at_row(mut g, right_x, win.y0 + 1u64 + 5u64, right_w, tile_header("Review comment", right_w), if comment_focus { selected } else { header_normal })
+        let comment_rows: u64 = if win.rows > 6u64 { win.rows - 6u64 } else { 0u64 }
+        if comment_rows > 0u64 {
+            let chunks: Vec<ChunkLine> = wrap_chunks(plan.body.text(), right_w, right_w, plan.body.caret())
             let caret_idx: u64 = 0u64
             for i in 0..chunks.len() {
                 if chunks[i].caret_col != NO_ROW { caret_idx = i; break }
             }
-            let max_scroll: u64 = if chunks.len() > view_h { chunks.len() - view_h } else { 0u64 }
-            let scroll: u64 = plan.comment_scroll
-            if caret_idx < scroll { scroll = caret_idx }
-            if caret_idx >= scroll + view_h { scroll = caret_idx + 1u64 - view_h }
-            if scroll > max_scroll { scroll = max_scroll }
-            for k in 0..view_h {
-                let idx: u64 = scroll + k
+            let max_scroll: u64 = if chunks.len() > comment_rows { chunks.len() - comment_rows } else { 0u64 }
+            let cscroll: u64 = plan.comment_scroll
+            if caret_idx < cscroll { cscroll = caret_idx }
+            if caret_idx >= cscroll + comment_rows { cscroll = caret_idx + 1u64 - comment_rows }
+            if cscroll > max_scroll { cscroll = max_scroll }
+            for k in 0..comment_rows {
+                let idx: u64 = cscroll + k
                 if idx >= chunks.len() { break }
                 let ch = chunks[idx]
-                let row: u64 = content_start + k
-                paint_window_row(mut g, win, row, ch.text.clone(), panel)
-                if ch.caret_col != NO_ROW {
-                    let cx: u64 = win.x0 + 1u64 + ch.caret_col
-                    if cx < win.x0 + win.w - 1u64 {
-                        let cell: str = cell_at(ch.text.clone(), ch.caret_col)
-                        let _ = terminal.put_str(mut g, cx, win.y0 + 1u64 + row, cell, reverse_style())
-                    }
+                let y: u64 = win.y0 + 1u64 + 6u64 + k
+                paint_at_row(mut g, right_x, y, right_w, ch.text.clone(), panel)
+                if ch.caret_col != NO_ROW && ch.caret_col < right_w {
+                    let cell: str = cell_at(ch.text.clone(), ch.caret_col)
+                    let _ = terminal.put_str(mut g, right_x + ch.caret_col, y, cell, reverse_style())
                 }
             }
-        },
+        }
     }
+    if plan.confirm { paint_confirm_popup(mut g, plan, pal) }
 }
 
 struct RangeHighlight {
