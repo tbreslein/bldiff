@@ -871,6 +871,52 @@ test "IPC show and next clear thread and range selection state" {
     assert ui.reanchor is .None
 }
 
+test "comment and composer ranges highlight matching diff rows" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "old line", old_no: 5u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "ctx", old_no: 6u64, new_no: 6u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "new line", old_no: 0u64, new_no: 7u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "next new", old_no: 0u64, new_no: 8u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.ts", row_start: 0u64, row_end: 5u64 }],
+        rows,
+    }
+    let state = StateData {
+        next_id: 2u64,
+        comments: [Comment {
+            id: 1u64, file: "a.ts", side: Side.New, start_line: 7u64, end_line: 8u64,
+            kind: Kind.Todo, body: "range", quote: ["new line".clone(), "next new".clone()], sealed: false,
+        }],
+    }
+    let ui = make_test_ui(".", ".", rv, state, [3u64])
+    assert active_range_highlight(ui) is .None
+    ui.cursor_comment = .Some(0u64)
+    let hr = active_range_highlight(ui) ?? { assert false; RangeHighlight { file: "", side: Side.New, start_line: 0u64, end_line: 0u64 } }
+    assert hr.file == "a.ts" && hr.side is Side.New && hr.start_line == 7u64 && hr.end_line == 8u64
+    assert row_in_range_highlight(ui, 3u64, hr) && row_in_range_highlight(ui, 4u64, hr)
+    assert !row_in_range_highlight(ui, 2u64, hr) && !row_in_range_highlight(ui, 1u64, hr)
+    // Stale comments do not highlight unrelated live rows.
+    ui.comment_rows = [NO_ROW]
+    assert active_range_highlight(ui) is .None
+
+    // A composer keeps its target range highlighted while typing.
+    ui.comment_rows = [3u64]
+    ui.cursor_comment = .None
+    ui.input = .Some(Composer {
+        kind: Kind.Todo, row: 1u64, file: "a.ts", side: Side.Old, start_line: 5u64, end_line: 5u64,
+        quote: ["old line".clone()], text: tui.TextInputState.multiline(), edit_id: .None, forge_action: .None,
+    })
+    let cr = active_range_highlight(ui) ?? { assert false; RangeHighlight { file: "", side: Side.New, start_line: 0u64, end_line: 0u64 } }
+    assert cr.side is Side.Old && cr.start_line == 5u64 && cr.end_line == 5u64
+    assert row_in_range_highlight(ui, 1u64, cr) && !row_in_range_highlight(ui, 3u64, cr)
+    // Explicit visual range still owns range highlighting.
+    ui.visual = .Some(1u64)
+    assert active_range_highlight(ui) is .None
+}
+
 test "thread relocation anchors by file/side/lines and ranges cannot span files" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
     let rows: Vec<Row> = [

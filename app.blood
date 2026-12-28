@@ -2703,6 +2703,60 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     let _ = terminal.put_str(mut g, x0, y0 + box_h - 1u64, bottom, border)
 }
 
+struct RangeHighlight {
+    file: str
+    side: Side
+    start_line: u64
+    end_line: u64
+}
+
+fn active_range_highlight(ui: Ui) -> Option<RangeHighlight> {
+    if ui.visual is .Some(_) { return .None }
+    if ui.input is .Some(cp) {
+        if cp.start_line == 0u64 { return .None }
+        return .Some(RangeHighlight {
+            file: cp.file.clone(),
+            side: cp.side,
+            start_line: cp.start_line,
+            end_line: cp.end_line,
+        })
+    }
+    let sel: u64 = ui.cursor_comment ?? NO_ROW
+    if sel != NO_ROW && sel < ui.state.comments.len() && sel < ui.comment_rows.len() && ui.comment_rows[sel] != NO_ROW {
+        let c = ui.state.comments[sel]
+        if c.start_line > 0u64 {
+            return .Some(RangeHighlight {
+                file: c.file.clone(),
+                side: c.side,
+                start_line: c.start_line,
+                end_line: c.end_line,
+            })
+        }
+    }
+    .None
+}
+
+fn row_in_range_highlight(ui: Ui, row: u64, hr: RangeHighlight) -> bool {
+    if row >= ui.review.rows.len() || hr.start_line == 0u64 { return false }
+    let r = ui.review.rows[row]
+    if r.file_index >= ui.review.files.len() { return false }
+    if ui.review.files[r.file_index].path != hr.file { return false }
+    let line: Option<u64> = match hr.side {
+        Side.Old => match r.kind {
+            RowKind.Del | RowKind.Ctx => if r.old_no > 0u64 { .Some(r.old_no) } else { .None },
+            _ => .None,
+        },
+        Side.New => match r.kind {
+            RowKind.Add | RowKind.Ctx => if r.new_no > 0u64 { .Some(r.new_no) } else { .None },
+            _ => .None,
+        },
+    }
+    match line {
+        .Some(ln) => ln >= hr.start_line && ln <= hr.end_line,
+        .None => false,
+    }
+}
+
 pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     terminal.clear(mut g)
     let w: u64 = g.cols
@@ -2712,6 +2766,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let picking: bool = ui.picker is .Some(_)
     let selected_comment: u64 = ui.cursor_comment ?? NO_ROW
     let selected_thread: u64 = ui.cursor_thread ?? NO_ROW
+    let active_range: Option<RangeHighlight> = active_range_highlight(ui)
     // Header.
     let head: str = if ui.dirty { "${ui.review.summary}   ● changed — r reload" } else { ui.review.summary.clone() }
     let head_style: terminal.Style = if picking {
@@ -2769,8 +2824,15 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             }
         } else {
             let base: terminal.Style = style_class(pal, ln.class)
+            let comment_or_composer_range: bool = match active_range {
+                .Some(hr) => ln.row != NO_ROW && row_in_range_highlight(ui, ln.row, hr),
+                .None => false,
+            }
             let style: terminal.Style = if picking {
                 muted_style(pal)
+            } else if comment_or_composer_range {
+                // Comment/composer range highlight: keep foreground, lift background.
+                make_style(base.fg, pal.range_bg, base.attr)
             } else if selected_comment == NO_ROW && selected_thread == NO_ROW && ln.row != NO_ROW && ln.row == ui.cursor {
                 make_style(base.fg, pal.cursor_bg, base.attr)
             } else if has_range && ln.row != NO_ROW && ln.row >= vis_lo && ln.row <= vis_hi {

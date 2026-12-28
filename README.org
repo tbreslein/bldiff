@@ -172,7 +172,8 @@ in a bottom =stale comments= section with their original location and quote;
 they are selectable, drafts among them can be edited/deleted or re-anchored
 with =A= to a live line/range (updating file, side, lines, quote, and semantic
 anchor), and =s= skips them (leaving them as drafts) while reporting how many
-were skipped. Clearing
+were skipped. Selecting a live comment box or composing a comment highlights
+its target line/range in =range_bg=. Clearing
 with =C= removes the branch's comment state (drafts and sealed history);
 sealed submissions under =submissions/= are immutable and kept. The command
 palette also has a =List configured keybinds= command (no default keybinding)

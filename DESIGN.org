@@ -408,6 +408,8 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   selected cursor row uses its line foreground on =cursor_bg= (in the
   example config =#3c3836=, a brighter cursorline); range select gives
   the other selected rows the line's own foreground on =range_bg=.
+  Selecting a live comment box or composing/editing a comment also
+  highlights that comment's file/side/line range on =range_bg=.
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
   the state color (green while editing, red for a drafted todo, blue for a

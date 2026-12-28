@@ -269,7 +269,10 @@ Known behavior / constraints:
   scope reload no longer claims a PR loaded; review-meta prompts abort on EOF;
   malformed scalar keybind values are ignored; `grammar remove c++` accepts
   known aliases; Tangled auth parses JSON via cursor; open composer clears
-  thread selection; branch docs and IPC socket tests added (79 tests).
+  thread selection; branch docs and IPC socket tests added (80 tests).
+- Range-highlight follow-up: selecting a live comment box or composing/editing
+  a comment highlights its file/side/line range with `range_bg`, alongside
+  the existing explicit visual-range highlight.
 
 ## Performance follow-ups (noted, not blocking correctness)
 
