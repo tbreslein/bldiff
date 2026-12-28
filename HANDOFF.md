@@ -271,6 +271,22 @@ Known behavior / constraints:
   known aliases; Tangled auth parses JSON via cursor; open composer clears
   thread selection; branch docs and IPC socket tests added (79 tests).
 
+## Performance follow-ups (noted, not blocking correctness)
+
+- Grammar enrichment still materializes/decodes the full tree-sitter node
+  stream (kind/field/text strings and a second C blob copy) per snapshot even
+  though only definitions are needed; interning strings, emitting fewer
+  nodes, or exposing a definition-only bridge path would cut memory/CPU.
+- `build_lines` still allocates/flattens every diff row and wraps comments/
+  threads for off-screen lines on each redraw, and a running grammar spinner
+  forces a redraw every 100 ms; consider caching built lines or a visible-
+  window/line cache while keeping spinner updates cheap.
+- `Assembler.add_file` still deep-clones each `Row` when copying a patch into
+  `Assembler.rows` (Blood's `for` loop borrows elements); a consuming vector
+  move/append would remove the duplicate row strings.
+- `run_wait` still re-enumerates/sorts all submission ids every 100 ms; a
+  cached max-id or timestamp could make long-lived waits cheaper.
+
 ## Next task: pick from the remaining backlog
 
 In rough priority order (details in DESIGN §9, §11, §12, §13):
