@@ -75,10 +75,13 @@ back to the built-in scanner and quote relocation. Unsupported file types,
 top-level lines, renamed/removed symbols, and ranges that span nodes fall back
 to quote relocation (see DESIGN §4).
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments
-cannot be edited (but can be deleted from the current view), Tangled CLI
-comments are top-level (no inline/threaded PR comments yet), and GitLab
-draft posting is not retry-idempotent after a midway failure.
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealing creates
+append-only submissions that are not yet session-tagged/retirable when
+comments are deleted or cleared, PR comments are not yet synced/reconciled
+with existing forge comments, sealed comments cannot be edited (but can be
+deleted from the current view), Tangled CLI comments are top-level (no
+inline/threaded PR comments yet), and GitLab draft posting is not
+retry-idempotent after a midway failure.
 
 * Requirements
 
@@ -480,6 +483,14 @@ dropped with warnings (shown in the summary and on the CLI as =bldiff:
 warning: ...=). If there is no pending submission yet, seal drafts with =s=
 first.
 
+*Known limitations:* submissions are append-only and not yet tagged by
+scope/PR session, and deleting comments (locally or on the PR) does not retire
+an already-sealed pending submission — the next =S= can post the oldest
+unsubmitted submission for that forge before a newer one. Existing PR comments
+are also not reconciled/synced with local comments yet (beyond =T= thread
+viewing and =R=/=E= replies/edits). The next work item is submission
+retirement + PR comment sync; see DESIGN §5/§9 and HANDOFF.md.
+
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
   chosen event (=COMMENT= / =APPROVE= / =REQUEST_CHANGES=), optional summary
@@ -529,7 +540,8 @@ Everything is local to the checkout, inside the worktree's git dir
   restored when bldiff starts on that branch;
 - =forge= — persisted forge choice (=gh=, =glab=, or =tangled=);
 - =submissions/<id>.json= — immutable submissions (JSON source of truth for
-  =wait --json= and later forge submission);
+  =wait --json= and later forge submission; not yet session-tagged/retirable
+  — pending retirement + PR sync is next);
 - =consumers/<name>.cursor= — last submission id handed to each consumer
   (=agent= today; =gh=, =glab=, =tangled= for forge submission).
 
