@@ -265,8 +265,9 @@ bldiff grammar remove python
   leading dots stripped, and extensionless files map by lowercase basename, so
   =Makefile=/=GNUmakefile= and =.bashrc=/=.bash_profile= match too.
 - Grammar plugins are compiled into shared libraries (only the generated
-  parser/scanner, ~tens of KB) with =$CC= (default =cc=; =$CXX= for C++).
-  bldiff itself vendors the tree-sitter C runtime and a small bridge; the
+  parser/scanner, ~tens of KB): =parser.c= is compiled as C and scanners as
+  C or C++ (=$CXX=, then linked into the shared plugin). bldiff itself
+  vendors the tree-sitter C runtime and a small bridge; the
   plugin is loaded when a review is loaded and returns a compact node stream.
   Loaded plugin handles are cached per process and reloaded if the plugin file
   changes on disk (size/mtime stamp).
@@ -491,7 +492,8 @@ scope loading against a temporary repository, semantic-anchor capture/relocation
 types, parse failures) with quote fallback, grammar manifest/install/remove,
 fixture plugin compile/parse/enrichment, corrupt/missing plugin fallback,
 missing compiler/source errors, source-only grammar auto-generation in a temp
-copy, plugin handle cache invalidation, configure source/path overrides and
+copy, C++ scanner fixture compile/parse, plugin handle cache invalidation,
+configure source/path overrides and
 tool paths, auto-install, ask-install prompt selection, treesitter enabled toggle,
 wrapping/caret placement, search and navigation prefixes,
 comment-box selection, draft edit/delete/clear, stale-comment visibility,

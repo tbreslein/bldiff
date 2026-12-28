@@ -556,6 +556,31 @@ priv fn build_one_grammar(
     result
 }
 
+priv fn compile_grammar_object(compiler: str, src_dir: str, source_file: str, obj_path: str, name: str, is_cxx: bool) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
+    let argv: Vec<str> = [compiler.clone(), "-O2".clone(), "-fPIC".clone(), "-c".clone()]
+    argv.push("-I")
+    argv.push(src_dir.clone())
+    argv.push(source_file.clone())
+    argv.push("-o")
+    argv.push(obj_path.clone())
+    let run = grammar_run_cmd("", argv)
+    if run.missing {
+        if is_cxx {
+            return (false, "C++ compiler '${compiler}' not found — install Clang/G++ or set $$CXX / [treesitter] cxx")
+        }
+        return (false, "compiler '${compiler}' not found — install Clang/GCC or set $$CC / [treesitter] cc")
+    }
+    if !run.ok {
+        let _ = try { std.sys.Fs.remove(obj_path)? } catch { _ => () }
+        let detail = first_error_line(run)
+        if detail.len() > 0u64 {
+            return (false, "compiling grammar '${name}' failed: ${detail}")
+        }
+        return (false, "compiling grammar '${name}' failed")
+    }
+    (true, "")
+}
+
 priv fn build_one_grammar_ready(
     work_dir: str,
     entry: TsGrammarEntry,
@@ -581,31 +606,55 @@ priv fn build_one_grammar_ready(
         scanner = scanner_cpp
         is_cpp = true
     }
-    let compiler: str = if is_cpp { grammar_cxx_cmd(tools.clone()) } else { grammar_cc_cmd(tools.clone()) }
+    let c_compiler: str = grammar_cc_cmd(tools.clone())
+    let scanner_compiler: str = if is_cpp { grammar_cxx_cmd(tools.clone()) } else { c_compiler.clone() }
+    let link_compiler: str = if is_cpp { scanner_compiler.clone() } else { c_compiler.clone() }
     let cache_dir = grammar_dir(cache_root.clone(), name.clone())
     let made: bool = try { std.sys.Fs.make_dir_all(cache_dir)?; true } catch { _ => false }
     if !made { return (false, "could not create grammar cache directory '${cache_dir}'") }
     let out_path = grammar_plugin_path(cache_root.clone(), name.clone())
     let tmp_out = "${out_path}.tmp"
-    let argv: Vec<str> = [compiler.clone(), "-O2".clone(), "-fPIC".clone(), "-shared".clone()]
-    argv.push("-I")
-    argv.push(src_dir.clone())
-    argv.push(parser_c.clone())
-    if scanner.len() > 0u64 { argv.push(scanner.clone()) }
+    let parser_obj = "${out_path}.parser.o"
+    let scanner_obj = "${out_path}.scanner.o"
+    let _ = try { std.sys.Fs.remove(tmp_out.clone())? } catch { _ => () }
+    let pc = compile_grammar_object(c_compiler.clone(), src_dir.clone(), parser_c.clone(), parser_obj.clone(), name.clone(), false)
+    let (parser_ok, parser_err) = pc
+    if !parser_ok { return (false, parser_err) }
+    let scanner_obj_path: str = ""
+    if scanner.len() > 0u64 {
+        scanner_obj_path = scanner_obj.clone()
+        let sc = compile_grammar_object(scanner_compiler.clone(), src_dir.clone(), scanner.clone(), scanner_obj.clone(), name.clone(), is_cpp)
+        let (scanner_ok, scanner_err) = sc
+        if !scanner_ok {
+            let _ = try { std.sys.Fs.remove(parser_obj.clone())? } catch { _ => () }
+            return (false, scanner_err)
+        }
+    }
+    let argv: Vec<str> = [link_compiler.clone(), "-O2".clone(), "-fPIC".clone(), "-shared".clone(), parser_obj.clone()]
+    if scanner_obj_path.len() > 0u64 { argv.push(scanner_obj_path.clone()) }
     argv.push("-o")
     argv.push(tmp_out.clone())
     let run = grammar_run_cmd("", argv)
     if run.missing {
-        return (false, "compiler '${compiler}' not found — install Clang/GCC or set $$CC")
+        let _ = try { std.sys.Fs.remove(parser_obj.clone())? } catch { _ => () }
+        if scanner_obj_path.len() > 0u64 { let _ = try { std.sys.Fs.remove(scanner_obj_path)? } catch { _ => () } }
+        if is_cpp {
+            return (false, "C++ compiler '${link_compiler}' not found — install Clang/G++ or set $$CXX / [treesitter] cxx")
+        }
+        return (false, "compiler '${link_compiler}' not found — install Clang/GCC or set $$CC / [treesitter] cc")
     }
     if !run.ok {
         let _ = try { std.sys.Fs.remove(tmp_out)? } catch { _ => () }
+        let _ = try { std.sys.Fs.remove(parser_obj.clone())? } catch { _ => () }
+        if scanner_obj_path.len() > 0u64 { let _ = try { std.sys.Fs.remove(scanner_obj_path)? } catch { _ => () } }
         let detail = first_error_line(run)
         if detail.len() > 0u64 {
             return (false, "compiling grammar '${name}' failed: ${detail}")
         }
         return (false, "compiling grammar '${name}' failed")
     }
+    let _ = try { std.sys.Fs.remove(parser_obj)? } catch { _ => () }
+    if scanner_obj_path.len() > 0u64 { let _ = try { std.sys.Fs.remove(scanner_obj_path)? } catch { _ => () } }
     let renamed: bool = try { std.sys.Fs.rename(tmp_out, out_path)?; true } catch { _ => false }
     if !renamed {
         let tmp_cleanup = grammar_plugin_path(cache_root.clone(), name.clone())

@@ -75,6 +75,10 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   (`grammar.js`, `tree-sitter.json`, generated `src/parser.c`, headers) used by
   `grammar_tests.blood` to compile a real plugin offline; no tree-sitter CLI
   needed for tests.
+- `tests/fixtures/mini-cpp-grammar/` — tiny tree-sitter grammar with an
+  external C++ `src/scanner.cpp` (generated `src/parser.c`/headers committed)
+  used to test C/C++ separate compilation, linking, and scanner participation;
+  install compiles parser.c as C and scanner.cpp as C++ before linking.
 - `repo.blood` + `repo_tests.blood` — `Review` has `contexts: Vec<FileContext>
   = []`; `Assembler` builds contexts for every non-binary changed file with an
   extension (heuristic defs for supported extensions only); `load_review` needs
@@ -150,7 +154,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 70 tests, all pass
+blood test           # 71 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -201,8 +205,9 @@ Known behavior / constraints:
   status changes, sync install/update completion, and deferred startup auto
   with ask-prompt suppression. Re-anchoring tests cover row/range updates,
   persisted semantic anchors, cancel, blocked commands, and live/sealed
-  refusal; grammar tests cover source-only auto-generation in a temp copy and
-  plugin cache invalidation on a changed/corrupt plugin file.
+  refusal; grammar tests cover source-only auto-generation in a temp copy,
+  C++ scanner fixture compile/parse (including configured CXX missing path),
+  and plugin cache invalidation on a changed/corrupt plugin file.
 - Background grammar progress needs a real TTY to exercise end-to-end; tests
   cover queueing/spinner/headless execution and CLI `grammar auto` was checked
   directly. The child invocation relies on `std.sys.Process.self_path()`, so
@@ -223,7 +228,9 @@ Known behavior / constraints:
 - Grammar follow-up: source-only grammars with `grammar.js` auto-run
   `tree-sitter generate` in a temp copy via `[treesitter] tree_sitter`/PATH;
   plugin handles in `ffi/ts_shim.c` are cached by path/symbol + file stamp so
-  repeated parses avoid `dlopen`/`dlclose` while changed plugin files reload.
+  repeated parses avoid `dlopen`/`dlclose` while changed plugin files reload;
+  C++ scanner fixture/test covers separate C parser/C++ scanner compile and
+  link (and caught clang++ rejecting parser.c when compiled as C++).
 
 ## Next task: pick from the remaining backlog
 
@@ -234,9 +241,9 @@ In rough priority order (details in DESIGN §9, §11, §12, §13):
 2. Forge refinements: retry-idempotent GitLab posting, thread resolve/unresolve,
    choosing among multiple own comments in a thread, richer Tangled support if
    its CLI/API exposes inline/threaded comments.
-3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, C++
-   scanner fixture/testing, more built-in known grammars/tags, and tree-sitter
-   syntax highlighting/structural movement using the same bridge/node stream.
+3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
+   built-in known grammars/tags, and tree-sitter syntax highlighting/structural
+   movement using the same bridge/node stream.
 4. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
    collapsible files/hunks; review-progress sidebar with hunk/file reviewed
    marks; sticky file context in header; read-only LSP last.

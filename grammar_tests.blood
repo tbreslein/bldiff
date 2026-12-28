@@ -210,6 +210,40 @@ priv fn grammar_copy_text(from: str, to: str) needs { std.sys.Fs } {
     assert wrote
 }
 
+test "C++ scanner grammar compiles and scanner participates in parsing" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-cpp")?
+        defer t.close_quiet()
+        let cache = std.path.join(t.path(), "cache")
+        let outcome = grammar_install_dir("tests/fixtures/mini-cpp-grammar", cache.clone(), "fixture-cpp")
+        assert outcome.ok && outcome.installed == ["minicpp".clone()]
+        let plugin = grammar_plugin_path(cache.clone(), "minicpp".clone())
+        assert try { std.sys.Fs.exists(plugin.clone())? } catch { _ => false }
+
+        // The external scanner (a C++ scanner.cpp) must supply the `bang` token.
+        let parsed = parse_with_plugin(plugin.clone(), "tree_sitter_minicpp".clone(), "fn !add {\n}\n")
+        assert parsed.ok && !parsed.has_error
+        let defs = extract_definitions("minicpp".clone(), parsed.nodes)
+        assert defs.len() == 1u64 && defs[0].kind == "function" && defs[0].name == "add"
+        let missing_bang = parse_with_plugin(plugin.clone(), "tree_sitter_minicpp".clone(), "fn add {\n}\n")
+        assert missing_bang.ok && missing_bang.has_error
+        assert extract_definitions("minicpp".clone(), missing_bang.nodes).len() == 0u64
+
+        // C++ scanners use the configured C++ compiler path, not the C compiler.
+        let bad_settings = GrammarSettings {
+            cxx: std.path.join(t.path(), "no-such-cxx"),
+            sources: [GrammarSourceConfig {
+                name: "minicpp".clone(),
+                source: "tests/fixtures/mini-cpp-grammar".clone(),
+                path: ".".clone(),
+                file_types: ["minicpp".clone()],
+            }],
+        }
+        let bad = grammar_install_with("minicpp".clone(), std.path.join(t.path(), "cache-bad"), bad_settings)
+        assert !bad.ok && bad.error.contains("no-such-cxx")
+    }
+}
+
 test "configured grammar source/path, auto_install, tool overrides, and prompt selection" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-grammar-cfg")?

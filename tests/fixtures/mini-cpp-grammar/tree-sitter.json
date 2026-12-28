@@ -1,0 +1,18 @@
+{
+  "grammars": [
+    {
+      "name": "minicpp",
+      "camelcase": "Minicpp",
+      "scope": "source.minicpp",
+      "path": ".",
+      "file-types": [
+        "minicpp"
+      ]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tiny C++-scanner fixture grammar for bldiff tests"
+  }
+}

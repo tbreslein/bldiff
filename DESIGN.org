@@ -187,9 +187,10 @@ The quote-backed anchor now carries optional additive semantic metadata:
     runtime dependency). The shim exposes a tiny C ABI to Blood; Blood does
     not use =@indirect= or =dlopen= directly.
   - A grammar plugin is just the grammar's generated =src/parser.c= (+
-    optional =src/scanner.c= / C++ scanner) compiled as a shared library; the
-    plugin exports the normal =tree_sitter_<name>()= symbol and needs no
-    tree-sitter runtime linked into it.
+    optional =src/scanner.c= / C++ scanner) compiled as a shared library;
+    parser.c is compiled as C, C/C++ scanners separately, then linked into
+    the plugin. The plugin exports the normal =tree_sitter_<name>()= symbol
+    and needs no tree-sitter runtime linked into it.
   - =bldiff grammar install <name|dir>= builds a local directory or clones a
     pinned known grammar: code =typescript= [also =tsx=], =javascript=,
     =python=, =rust=, =go=, =c=, =cpp= (=c++=/=cxx=), =blood=, =bash=, =zsh=,
