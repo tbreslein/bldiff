@@ -434,7 +434,7 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 - *Unified submit widget*: GitHub/GitLab submissions use one master-stack
   floating window: =Summary= left full-height, =Review state= radio buttons
   top right, =Review comment= multiline composer bottom right. =Tab= /
-  =Shift-Tab= cycles focus (Summary -> Review comment -> Review state);
+  =Shift-Tab= cycles focus (Summary -> Review state -> Review comment);
   =Ctrl-s= opens a small confirmation popup (=Enter= confirms, =Esc= goes
   back); =Enter= in the comment pane inserts a newline; =Ctrl-o= opens
   =$EDITOR=. Choosing a state only changes the radio selection. The header

@@ -182,7 +182,7 @@ The loop:
 | =S= | submit pending PR comments to the configured PR/MR (floating summary/action/comment widget; background spinner) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
 | =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
-| =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review comment → Review state (all three tiles stay visible) |
+| =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review state → Review comment (all three tiles stay visible) |
 | =Ctrl-s= in the submit widget | open the small send-confirmation popup (=Enter= confirms, =Esc= goes back) |
 | in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
@@ -469,7 +469,7 @@ run as background commands with a footer spinner/status. One master-stack
 floating window shows =Summary= on the left (full height), =Review state= as
 radio buttons (=Comment=, =Approve=, =Request changes=) on the top right,
 and the =Review comment= multiline composer on the bottom right. =Tab= /
-=Shift-Tab= cycles focus between the three panes (comment before state);
+=Shift-Tab= cycles focus Summary → Review state → Review comment;
 =Ctrl-s= opens a small confirmation popup and =Enter= in that popup sends the
 review. In the comment pane =Enter= inserts a newline, =Ctrl-o= opens
 =$EDITOR=, and the usual readline editing keys work. =Esc= backs out of the

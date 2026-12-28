@@ -2323,9 +2323,9 @@ fn handle_submit_widget(mut ui: Ui, code: u32, mods: u8, kind: u8) {
     if code == terminal.KEY_TAB && multi {
         let shift: bool = (mods & terminal.MOD_SHIFT) != 0u8
         let next: SubmitTab = match plan.tab {
-            SubmitTab.Summary => if shift { SubmitTab.State } else { SubmitTab.Comment },
-            SubmitTab.Comment => if shift { SubmitTab.Summary } else { SubmitTab.State },
-            SubmitTab.State => if shift { SubmitTab.Comment } else { SubmitTab.Summary },
+            SubmitTab.Summary => if shift { SubmitTab.Comment } else { SubmitTab.State },
+            SubmitTab.State => if shift { SubmitTab.Summary } else { SubmitTab.Comment },
+            SubmitTab.Comment => if shift { SubmitTab.State } else { SubmitTab.Summary },
         }
         plan.tab = next
         ui.submit_plan = .Some(plan)

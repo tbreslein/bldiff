@@ -310,7 +310,16 @@ Known behavior / constraints:
   `[todo]`/`[ask]` (payload `[question]`) stay agent-local with warnings.
   UI labels explain roles; sealed comments still reject edits but `x`
   removes them from the active state view (submission files immutable).
-  89 tests pass.
+- Master-stack review window: Summary left full-height, Review state radio
+  buttons top right, Review comment composer bottom right; Tab/Shift-Tab
+  focus Summary -> Review state -> Review comment; Ctrl-s opens a small
+  confirmation popup (Enter confirms, Esc back); Enter in comment inserts a
+  newline; inactive panes use visible bold foreground (not muted).
+- Follow-up for PR comment sync: submissions are append-only and
+  `next_pending` picks the oldest unsealed-for-that-forge submission; deleting
+  local/PR comments does not retire pending sealed submissions, so an older
+  pending submission can be posted before a newer one. Session-scoped
+  submissions/sync should address this. 89 tests pass.
 
 ## Performance follow-ups (noted, not blocking correctness)
 
