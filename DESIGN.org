@@ -97,8 +97,8 @@ head side adds. First pick is base, second is head.
 
 ** Picker
 
-~d~ opens a scope picker listing the eight modes; modes that need refs open
-a fuzzy picker.
+~d~ opens a scope picker listing the eleven scopes (eight diff modes plus the
+three PR scopes); modes that need refs open a fuzzy picker.
 
 - Fuzzy matching uses the compiler-bundled =pkg/fuzzy= and =pkg/tui= (~tui.fuzzy_score=, =tui.filter_commands=, =CommandSpec=) — no extra dependency.
 - *Commit picker*: newest first; each row shows short hash, subject,
@@ -274,7 +274,8 @@ in v1). JSON is the source of truth; markdown is a rendering of it.
 - =Submission=: =id=, =branch= ("" when detached), =base=, =head=,
   =head_short= (labels for the snapshot), =comments=.
 - =Comment=: =id=, =file=, =side= ("New" | "Old"), =start_line=, =end_line=,
-  =kind= ("Todo" | "Question"), =body=, =quote= (=Vec<str>=), =sealed=.
+  =kind= ("Todo" | "Question" | "Comment"), =body=, =quote= (=Vec<str>=), =sealed=,
+  and additive optional =anchor= (=SemanticAnchor=, omitted when absent).
 - The snapshot lives on the submission, not on each comment. On disk:
   =<git-dir>/bldiff/submissions/<6-digit id>.json= and per-branch state at
   =<git-dir>/bldiff/branches/<branch-key>.json= (=next_id=, =comments=).
@@ -693,7 +694,7 @@ Built in Blood 0.0.25 alongside this document.
 | =store.blood= | =.git/bldiff/= layout: branch-keyed drafts, =submissions/<id>.json=, =consumers/<name>.cursor= |
 | =ipc.blood= | =$TMPDIR/bldiff/<fnv(git-dir)>.sock=, nonblocking listener, one-line commands |
 | =app.blood= | =Ui= state, =Palette= defaults, keybind dispatch, pickers, command palette, =wrap_chunks=, =build_lines=, =paint= (=terminal.Grid= via the =pkg/tui= runtime) |
-| =config.blood= | =bldiff.toml= discovery, =[colors]= and =[keys]= parsing, =color_keys()=, =load_config()= |
+| =config.blood= | =bldiff.toml= discovery, =[colors]=/[keys]=/[ui]=/[treesitter]=/[grammars.*]= parsing, =color_keys()=, =load_config()= |
 | =keys.blood= | command registry, default keymap, key-token parsing/matching, config chains |
 | =input.blood= | readline keymap layer, word classes, kill ring, yank/yank-pop |
 | =editor.blood= | =$EDITOR= selection, argv splitting, inherited-stdio launch, temp-file body roundtrip |
@@ -704,7 +705,7 @@ Built in Blood 0.0.25 alongside this document.
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear branch state, =s= send, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
-- *Pickers*: =d= opens the floating picker with the eight scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds, grammar install) goes through =open_picker= / =paint_picker=.
+- *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then =origin/*= remotes; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds, grammar install) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, =A= re-anchors a stale draft to a live row/range, sealed comments are immutable, and =C C= clears the branch state file. =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
 - *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =update [name...]=, =list=, =remove <name>=, =doctor=. =update= rebuilds installed grammars from current config source/path/ref, else current builtin pin, else recorded =meta.json= origin/repo/path/ref; local paths recompile working tree, branch refs pull latest, pinned tags rebuild same tag; failed compile keeps old plugin/meta. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + parser files, and source-only dirs with =grammar.js= auto-run =tree-sitter generate= in a temp copy when the CLI is available. Configured =[treesitter]= (=enabled= default true, =auto_install=, =auto_update= default =[]= off / ="all_installed"= / list, =ask_install= default false, =git=/=tree_sitter=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs, and loaded plugin handles are cached by path/symbol + file stamp so repeated parses avoid =dlopen= while updated plugins reload. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-update (configured installed names or all installed) runs before auto-install in a background startup job shown with the TUI spinner; ask-install shows a yes/no picker for configured missing grammars when a review file needs them (suppressed while a grammar job is running). Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=/=tree-sitter=; TUI needs none of them at runtime.
@@ -720,7 +721,7 @@ Built in Blood 0.0.25 alongside this document.
 - Sealed comments are immutable; there is no retraction/editing path for a sealed submission.
 - Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet. Editor suspend/reopen is verified manually (the helper argv/process/temp-file path is tested with a fake editor; the host close/reopen itself needs a real terminal).
 - =package.lock= pins tag =v0.0.25= (commit =427981f4d5a53da52eaa1f70b75170bd23c2de46=); =blood pkg fetch= verified the pinned tree hashes on the networked checkout.
-- Config is a TOML subset (flat =[colors]=, =[keys]=, and =[ui]= tables, see §14); other settings and the full TOML surface can move to bundled =pkg/toml= when they grow.
+- Config is a TOML subset (flat =[colors]=, =[keys]=, =[ui]=, =[treesitter]=, and =[grammars.<name>]= tables, see §14); other settings and the full TOML surface can move to bundled =pkg/toml= when they grow.
 
 * 13. Later exploration (ideas, not yet designed)
 
@@ -755,10 +756,10 @@ Built in Blood 0.0.25 alongside this document.
   cannot drift from the schema.
 - *Format*: a TOML subset today — =[colors]= (=key = "value"=), =[keys]=
   (="sequence" = ["command", ...]=), =[ui]= (=reply_indent = N=),
-  =[treesitter]= (=enabled=, =auto_install=, =ask_install=, =git=, =cc=,
-  =cxx=), and =[grammars.<name>]= (=source=, =path=, =ref=, =types=) tables
-  (=#= comments allowed). Unknown sections and keys are ignored so the file
-  can grow.
+  =[treesitter]= (=enabled=, =auto_install=, =auto_update=, =ask_install=,
+  =git=, =tree_sitter=, =cc=, =cxx=), and =[grammars.<name>]= (=source=,
+  =path=, =ref=, =types=) tables (=#= comments allowed). Unknown sections
+  and keys are ignored so the file can grow.
 - *Values*: hex ="#RRGGBB"=, ANSI names =black red green yellow blue magenta
   cyan white= and =bright-*= variants (=grey=/=gray= = =bright-black=),
   ="default"=, or an index string ("0"–"15" ANSI, "16"–"255" palette).

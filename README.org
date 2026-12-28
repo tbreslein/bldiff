@@ -389,7 +389,7 @@ cxx = ""                    # C++ compiler for C++ scanners
 [grammars.python]
 source = "https://github.com/tree-sitter/tree-sitter-python.git"  # or local path
 path = "."                  # grammar subdirectory inside repo/source
-ref = "v0.23.6"             # tag/branch/commit (optional)
+ref = "v0.23.6"             # tag or branch (optional)
 types = ["py"]              # optional prompt/extension mapping override
 #+end_src
 

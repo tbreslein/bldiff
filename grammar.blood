@@ -85,7 +85,6 @@ pub struct TsGrammarEntry {
     pub name: str = ""
     pub path: str = "."
     @std.Json(rename: "file-types") pub file_types: Vec<str> = []
-    @std.Json(rename: "content-regex") pub content_regex: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -229,7 +228,6 @@ priv fn manifest_entry(
         name: name.clone(),
         path: entry_path,
         file_types: types,
-        content_regex: .None,
     })
 }
 
@@ -332,10 +330,10 @@ priv fn join_lines(lines: Vec<str>) -> str {
     out
 }
 
-priv fn grammar_defs(plugin: str, symbol: str, lang: str, src: str) -> Option<Vec<Definition>> needs { TsPluginSys } {
+priv fn grammar_defs(plugin: str, symbol: str, src: str) -> Option<Vec<Definition>> needs { TsPluginSys } {
     let res = parse_with_plugin(plugin, symbol, src)
     if !res.ok || res.has_error { return .None }
-    .Some(extract_definitions(lang, res.nodes))
+    .Some(extract_definitions(res.nodes))
 }
 
 /// Augments a loaded review's cached definitions with parsed definitions for any installed
@@ -350,7 +348,7 @@ pub fn enrich_review_grammars(mut rv: Review, root: str) needs { std.sys.Fs, TsP
         let .Some(g) = find_grammar_for_ext(grammars, ext.clone()) else { continue }
         let plugin = grammar_plugin_path(root, g.name.clone())
         if rv.contexts[i].old_lines.len() > 0u64 {
-            match grammar_defs(plugin.clone(), g.symbol.clone(), ext.clone(), join_lines(rv.contexts[i].old_lines.clone())) {
+            match grammar_defs(plugin.clone(), g.symbol.clone(), join_lines(rv.contexts[i].old_lines)) {
                 .Some(parsed) => {
                     let fallback = rv.contexts[i].old_defs.clone()
                     rv.contexts[i].old_defs = merge_defs(parsed, fallback)
@@ -359,7 +357,7 @@ pub fn enrich_review_grammars(mut rv: Review, root: str) needs { std.sys.Fs, TsP
             }
         }
         if rv.contexts[i].new_lines.len() > 0u64 {
-            match grammar_defs(plugin, g.symbol.clone(), ext, join_lines(rv.contexts[i].new_lines.clone())) {
+            match grammar_defs(plugin, g.symbol.clone(), join_lines(rv.contexts[i].new_lines)) {
                 .Some(parsed) => {
                     let fallback = rv.contexts[i].new_defs.clone()
                     rv.contexts[i].new_defs = merge_defs(parsed, fallback)
@@ -608,7 +606,6 @@ priv fn build_one_grammar_ready(
     }
     let c_compiler: str = grammar_cc_cmd(tools.clone())
     let scanner_compiler: str = if is_cpp { grammar_cxx_cmd(tools.clone()) } else { c_compiler.clone() }
-    let link_compiler: str = if is_cpp { scanner_compiler.clone() } else { c_compiler.clone() }
     let cache_dir = grammar_dir(cache_root.clone(), name.clone())
     let made: bool = try { std.sys.Fs.make_dir_all(cache_dir)?; true } catch { _ => false }
     if !made { return (false, "could not create grammar cache directory '${cache_dir}'") }
@@ -630,7 +627,7 @@ priv fn build_one_grammar_ready(
             return (false, scanner_err)
         }
     }
-    let argv: Vec<str> = [link_compiler.clone(), "-O2".clone(), "-fPIC".clone(), "-shared".clone(), parser_obj.clone()]
+    let argv: Vec<str> = [scanner_compiler.clone(), "-O2".clone(), "-fPIC".clone(), "-shared".clone(), parser_obj.clone()]
     if scanner_obj_path.len() > 0u64 { argv.push(scanner_obj_path.clone()) }
     argv.push("-o")
     argv.push(tmp_out.clone())
@@ -639,9 +636,9 @@ priv fn build_one_grammar_ready(
         let _ = try { std.sys.Fs.remove(parser_obj.clone())? } catch { _ => () }
         if scanner_obj_path.len() > 0u64 { let _ = try { std.sys.Fs.remove(scanner_obj_path)? } catch { _ => () } }
         if is_cpp {
-            return (false, "C++ compiler '${link_compiler}' not found — install Clang/G++ or set $$CXX / [treesitter] cxx")
+            return (false, "C++ compiler '${scanner_compiler}' not found — install Clang/G++ or set $$CXX / [treesitter] cxx")
         }
-        return (false, "compiler '${link_compiler}' not found — install Clang/GCC or set $$CC / [treesitter] cc")
+        return (false, "compiler '${scanner_compiler}' not found — install Clang/GCC or set $$CC / [treesitter] cc")
     }
     if !run.ok {
         let _ = try { std.sys.Fs.remove(tmp_out)? } catch { _ => () }
@@ -742,7 +739,14 @@ priv fn known_grammars() -> Vec<KnownGrammar> {
 }
 
 pub fn known_grammar_names() -> str {
-    "typescript, javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile, html, css, markdown, org, bash, zsh, fish, lua"
+    let out: str = ""
+    let i = 0u64
+    for k in known_grammars() {
+        if i > 0u64 { out.push(", ") }
+        out.push(k.name.clone())
+        i += 1u64
+    }
+    out
 }
 
 @derive(std.Eq, std.Show)
@@ -962,6 +966,35 @@ pub fn grammar_install_source_tools(name: str, src: GrammarSourceConfig, cache_r
     out
 }
 
+priv fn configured_source_for(settings: GrammarSettings, name: str) -> Option<GrammarSourceConfig> {
+    let known_opt = find_known(name.clone())
+    let canonical = match known_opt {
+        .Some(k) => k.name.clone(),
+        .None => name.clone(),
+    }
+    let raw_opt: Option<GrammarSourceConfig> = match settings.clone().source_for(canonical.clone()) {
+        .Some(s) => .Some(s),
+        .None => if canonical != name { settings.source_for(name.clone()) } else { .None },
+    }
+    let .Some(raw) = raw_opt else { return .None }
+    let src = raw.clone()
+    if src.source.len() == 0u64 {
+        match known_opt {
+            .Some(k) => {
+                src.source = k.repo.clone()
+                if src.ref_name.len() == 0u64 { src.ref_name = k.ref_name.clone() }
+            },
+            .None => (),
+        }
+    } else if src.ref_name.len() == 0u64 {
+        match known_opt {
+            .Some(k) => if src.source.trim() == k.repo.trim() { src.ref_name = k.ref_name.clone() },
+            .None => (),
+        }
+    }
+    .Some(src)
+}
+
 /// Installs using config overrides when present, else the built-in known table.
 pub fn grammar_install_with(arg: str, cache_root: str, settings: GrammarSettings) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let installed: Vec<str> = []
@@ -984,25 +1017,9 @@ pub fn grammar_install_with(arg: str, cache_root: str, settings: GrammarSettings
         .Some(k) => k.name.clone(),
         .None => arg.clone(),
     }
-    let src_opt = settings.source_for(canonical.clone())
-    if src_opt is .None && canonical != arg { src_opt = settings.source_for(arg.clone()) }
+    let src_opt = configured_source_for(settings.clone(), arg.clone())
     match src_opt {
-        .Some(src0) => {
-            let src = src0.clone()
-            if src.source.len() == 0u64 {
-                match known_opt {
-                    .Some(k) => {
-                        src.source = k.repo.clone()
-                        if src.ref_name.len() == 0u64 { src.ref_name = k.ref_name.clone() }
-                    },
-                    .None => (),
-                }
-            } else if src.ref_name.len() == 0u64 {
-                match known_opt {
-                    .Some(k) => if src.source.trim() == k.repo.trim() { src.ref_name = k.ref_name.clone() },
-                    .None => (),
-                }
-            }
+        .Some(src) => {
             let target_name = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
             let origin_key = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
             grammar_install_source_tools(target_name, src, cache_root, tools, "config".clone(), origin_key)
@@ -1025,30 +1042,22 @@ pub fn grammar_install(arg: str, cache_root: str) -> InstallOutcome needs { std.
     grammar_install_with(arg, cache_root, default_grammar_settings())
 }
 
-priv fn grammar_installed_for(settings: GrammarSettings, installed: [GrammarMeta], name: str) -> bool {
+priv fn installed_meta_for(installed: [GrammarMeta], name: str) -> Option<GrammarMeta> {
     let known = find_known(name.clone())
-    let canonical = match known {
-        .Some(k) => k.name.clone(),
+    let expected = match known {
+        .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
         .None => name.clone(),
     }
-    let expected_name = if canonical == "makefile" { "make".clone() } else { canonical.clone() }
     for g in installed {
-        if g.name == name || g.name == canonical || g.name == expected_name { return true }
+        if g.name == name || g.name == expected || g.origin_name == name { return .Some(g.clone()) }
     }
-    match settings.source_for(canonical.clone()) {
-        .Some(raw) => {
-            let src = raw.clone()
-            if src.source.len() == 0u64 {
-                match known {
-                    .Some(k) => { src.source = k.repo.clone(); if src.ref_name.len() == 0u64 { src.ref_name = k.ref_name.clone() } },
-                    .None => (),
-                }
-            } else if src.ref_name.len() == 0u64 {
-                match known {
-                    .Some(k) => if src.source.trim() == k.repo.trim() { src.ref_name = k.ref_name.clone() },
-                    .None => (),
-                }
-            }
+    .None
+}
+
+priv fn grammar_installed_for(settings: GrammarSettings, installed: [GrammarMeta], name: str) -> bool {
+    if installed_meta_for(installed, name.clone()) is .Some(_) { return true }
+    match configured_source_for(settings, name) {
+        .Some(src) => {
             let label = source_label_for(src)
             for g in installed {
                 if g.source == label { return true }
@@ -1059,11 +1068,15 @@ priv fn grammar_installed_for(settings: GrammarSettings, installed: [GrammarMeta
     }
 }
 
-/// Installs each configured `auto_install` grammar that is not already cached.
-/// Returns human-readable status/error messages (errors never abort the caller).
-pub fn auto_install_grammars(settings: GrammarSettings, cache_root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub struct AutoOutcome {
+    pub ok: bool,
+    pub messages: Vec<str>,
+}
+
+fn auto_install_outcome(settings: GrammarSettings, cache_root: str) -> AutoOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let msgs: Vec<str> = []
-    if !settings.enabled { return msgs }
+    let ok = true
+    if !settings.enabled { return AutoOutcome { ok, messages: msgs } }
     for name in settings.auto_install {
         let installed = installed_grammars(cache_root.clone())
         if grammar_installed_for(settings.clone(), installed, name.clone()) { continue }
@@ -1071,10 +1084,17 @@ pub fn auto_install_grammars(settings: GrammarSettings, cache_root: str) -> Vec<
         if outcome.ok {
             msgs.push("installed ${std.text.join(outcome.installed, ", ")}")
         } else {
+            ok = false
             msgs.push("grammar ${name}: ${outcome.error}")
         }
     }
-    msgs
+    AutoOutcome { ok, messages: msgs }
+}
+
+/// Installs each configured `auto_install` grammar that is not already cached.
+/// Returns human-readable status/error messages (errors never abort the caller).
+pub fn auto_install_grammars(settings: GrammarSettings, cache_root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    auto_install_outcome(settings, cache_root).messages
 }
 
 pub fn configured_source_types(src: GrammarSourceConfig) -> Vec<str> {
@@ -1185,36 +1205,51 @@ priv fn update_one(meta: GrammarMeta, cache_root: str, settings: GrammarSettings
 }
 
 priv fn installed_has_grammar(installed: [GrammarMeta], name: str) -> bool {
-    let known = find_known(name.clone())
-    let expected = match known {
-        .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
-        .None => name.clone(),
-    }
-    for g in installed {
-        if g.name == name || g.name == expected || g.origin_name == name { return true }
-    }
-    false
+    installed_meta_for(installed, name) is .Some(_)
 }
 
-/// Auto-update hook for `[treesitter] auto_update`: all installed grammars for
-/// `"all_installed"`, explicit installed names for a list, nothing for empty/default.
-/// Missing names in an explicit list are skipped (auto_install can add them).
-pub fn auto_update_grammars(settings: GrammarSettings, cache_root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+fn auto_update_outcome(settings: GrammarSettings, cache_root: str) -> AutoOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let msgs: Vec<str> = []
-    if !settings.enabled { return msgs }
-    if !settings.auto_update_all && settings.auto_update.len() == 0u64 { return msgs }
+    if !settings.enabled { return AutoOutcome { ok: true, messages: msgs } }
+    if !settings.auto_update_all && settings.auto_update.len() == 0u64 {
+        return AutoOutcome { ok: true, messages: msgs }
+    }
     let installed = installed_grammars(cache_root.clone())
     let requested: Vec<str> = []
     if !settings.auto_update_all {
         for name in settings.auto_update {
             if installed_has_grammar(installed, name.clone()) { requested.push(name.clone()) }
         }
-        if requested.len() == 0u64 { return msgs }
+        if requested.len() == 0u64 {
+            return AutoOutcome { ok: true, messages: msgs }
+        }
     }
     let outcome = grammar_update(settings, cache_root, requested)
     for line in outcome.updated { msgs.push(line.clone()) }
     for err in outcome.errors { msgs.push(err.clone()) }
-    msgs
+    AutoOutcome { ok: outcome.ok, messages: msgs }
+}
+
+/// Auto-update hook for `[treesitter] auto_update`: all installed grammars for
+/// `"all_installed"`, explicit installed names for a list, nothing for empty/default.
+/// Missing names in an explicit list are skipped (auto_install can add them).
+pub fn auto_update_grammars(settings: GrammarSettings, cache_root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    auto_update_outcome(settings, cache_root).messages
+}
+
+/// Runs startup auto-update then auto-install, preserving both messages and overall success.
+pub fn auto_grammars(settings: GrammarSettings, cache_root: str) -> AutoOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let msgs: Vec<str> = []
+    let ok = true
+    let upd = auto_update_outcome(settings.clone(), cache_root.clone())
+    if !upd.ok { ok = false }
+    for m in upd.messages { msgs.push(m.clone()) }
+    if settings.auto_install.len() > 0u64 {
+        let inst = auto_install_outcome(settings, cache_root)
+        if !inst.ok { ok = false }
+        for m in inst.messages { msgs.push(m.clone()) }
+    }
+    AutoOutcome { ok, messages: msgs }
 }
 
 /// Updates installed grammars (`requested` empty = all): rebuilds from the current config
@@ -1227,16 +1262,7 @@ pub fn grammar_update(settings: GrammarSettings, cache_root: str, requested: Vec
         for g in installed { targets.push(g.clone()) }
     } else {
         for name in requested {
-            let known = find_known(name.clone())
-            let expected = match known {
-                .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
-                .None => name.clone(),
-            }
-            let found: Option<GrammarMeta> = .None
-            for g in installed {
-                if g.name == name || g.name == expected { found = .Some(g.clone()); break }
-            }
-            match found {
+            match installed_meta_for(installed, name.clone()) {
                 .Some(meta) => targets.push(meta),
                 .None => errors.push("grammar '${name}' is not installed"),
             }
@@ -1266,7 +1292,12 @@ pub fn grammar_update(settings: GrammarSettings, cache_root: str, requested: Vec
 
 pub fn grammar_remove(cache_root: str, name: str) -> (bool, str) needs { std.sys.Fs } {
     if !valid_grammar_name(name.clone()) { return (false, "invalid grammar name '${name}'") }
-    let dir = grammar_dir(cache_root, name.clone())
+    let installed = installed_grammars(cache_root.clone())
+    let actual: str = match installed_meta_for(installed, name.clone()) {
+        .Some(g) => g.name.clone(),
+        .None => name.clone(),
+    }
+    let dir = grammar_dir(cache_root, actual)
     if !file_exists(dir.clone()) { return (false, "grammar '${name}' is not installed") }
     let removed: bool = try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }
     if !removed { return (false, "could not remove grammar '${name}' from cache") }

@@ -86,7 +86,7 @@ test "relocate matches quote on the right side and reports stale when gone" {
         head: "worktree",
         head_short: "abc1234",
         summary: "uncommitted",
-        files: [FilePatch { path: "a.txt", status: "modified", added: 3u64, deleted: 0u64, row_start: 0u64, row_end: rows.len() }],
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows.len() }],
         rows,
     }
     let c = Comment {

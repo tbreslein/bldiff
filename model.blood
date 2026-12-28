@@ -77,15 +77,6 @@ pub fn Kind.tag(k: Kind) -> str {
     }
 }
 
-/// The single-letter mnemonic shown in the TUI.
-pub fn Kind.marker(k: Kind) -> str {
-    match k {
-        Kind.Todo => "T",
-        Kind.Question => "?",
-        Kind.Comment => "C",
-    }
-}
-
 /// `42` for a single line, `42-44` for a range.
 pub fn Comment.range_label(c: Comment) -> str {
     if c.start_line == c.end_line {

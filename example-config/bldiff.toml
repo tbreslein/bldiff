@@ -43,7 +43,7 @@ cxx = ""
 
 # Builtin grammar sources. Override `source` with a local checkout path (or a
 # different repo URL), `path` with the grammar subdirectory inside the repo,
-# and `ref` with a tag/branch/commit. `types` optionally overrides extension
+# and `ref` with a tag or branch. `types` optionally overrides extension
 # mapping for ask_install (manifest file-types are used once installed).
 [grammars.typescript]
 source = "https://github.com/tree-sitter/tree-sitter-typescript.git"

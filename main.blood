@@ -27,9 +27,7 @@ fn grammar_usage() -> str {
     s.push("\n")
     s.push("usage:\n")
     s.push("  bldiff grammar install <name|dir>  build a local grammar dir or fetch a known grammar\n")
-    s.push("                                     known: typescript, javascript, python, rust, go, c, cpp,\n")
-    s.push("                                            blood, yaml, toml, makefile, html, css, markdown,\n")
-    s.push("                                            org, bash, zsh, fish, lua\n")
+    s.push("                                     known: ${known_grammar_names()}\n")
     s.push("  bldiff grammar update [name...]    rebuild installed grammars from config/builtin/recorded source\n")
     s.push("  bldiff grammar list                list installed grammars\n")
     s.push("  bldiff grammar remove <name>       remove an installed grammar\n")
@@ -71,12 +69,9 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
     if sub == "auto" {
         match grammar_cache_root() {
             .Some(cache_root) => {
-                let msgs: Vec<str> = []
-                for m in auto_update_grammars(settings.clone(), cache_root.clone()) { msgs.push(m.clone()) }
-                if settings.auto_install.len() > 0u64 {
-                    for m in auto_install_grammars(settings.clone(), cache_root) { msgs.push(m.clone()) }
-                }
-                if msgs.len() > 0u64 { write_out("${std.text.join(msgs, "\n")}\n") }
+                let auto = auto_grammars(settings.clone(), cache_root)
+                if auto.messages.len() > 0u64 { write_out("${std.text.join(auto.messages, "\n")}\n") }
+                if auto.ok { return 0 } else { return 1 }
             },
             .None => write_out("no grammar cache directory for auto_update/auto_install\n"),
         }
@@ -270,6 +265,7 @@ fn request_show(mut ui: Ui, arg: str) -> str {
         .Some(r) => {
             ui.cursor = r
             ui.cursor_comment = .None
+            ui.cursor_thread = .None
             ui.visual = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
@@ -289,6 +285,8 @@ fn request_next(mut ui: Ui) -> str {
         if ui.review.rows[i].kind is .FileHeader {
             ui.cursor = i
             ui.cursor_comment = .None
+            ui.cursor_thread = .None
+            ui.visual = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
             return "ok"
@@ -301,6 +299,8 @@ fn request_next(mut ui: Ui) -> str {
         if ui.review.rows[j].kind is .FileHeader {
             ui.cursor = j
             ui.cursor_comment = .None
+            ui.cursor_thread = .None
+            ui.visual = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
             return "ok"
@@ -323,10 +323,14 @@ fn run_wait(git_dir: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock
     loop {
         match next_pending(git_dir, "agent") {
             .Some(sub) => {
+                let advanced: bool = try { write_cursor(git_dir, "agent", sub.id)?; true } catch { _ => false }
+                if !advanced {
+                    eprint("bldiff: could not advance the agent wait cursor")
+                    return 1
+                }
                 let text: str = if json { std.json.encode(sub) } else { render_markdown(sub.clone()) }
                 write_out(text)
                 if json { write_out("\n") }
-                let _ = try { write_cursor(git_dir, "agent", sub.id)? } catch { _ => () }
                 return 0
             },
             .None => std.sys.Clock.sleep(std.time.millis(100i64)),
@@ -557,12 +561,18 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         ui.width = rt.cols.to_u64()
         ui.height = rt.rows.to_u64()
         let suspend: bool = false
+        let first_frame: bool = true
         while !quit && !suspend && host.is_tty() {
             // 1. Feed terminal events.
-            let wait: u64 = std.u64.saturating_add(host.now(), 100_000_000u64)
+            let animating: bool = active_grammar is .Some(_) || ui.grammar_job is .Some(_)
+            let timeout_ns: u64 = if animating { 100_000_000u64 } else { 500_000_000u64 }
+            let wait: u64 = std.u64.saturating_add(host.now(), timeout_ns)
             let got: i64 = host.read(wait, mut buf)
             if got < 0 { break }
+            let redraw: bool = first_frame
+            first_frame = false
             if got > 0 {
+                redraw = true
                 let is_report: bool = host.last_read_was_report()
                 let slice: [u8] = buf[0..got.to_u64()]
                 events.clear()
@@ -588,6 +598,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 break
             }
             // 1b. Start/drain a background grammar install/update child.
+            let had_grammar: bool = active_grammar is .Some(_) || ui.grammar_job is .Some(_)
             let current_grammar: Option<GrammarChild> = move active_grammar
             let next_grammar: Option<GrammarChild> = match current_grammar {
                 .Some(run) => .Some(run),
@@ -603,12 +614,15 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 },
             }
             active_grammar = poll_grammar_child(mut ui, move next_grammar)
+            if had_grammar || active_grammar is .Some(_) || ui.grammar_busy.len() > 0u64 { redraw = true }
             // 2. Serve socket requests from the bldiff CLI.
+            let served: bool = false
             if listener is .Some(lfd) {
                 let more: bool = true
                 while more {
                     match accept_request(lfd) {
                         .Some((client, req)) => {
+                            served = true
                             let reply: str = handle_request(mut ui, req)
                             send_reply(move client, reply)
                         },
@@ -616,24 +630,30 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                     }
                 }
             }
+            if served { redraw = true }
             // 3. Notice worktree/index drift occasionally (dirty badge only; reload is explicit).
             let now: u64 = host.now()
             if now >= last_check_ns {
                 last_check_ns = std.u64.saturating_add(now, 500_000_000u64)
-                let sig: str = work_signature(ui.root, ui.git_dir, ui.review.clone())
-                if sig != ui.work_sig { ui.dirty = true }
+                let sig: str = work_signature(ui.root, ui.git_dir, ui.review.files.view_of())
+                if sig != ui.work_sig {
+                    ui.dirty = true
+                    redraw = true
+                }
             }
-            // 4. Draw.
+            // 4. Draw only when input, spinner, socket, or drift changed the view.
             if rt.modes.want != 0u8 {
                 if !host.apply(mut rt.modes) { break }
             }
-            let lines: Vec<VLine> = build_lines(ui)
-            fit_scroll(mut ui, lines.view_of())
-            let _ = rt.render_with_canvas(
-                host.now(),
-                |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("bldiff") } },
-                |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () { paint(mut g, ui, lines.view_of()) },
-            )
+            if redraw {
+                let lines: Vec<VLine> = build_lines(ui)
+                fit_scroll(mut ui, lines.view_of())
+                let _ = rt.render_with_canvas(
+                    host.now(),
+                    |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("bldiff") } },
+                    |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () { paint(mut g, ui, lines.view_of()) },
+                )
+            }
             if !rt.flush(mut host) { break }
         }
         let closed: u8 = terminal.Host.close(move host).to_u8()

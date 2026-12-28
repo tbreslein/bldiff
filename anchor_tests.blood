@@ -14,9 +14,6 @@ priv fn review_for(path: str, old_text: str, new_text: str) -> Review {
     if ctx.lang.len() > 0u64 { contexts.push(ctx) }
     let file = FilePatch {
         path: path.clone(),
-        status: "modified",
-        added: built.added,
-        deleted: built.deleted,
         row_start: 0u64,
         row_end: built.rows.len(),
     }
@@ -170,6 +167,43 @@ test "ranges and old-side comments relocate semantically; multiple comments shar
     assert hold is .Some(_)
     let (_, so, eo) = hold ?? (0u64, 0u64, 0u64)
     assert so == 4u64 && eo == 4u64
+}
+
+test "quote relocation picks the nearest duplicate and preserves gapped old-side ranges" {
+    // Duplicate quoted lines: pick the occurrence nearest the old line number.
+    let rows_dup: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "}", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "other", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "}", old_no: 0u64, new_no: 5u64, file_index: 0u64 },
+    ]
+    let rv_dup = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.ts", row_start: 0u64, row_end: rows_dup.len() }],
+        rows: rows_dup,
+    }
+    let c_dup = comment_at(1u64, "a.ts", Side.New, 5u64, 5u64, ["}".clone()], .None)
+    let hit_dup = relocate(rv_dup, c_dup)
+    assert hit_dup is .Some(_)
+    let (dup_row, dsl, del) = hit_dup ?? (0u64, 0u64, 0u64)
+    assert dup_row == 3u64 && dsl == 5u64 && del == 5u64
+    // Old-side range skipping a context line: quote has two lines but spans 3 old lines.
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "if (x) {", old_no: 10u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "  keep()", old_no: 11u64, new_no: 11u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "  old()", old_no: 12u64, new_no: 0u64, file_index: 0u64 },
+    ]
+    let rv_gap = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.ts", row_start: 0u64, row_end: rows.len() }],
+        rows,
+    }
+    let c_gap = comment_at(2u64, "a.ts", Side.Old, 10u64, 12u64, ["if (x) {".clone(), "  old()".clone()], .None)
+    let hit_gap = relocate(rv_gap, c_gap)
+    assert hit_gap is .Some(_)
+    let (_, gs, ge) = hit_gap ?? (0u64, 0u64, 0u64)
+    assert gs == 10u64 && ge == 12u64
 }
 
 test "python function definitions anchor and relocate" {

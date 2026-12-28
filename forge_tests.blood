@@ -79,6 +79,8 @@ test "forge names, review states, and auth output parsing" {
     assert tangled_auth_output_valid("[{\"valid\":true}]")
     assert tangled_auth_output_valid("alice.tngl.sh did:plc:x oauth valid")
     assert !tangled_auth_output_valid("[{\"valid\":false}]")
+    assert !tangled_auth_output_valid("[{\"valid\": false}]")
+    assert !tangled_auth_output_valid("{\"valid\": false}")
     assert !tangled_auth_output_valid("alice.tngl.sh did:plc:x oauth unknown")
 }
 

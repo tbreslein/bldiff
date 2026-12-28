@@ -154,7 +154,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 71 tests, all pass
+blood test           # 75 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -207,7 +207,9 @@ Known behavior / constraints:
   persisted semantic anchors, cancel, blocked commands, and live/sealed
   refusal; grammar tests cover source-only auto-generation in a temp copy,
   C++ scanner fixture compile/parse (including configured CXX missing path),
-  and plugin cache invalidation on a changed/corrupt plugin file.
+  plugin cache invalidation on a changed/corrupt plugin file, alias config
+  update/remove, nearest/gapped quote relocation, stale-anchor clearing,
+  persist failure status, and IPC show/next selection resets.
 - Background grammar progress needs a real TTY to exercise end-to-end; tests
   cover queueing/spinner/headless execution and CLI `grammar auto` was checked
   directly. The child invocation relies on `std.sys.Process.self_path()`, so
@@ -231,6 +233,17 @@ Known behavior / constraints:
   repeated parses avoid `dlopen`/`dlclose` while changed plugin files reload;
   C++ scanner fixture/test covers separate C parser/C++ scanner compile and
   link (and caught clang++ rejecting parser.c when compiled as C++).
+- Repo-wide review-fix pass (four reviewer angles): idle TUI redraw/rebuild
+  eliminated with redraw gating + longer idle poll; page scrolling computes
+  stops once; `work_signature` no longer clones Review; `BuiltPatch` reuses
+  split lines and skips binary contexts; removed dead helpers/fields
+  (`FilePatch` status/added/deleted, unused comment nav helpers, `Kind.marker`,
+  `TsGrammarEntry.content_regex`, `extract_definitions` lang arg); unified
+  config line parsing, known-name generation, startup auto sequence, alias
+  grammar lookup, quote relocation (nearest match + gapped ranges), plugin
+  cache nanosecond stamp, persist failure reporting, IPC selection resets,
+  EOF-safe prompts, Tangled auth parsing, and run_wait cursor failure handling.
+  Docs corrected for `ref` (tag/branch only), schema/config/scopes drift.
 
 ## Next task: pick from the remaining backlog
 

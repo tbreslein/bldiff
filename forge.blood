@@ -230,15 +230,18 @@ fn prompter_byte(mut p: Prompter) -> Option<u8> needs { std.sys.Stdio } {
 fn prompt_line(mut p: Prompter, prompt: str) -> Option<str> needs { std.sys.Stdio } {
     forge_err(prompt)
     let bytes: Vec<u8> = []
+    let saw_input = false
     loop {
         match prompter_byte(mut p) {
             .Some(b) => {
+                saw_input = true
                 if b == 10u8 { break }
                 bytes.push(b)
             },
             .None => break,
         }
     }
+    if !saw_input { return .None }
     let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(bytes.len())
     for b in bytes { buf.push_byte(b) }
     let text: str = std.bytes.Bytes.into_str_lossy(move buf)
@@ -277,13 +280,19 @@ pub fn tangled_auth_output_valid(text: str) -> bool {
     if text.contains("\"status\":\"valid\"") || text.contains("\"status\": \"valid\"") { return true }
     for line in text.split("\n") {
         for tok in line.split(" ") {
-            let t: str = tok.trim().clone()
+            let t: str = std.text.lower(tok.trim().clone())
             let clean = ""
+            let plain = true
             for i in 0..t.len() {
                 let b: u8 = t.byte(i)
-                if b >= 'a' && b <= 'z' { clean.push(t[i..i + 1u64].clone()) }
+                if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' {
+                    clean.push(t[i..i + 1u64].clone())
+                } else {
+                    plain = false
+                    break
+                }
             }
-            if clean == "valid" { return true }
+            if plain && clean == "valid" { return true }
         }
     }
     false
@@ -652,7 +661,7 @@ fn parse_tangled_pr_single(text: str) -> Option<PullRequest> {
 }
 
 pub fn parse_gh_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
-    let rows: Vec<GhCommentJson> = decode_gh_comments(text) ?? return .None
+    let rows: Vec<GhCommentJson> = decode_json_one_or_many<GhCommentJson>(text) ?? return .None
     let out: Vec<ForgeThread> = []
     let index: Map<u64, u64> = Map.new<u64, u64>()
     for r in rows {
@@ -692,7 +701,7 @@ pub fn parse_gh_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
 }
 
 pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
-    let rows: Vec<GlDiscussionJson> = decode_gl_discussions(text) ?? return .None
+    let rows: Vec<GlDiscussionJson> = decode_json_one_or_many<GlDiscussionJson>(text) ?? return .None
     let out: Vec<ForgeThread> = []
     for d in rows {
         let comments: Vec<ForgeComment> = []
@@ -781,10 +790,10 @@ fn tangled_current_handle(text: str) -> str {
     h2
 }
 
-fn decode_gh_comments(text: str) -> Option<Vec<GhCommentJson>> {
+fn decode_json_one_or_many<T: std.Json>(text: str) -> Option<Vec<T>> {
     let bs: Vec<u8> = std.bytes.of_str(text)
     let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
-    let out: Vec<GhCommentJson> = []
+    let out: Vec<T> = []
     let it = cur
     loop {
         let doc = try { it.next_doc()? } catch { _ => return .None }
@@ -795,38 +804,11 @@ fn decode_gh_comments(text: str) -> Option<Vec<GhCommentJson>> {
             loop {
                 let el = try { els.next_elem()? } catch { _ => return .None }
                 let .Some(e) = el else { break }
-                let item: GhCommentJson = try { std.json.Cursor.decode<GhCommentJson>(e)? } catch { _ => return .None }
+                let item: T = try { std.json.Cursor.decode<T>(e)? } catch { _ => return .None }
                 out.push(item)
             }
         } else if k is std.json.Kind.Object {
-            let item: GhCommentJson = try { std.json.Cursor.decode<GhCommentJson>(d)? } catch { _ => return .None }
-            out.push(item)
-        } else {
-            return .None
-        }
-    }
-    .Some(out)
-}
-
-fn decode_gl_discussions(text: str) -> Option<Vec<GlDiscussionJson>> {
-    let bs: Vec<u8> = std.bytes.of_str(text)
-    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
-    let out: Vec<GlDiscussionJson> = []
-    let it = cur
-    loop {
-        let doc = try { it.next_doc()? } catch { _ => return .None }
-        let .Some(d) = doc else { break }
-        let k: std.json.Kind = try { d.kind()? } catch { _ => return .None }
-        if k is std.json.Kind.Array {
-            let els = d
-            loop {
-                let el = try { els.next_elem()? } catch { _ => return .None }
-                let .Some(e) = el else { break }
-                let item: GlDiscussionJson = try { std.json.Cursor.decode<GlDiscussionJson>(e)? } catch { _ => return .None }
-                out.push(item)
-            }
-        } else if k is std.json.Kind.Object {
-            let item: GlDiscussionJson = try { std.json.Cursor.decode<GlDiscussionJson>(d)? } catch { _ => return .None }
+            let item: T = try { std.json.Cursor.decode<T>(d)? } catch { _ => return .None }
             out.push(item)
         } else {
             return .None
@@ -851,14 +833,6 @@ fn current_login(forge: Forge, root: str) -> str needs { std.sys.Process } {
             tangled_current_handle(r.stdout.clone())
         },
     }
-}
-
-fn str_eq(a: str, b: str) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() {
-        if a.byte(i) != b.byte(i) { return false }
-    }
-    true
 }
 
 pub fn list_pull_requests(forge: Forge, root: str, filter: PrFilter) -> PrListResult needs { std.sys.Process } {
@@ -900,7 +874,7 @@ pub fn list_pull_requests(forge: Forge, root: str, filter: PrFilter) -> PrListRe
                         id: p.id.clone(), title: p.title.clone(), source: p.source.clone(),
                         target: p.target.clone(), author: p.author.clone(),
                     }
-                    if login.len() == 0u64 || str_eq(pr.author, login.clone()) { filtered.push(pr) }
+                    if login.len() == 0u64 || pr.author == login.clone() { filtered.push(pr) }
                 }
             } else {
                 // Tangled has no reviewer filter in its CLI; review/any both show all open PRs.

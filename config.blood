@@ -1,6 +1,6 @@
-/// Configuration: `bldiff.toml` discovery, the color palette, and normal-mode keybinds.
-/// TOML subset for now: `[colors]` with one `key = "value"` per line (hex `"#RRGGBB"`, ANSI
-/// name, `"default"`, or an index `"0"`–`"255"`) and `[keys]` with `"sequence" = ["command", ...]`.
+/// Configuration: `bldiff.toml` discovery, palette, keybinds, UI, and tree-sitter tables.
+/// TOML subset for now: `[colors]` (`key = "value"`), `[keys]` (`"sequence" = ["command", ...]`),
+/// `[ui]` (`reply_indent`), `[treesitter]`, and `[grammars.<name>]`.
 namespace bldiff
 
 pub struct ConfigFile {
@@ -186,27 +186,8 @@ pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette
 /// their values parse. Used by the drift test against the example config.
 pub fn colors_section_keys(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    let section = ""
-    for raw in text.split("\n") {
-        let line: str = strip_comment(raw.clone()).trim().clone()
-        if line.len() == 0u64 { continue }
-        if line.byte(0u64) == '[' {
-            let close: u64 = line.len()
-            let scan: u64 = 1u64
-            while scan < line.len() {
-                if line.byte(scan) == ']' { close = scan; break }
-                scan += 1u64
-            }
-            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
-            continue
-        }
-        if section != "colors" { continue }
-        let eq: u64 = line.len()
-        for i in 0..line.len() {
-            if line.byte(i) == '=' { eq = i; break }
-        }
-        if eq >= line.len() { continue }
-        out.push(line[0u64..eq].trim().clone())
+    for line in parse_config_lines(text) {
+        if !line.header && line.section == "colors" { out.push(line.key.clone()) }
     }
     out
 }
@@ -231,59 +212,21 @@ fn parse_string_array(raw: str) -> Vec<str> {
 /// and malformed values are ignored.
 pub fn parse_keybind_specs(text: str) -> Vec<KeyBindSpec> {
     let out: Vec<KeyBindSpec> = []
-    let section = ""
-    for raw in text.split("\n") {
-        let line: str = strip_comment(raw.clone()).trim().clone()
-        if line.len() == 0u64 { continue }
-        if line.byte(0u64) == '[' {
-            let close: u64 = line.len()
-            let scan: u64 = 1u64
-            while scan < line.len() {
-                if line.byte(scan) == ']' { close = scan; break }
-                scan += 1u64
-            }
-            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
-            continue
-        }
-        if section != "keys" { continue }
-        let eq: u64 = line.len()
-        for i in 0..line.len() {
-            if line.byte(i) == '=' { eq = i; break }
-        }
-        if eq >= line.len() { continue }
-        let key: str = unquote(line[0u64..eq].trim().clone())
-        let val: str = line[eq + 1u64..line.len()].trim().clone()
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "keys" { continue }
+        let key: str = unquote(line.key.clone())
         if key.len() == 0u64 { continue }
-        out.push(KeyBindSpec { key, commands: parse_string_array(val) })
+        out.push(KeyBindSpec { key, commands: parse_string_array(line.value.clone()) })
     }
     out
 }
 
 /// Reads `[ui] reply_indent = N`; 4 when absent or malformed.
 pub fn parse_reply_indent(text: str) -> u64 {
-    let section = ""
-    for raw in text.split("\n") {
-        let line: str = strip_comment(raw.clone()).trim().clone()
-        if line.len() == 0u64 { continue }
-        if line.byte(0u64) == '[' {
-            let close: u64 = line.len()
-            let scan: u64 = 1u64
-            while scan < line.len() {
-                if line.byte(scan) == ']' { close = scan; break }
-                scan += 1u64
-            }
-            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
-            continue
-        }
-        if section != "ui" { continue }
-        let eq: u64 = line.len()
-        for i in 0..line.len() {
-            if line.byte(i) == '=' { eq = i; break }
-        }
-        if eq >= line.len() { continue }
-        let key: str = unquote(line[0u64..eq].trim().clone())
-        if key != "reply_indent" { continue }
-        let val: str = unquote(line[eq + 1u64..line.len()].trim().clone())
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "reply_indent" { continue }
+        let val: str = unquote(line.value.clone())
         let parsed: Option<u64> = try { Option<u64>.Some(std.num.parse_u64(val)?) } catch { _ => .None }
         match parsed {
             .Some(n) => return n,
@@ -313,28 +256,23 @@ fn section_name(line: str) -> Option<str> {
     if close > 1u64 && close < line.len() { .Some(line[1u64..close].trim().clone()) } else { .None }
 }
 
-/// Parses `[treesitter]` options and `[grammars.<name>]` source overrides.
-pub fn parse_grammar_settings(text: str) -> GrammarSettings {
-    let s: GrammarSettings = default_grammar_settings()
+struct ConfigLine {
+    section: str,
+    key: str,
+    value: str,
+    header: bool,
+}
+
+fn parse_config_lines(text: str) -> Vec<ConfigLine> {
+    let out: Vec<ConfigLine> = []
     let section = ""
     for raw in text.split("\n") {
         let line: str = strip_comment(raw.clone()).trim().clone()
         if line.len() == 0u64 { continue }
-        match section_name(line) {
+        match section_name(line.clone()) {
             .Some(name) => {
-                section = name
-                if std.text.starts_with(section.clone(), "grammars.") && section.len() > 9u64 {
-                    let gname: str = section[9u64..].trim().clone()
-                    if valid_grammar_name(gname.clone()) {
-                        let found = false
-                        for cur in s.sources {
-                            if cur.name == gname { found = true; break }
-                        }
-                        if !found {
-                            s.sources.push(GrammarSourceConfig { name: gname.clone() })
-                        }
-                    }
-                }
+                section = name.clone()
+                out.push(ConfigLine { section: name, key: "".clone(), value: "".clone(), header: true })
                 continue
             },
             .None => (),
@@ -344,9 +282,38 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
             if line.byte(i) == '=' { eq = i; break }
         }
         if eq >= line.len() { continue }
-        let key: str = unquote(line[0u64..eq].trim().clone())
-        let val: str = line[eq + 1u64..line.len()].trim().clone()
-        if section == "treesitter" || section == "grammars" {
+        out.push(ConfigLine {
+            section: section.clone(),
+            key: line[0u64..eq].trim().clone(),
+            value: line[eq + 1u64..line.len()].trim().clone(),
+            header: false,
+        })
+    }
+    out
+}
+
+/// Parses `[treesitter]` options and `[grammars.<name>]` source overrides.
+pub fn parse_grammar_settings(text: str) -> GrammarSettings {
+    let s: GrammarSettings = default_grammar_settings()
+    for line in parse_config_lines(text.clone()) {
+        if line.header {
+            if std.text.starts_with(line.section.clone(), "grammars.") && line.section.len() > 9u64 {
+                let gname: str = line.section[9u64..].trim().clone()
+                if valid_grammar_name(gname.clone()) {
+                    let found = false
+                    for cur in s.sources {
+                        if cur.name == gname { found = true; break }
+                    }
+                    if !found {
+                        s.sources.push(GrammarSourceConfig { name: gname.clone() })
+                    }
+                }
+            }
+            continue
+        }
+        let key: str = unquote(line.key.clone())
+        let val: str = line.value.clone()
+        if line.section == "treesitter" {
             if key == "enabled" {
                 match parse_bool_value(val.clone()) {
                     .Some(b) => s.enabled = b,
@@ -377,8 +344,8 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                     s.auto_update = []
                 }
             }
-        } else if std.text.starts_with(section.clone(), "grammars.") && section.len() > 9u64 {
-            let gname: str = section[9u64..].trim().clone()
+        } else if std.text.starts_with(line.section.clone(), "grammars.") && line.section.len() > 9u64 {
+            let gname: str = line.section[9u64..].trim().clone()
             for i in 0..s.sources.len() {
                 if s.sources[i].name == gname {
                     let cur = s.sources[i].clone()
@@ -402,17 +369,11 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
 /// Names of `[grammars.<name>]` tables written in `text`, in file order.
 pub fn grammar_section_names(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    for raw in text.split("\n") {
-        let line: str = strip_comment(raw.clone()).trim().clone()
-        if line.len() == 0u64 { continue }
-        match section_name(line) {
-            .Some(sec) => {
-                if std.text.starts_with(sec.clone(), "grammars.") && sec.len() > 9u64 {
-                    let name: str = sec[9u64..].trim().clone()
-                    if valid_grammar_name(name.clone()) && !out.contains(name.clone()) { out.push(name) }
-                }
-            },
-            .None => (),
+    for line in parse_config_lines(text) {
+        if !line.header { continue }
+        if std.text.starts_with(line.section.clone(), "grammars.") && line.section.len() > 9u64 {
+            let name: str = line.section[9u64..].trim().clone()
+            if valid_grammar_name(name.clone()) && !out.contains(name.clone()) { out.push(name) }
         }
     }
     out
@@ -422,32 +383,11 @@ pub fn grammar_section_names(text: str) -> Vec<str> {
 /// ignored so the file can grow new settings without breaking old builds.
 pub fn apply_palette_text(pal0: Palette, text: str) -> Palette {
     let pal: Palette = pal0
-    let section = ""
-    for raw in text.split("\n") {
-        let line: str = strip_comment(raw.clone()).trim().clone()
-        if line.len() == 0u64 { continue }
-        if line.byte(0u64) == '[' {
-            let close: u64 = line.len()
-            let scan: u64 = 1u64
-            while scan < line.len() {
-                if line.byte(scan) == ']' { close = scan; break }
-                scan += 1u64
-            }
-            if close > 1u64 && close < line.len() { section = line[1u64..close].trim().clone() }
-            continue
-        }
-        let eq: u64 = line.len()
-        for i in 0..line.len() {
-            if line.byte(i) == '=' { eq = i; break }
-        }
-        if eq >= line.len() { continue }
-        let key: str = line[0u64..eq].trim().clone()
-        let val: str = line[eq + 1u64..line.len()].trim().clone()
-        if section == "colors" {
-            match parse_color(val) {
-                .Some(c) => { pal = with_token(pal, key, c) },
-                .None => (),
-            }
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "colors" { continue }
+        match parse_color(line.value.clone()) {
+            .Some(c) => { pal = with_token(pal, line.key.clone(), c) },
+            .None => (),
         }
     }
     pal

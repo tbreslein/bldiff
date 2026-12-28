@@ -1,4 +1,4 @@
-#ifndef _WIN32
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -269,13 +269,22 @@ static int plugin_file_stamp(const char *path, uint64_t *mtime_sec, uint64_t *mt
 #ifdef _WIN32
     struct _stat64 st;
     if (_stat64(path, &st) != 0) return 0;
+    *mtime_sec = (uint64_t)st.st_mtime;
+    *mtime_nsec = (uint64_t)st.st_ctime;
 #else
     struct stat st;
     if (stat(path, &st) != 0) return 0;
-#endif
-    // Portable stat fields: modification + status-change time and size detect rebuilt plugins.
+#if defined(__APPLE__)
+    *mtime_sec = (uint64_t)st.st_mtimespec.tv_sec;
+    *mtime_nsec = (uint64_t)st.st_mtimespec.tv_nsec;
+#elif defined(__linux__)
+    *mtime_sec = (uint64_t)st.st_mtim.tv_sec;
+    *mtime_nsec = (uint64_t)st.st_mtim.tv_nsec;
+#else
     *mtime_sec = (uint64_t)st.st_mtime;
     *mtime_nsec = (uint64_t)st.st_ctime;
+#endif
+#endif
     *size = (uint64_t)st.st_size;
     return 1;
 }

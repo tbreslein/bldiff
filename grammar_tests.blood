@@ -14,9 +14,6 @@ priv fn grammar_test_review(path: str, old_text: str, new_text: str) -> Review {
     if !built.binary && ctx.lang.len() > 0u64 { contexts.push(ctx) }
     let file = FilePatch {
         path: path.clone(),
-        status: "modified",
-        added: built.added,
-        deleted: built.deleted,
         row_start: 0u64,
         row_end: built.rows.len(),
     }
@@ -114,7 +111,7 @@ test "grammar install compiles fixture plugin, parses nodes, enriches review, an
 
         let parsed = parse_with_plugin(plugin.clone(), "tree_sitter_mini".clone(), "fn add {\n  x;\n}\n")
         assert parsed.ok && !parsed.has_error
-        let defs = extract_definitions("mini".clone(), parsed.nodes.clone())
+        let defs = extract_definitions(parsed.nodes.clone())
         assert defs.len() == 1u64
         assert defs[0].kind == "function" && defs[0].name == "add"
         assert defs[0].start_line == 1u64 && defs[0].end_line == 3u64
@@ -192,7 +189,7 @@ test "plugin node extraction normalizes functions, arrows, declarators, and skip
         TsNode { kind: "function_declarator".clone(), field: "declarator".clone(), text: "".clone(), start_line: 5u64, end_line: 5u64, depth: 2u64, flags: 0u64 },
         TsNode { kind: "identifier".clone(), field: "declarator".clone(), text: "cfunc".clone(), start_line: 5u64, end_line: 5u64, depth: 3u64, flags: 0u64 },
     ]
-    let defs = extract_definitions("mixed".clone(), nodes)
+    let defs = extract_definitions(nodes)
     assert defs.len() == 3u64
     assert defs[0].kind == "function" && defs[0].name == "add" && defs[0].start_line == 1u64
     assert defs[1].kind == "function" && defs[1].name == "arrow" && defs[1].start_line == 3u64
@@ -223,11 +220,11 @@ test "C++ scanner grammar compiles and scanner participates in parsing" {
         // The external scanner (a C++ scanner.cpp) must supply the `bang` token.
         let parsed = parse_with_plugin(plugin.clone(), "tree_sitter_minicpp".clone(), "fn !add {\n}\n")
         assert parsed.ok && !parsed.has_error
-        let defs = extract_definitions("minicpp".clone(), parsed.nodes)
+        let defs = extract_definitions(parsed.nodes)
         assert defs.len() == 1u64 && defs[0].kind == "function" && defs[0].name == "add"
         let missing_bang = parse_with_plugin(plugin.clone(), "tree_sitter_minicpp".clone(), "fn add {\n}\n")
         assert missing_bang.ok && missing_bang.has_error
-        assert extract_definitions("minicpp".clone(), missing_bang.nodes).len() == 0u64
+        assert extract_definitions(missing_bang.nodes).len() == 0u64
 
         // C++ scanners use the configured C++ compiler path, not the C compiler.
         let bad_settings = GrammarSettings {
@@ -459,6 +456,42 @@ test "source-only grammar auto-generates in a temp copy via tree-sitter CLI" {
         let bad = grammar_install_with("mini".clone(), cache_bad.clone(), bad_settings)
         assert !bad.ok && bad.error.contains("no-such-tree-sitter") && bad.error.contains("not found")
         assert !(try { std.sys.Fs.exists(grammar_plugin_path(cache_bad, "mini".clone()))? } catch { _ => false })
+    }
+}
+
+test "configured alias names update and remove the installed manifest grammar" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-grammar-alias")?
+        defer t.close_quiet()
+        let cache = std.path.join(t.path(), "cache")
+        let settings = GrammarSettings {
+            sources: [GrammarSourceConfig {
+                name: "myc".clone(),
+                source: "tests/fixtures/mini-grammar".clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        let installed = grammar_install_with("myc".clone(), cache.clone(), settings.clone())
+        assert installed.ok && installed.installed == ["mini".clone()]
+        let metas = installed_grammars(cache.clone())
+        assert metas.len() == 1u64 && metas[0].name == "mini" && metas[0].origin_name == "myc"
+        let updated = grammar_update(settings.clone(), cache.clone(), ["myc".clone()])
+        assert updated.ok && updated.updated == ["updated mini".clone()]
+        let auto = GrammarSettings {
+            auto_update: ["myc".clone()],
+            sources: [GrammarSourceConfig {
+                name: "myc".clone(),
+                source: "tests/fixtures/mini-grammar".clone(),
+                path: ".".clone(),
+                file_types: ["mini".clone()],
+            }],
+        }
+        let auto_out = auto_grammars(auto, cache.clone())
+        assert auto_out.ok && auto_out.messages.len() == 1u64 && auto_out.messages[0] == "updated mini"
+        let (removed, msg) = grammar_remove(cache.clone(), "myc".clone())
+        assert removed && msg == "removed grammar 'myc'"
+        assert installed_grammars(cache).len() == 0u64
     }
 }
 

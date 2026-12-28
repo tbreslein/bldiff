@@ -229,12 +229,8 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
     if has_auto && !defer_auto {
         match grammar_cache_root() {
             .Some(cache_root) => {
-                let upd_msgs = auto_update_grammars(grammar.clone(), cache_root.clone())
-                for m in upd_msgs { auto_msgs.push(m.clone()) }
-                if grammar.auto_install.len() > 0u64 {
-                    let inst_msgs = auto_install_grammars(grammar.clone(), cache_root)
-                    for m in inst_msgs { auto_msgs.push(m.clone()) }
-                }
+                let auto = auto_grammars(grammar.clone(), cache_root)
+                for m in auto.messages { auto_msgs.push(m.clone()) }
             },
             .None => auto_msgs.push("no grammar cache directory for auto_update/auto_install".clone()),
         }
@@ -321,10 +317,10 @@ pub fn finish_grammar_job(mut ui: Ui, job: GrammarJob, ok: bool, stdout: str, st
     ui.grammar_frame = 0u64
     let verb: str = if job.action == "install" {
         "install".clone()
-    } else if job.action == "update" {
-        "update".clone()
+    } else if job.action == "auto" {
+        "auto".clone()
     } else {
-        "grammar".clone()
+        "update".clone()
     }
     let out = flatten_grammar_output(stdout)
     let err = flatten_grammar_output(stderr)
@@ -357,12 +353,8 @@ pub fn run_grammar_job_sync(mut ui: Ui) needs { std.sys.Fs, std.sys.Process, std
         },
     }
     if job.action == "auto" {
-        let msgs: Vec<str> = []
-        for m in auto_update_grammars(ui.grammar.clone(), cache_root.clone()) { msgs.push(m.clone()) }
-        if ui.grammar.auto_install.len() > 0u64 {
-            for m in auto_install_grammars(ui.grammar.clone(), cache_root) { msgs.push(m.clone()) }
-        }
-        finish_grammar_job(mut ui, job, true, std.text.join(msgs, "\n"), "")
+        let auto = auto_grammars(ui.grammar.clone(), cache_root)
+        finish_grammar_job(mut ui, job, auto.ok, std.text.join(auto.messages, "\n"), "")
     } else if job.action == "install" {
         let outcome = grammar_install_with(job.name.clone(), cache_root, ui.grammar.clone())
         if outcome.ok {
@@ -459,7 +451,7 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
                     .None => (),
                 },
             }
-            ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review)
+            ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review.files.view_of())
             let n: u64 = ui.review.files.len()
             ui.status = "${ui.review.summary}  (${n} files)"
             maybe_ask_grammar(mut ui)
@@ -477,23 +469,12 @@ fn relocate_all(mut ui: Ui) {
         match relocate(ui.review, c.clone()) {
             .Some((row, sl, el)) => {
                 ui.comment_rows.push(row)
-                let refreshed = refresh_anchor(ui.review, c.clone(), sl, el)
-                let anchor: Option<SemanticAnchor> = match refreshed {
-                    .Some(a) => .Some(a),
-                    .None => c.anchor.clone(),
-                }
+                let anchor: Option<SemanticAnchor> = refresh_anchor(ui.review, c.clone(), sl, el)
                 ui.state.comments[i] = Comment { start_line: sl, end_line: el, anchor, ..c }
             },
             .None => ui.comment_rows.push(NO_ROW),
         }
     }
-}
-
-fn thread_file_index(rv: Review, file: str) -> Option<u64> {
-    for fi in 0..rv.files.len() {
-        if rv.files[fi].path == file { return .Some(fi) }
-    }
-    .None
 }
 
 fn relocate_threads(mut ui: Ui) {
@@ -507,7 +488,7 @@ fn relocate_threads(mut ui: Ui) {
 
 fn find_thread_row(rv: Review, th: ForgeThread) -> u64 {
     if th.file.len() == 0u64 { return NO_ROW }
-    let fi: Option<u64> = thread_file_index(rv, th.file.clone())
+    let fi: Option<u64> = file_index(rv, th.file.clone())
     let .Some(file_idx) = fi else { return NO_ROW }
     let fp = rv.files[file_idx]
     if th.start_line == 0u64 && th.end_line == 0u64 { return fp.row_start }
@@ -526,9 +507,9 @@ fn find_thread_row(rv: Review, th: ForgeThread) -> u64 {
     NO_ROW
 }
 
-pub fn work_signature(root: str, git_dir: str, rv: Review) -> str needs { std.sys.Fs } {
+pub fn work_signature(root: str, git_dir: str, files: [FilePatch]) -> str needs { std.sys.Fs } {
     let out = ""
-    for f in rv.files {
+    for f in files {
         let p: str = std.path.join(root, f.path)
         let s: str = try {
             let st = std.sys.Fs.stat(p)?
@@ -907,74 +888,6 @@ fn comment_sort_row(ui: Ui, k: u64) -> u64 {
     if is_stale_comment(ui, k) { ui.review.rows.len() } else { ui.comment_rows[k] }
 }
 
-fn first_stale_comment(ui: Ui) -> Option<u64> {
-    for k in 0..ui.comment_rows.len() {
-        if ui.comment_rows[k] == NO_ROW { return .Some(k) }
-    }
-    .None
-}
-
-fn last_stale_comment(ui: Ui) -> Option<u64> {
-    let found: Option<u64> = .None
-    for k in 0..ui.comment_rows.len() {
-        if ui.comment_rows[k] == NO_ROW { found = .Some(k) }
-    }
-    found
-}
-
-fn next_stale_after(ui: Ui, after: u64) -> Option<u64> {
-    let k = after + 1u64
-    while k < ui.comment_rows.len() {
-        if ui.comment_rows[k] == NO_ROW { return .Some(k) }
-        k += 1u64
-    }
-    .None
-}
-
-fn prev_stale_before(ui: Ui, before: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    let k = 0u64
-    while k < before && k < ui.comment_rows.len() {
-        if ui.comment_rows[k] == NO_ROW { found = .Some(k) }
-        k += 1u64
-    }
-    found
-}
-
-fn first_comment_at(ui: Ui, row: u64) -> Option<u64> {
-    for k in 0..ui.state.comments.len() {
-        if ui.comment_rows[k] == row { return .Some(k) }
-    }
-    .None
-}
-
-fn last_comment_at(ui: Ui, row: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    for k in 0..ui.state.comments.len() {
-        if ui.comment_rows[k] == row { found = .Some(k) }
-    }
-    found
-}
-
-fn next_comment_at(ui: Ui, row: u64, after: u64) -> Option<u64> {
-    let k = after + 1u64
-    while k < ui.state.comments.len() {
-        if ui.comment_rows[k] == row { return .Some(k) }
-        k += 1u64
-    }
-    .None
-}
-
-fn prev_comment_at(ui: Ui, row: u64, before: u64) -> Option<u64> {
-    let found: Option<u64> = .None
-    let k = 0u64
-    while k < before && k < ui.state.comments.len() {
-        if ui.comment_rows[k] == row { found = .Some(k) }
-        k += 1u64
-    }
-    found
-}
-
 fn all_stops(ui: Ui) -> Vec<Stop> {
     let out: Vec<Stop> = []
     for r in 0..ui.review.rows.len() {
@@ -1062,12 +975,22 @@ fn move_up(mut ui: Ui) -> bool {
 }
 
 fn scroll_by(mut ui: Ui, delta: i64) {
-    if ui.review.rows.len() == 0u64 { return }
-    let steps: u64 = if delta < 0i64 { (-delta).to_u64() } else { delta.to_u64() }
-    for _ in 0..steps {
-        let moved: bool = if delta < 0i64 { move_up(mut ui) } else { move_down(mut ui) }
-        if !moved { break }
+    if ui.review.rows.len() == 0u64 || delta == 0i64 { return }
+    let stops: Vec<Stop> = all_stops(ui)
+    if stops.len() == 0u64 { return }
+    let cur: u64 = match current_stop_index(ui, stops.view_of()) {
+        .Some(i) => i,
+        .None => return,
     }
+    let max_i: u64 = stops.len() - 1u64
+    let next: u64 = if delta < 0i64 {
+        let steps: u64 = (-delta).to_u64()
+        if steps > cur { 0u64 } else { cur - steps }
+    } else {
+        let steps: u64 = delta.to_u64()
+        if steps > max_i - cur { max_i } else { cur + steps }
+    }
+    if next != cur { select_stop(mut ui, stops[next]) }
 }
 
 fn jump_hunk(mut ui: Ui, forward: bool) {
@@ -1353,8 +1276,9 @@ fn confirm_reanchor(mut ui: Ui) needs { std.sys.Fs } {
     ui.cursor = target.row
     ui.cursor_comment = .Some(idx)
     ui.cursor_thread = .None
-    persist(mut ui)
-    set_status(mut ui, "re-anchored draft #${c.id} to ${loc}")
+    if persist(mut ui) {
+        set_status(mut ui, "re-anchored draft #${c.id} to ${loc}")
+    }
 }
 
 fn reanchor_allows(id: str) -> bool {
@@ -1446,8 +1370,9 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
         }
         ui.input = .None
         if found {
-            persist(mut ui)
-            set_status(mut ui, "updated ${cp.kind.tag()} on ${cp.file}:${cp.start_line}")
+            if persist(mut ui) {
+                set_status(mut ui, "updated ${cp.kind.tag()} on ${cp.file}:${cp.start_line}")
+            }
         } else {
             set_status(mut ui, "draft no longer exists")
         }
@@ -1473,14 +1398,15 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
     ui.state.comments.push(c)
     ui.comment_rows.push(cp.row)
     ui.input = .None
-    persist(mut ui)
-    set_status(mut ui, "saved ${cp.kind.tag()} on ${cp.file}:${cp.start_line}")
+    if persist(mut ui) {
+        set_status(mut ui, "saved ${cp.kind.tag()} on ${cp.file}:${cp.start_line}")
+    }
 }
 
-fn persist(mut ui: Ui) needs { std.sys.Fs } {
-    try { save_state(ui.git_dir, ui.review.branch.clone(), ui.state.clone())? } catch {
-        _ => set_status(mut ui, "could not save state"),
-    }
+fn persist(mut ui: Ui) -> bool needs { std.sys.Fs } {
+    let ok: bool = try { save_state(ui.git_dir, ui.review.branch.clone(), ui.state.clone())?; true } catch { _ => false }
+    if !ok { set_status(mut ui, "could not save state") }
+    ok
 }
 
 fn edit_selected_comment(mut ui: Ui) {
@@ -1547,8 +1473,9 @@ fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs } {
     ui.state.comments = cs
     ui.comment_rows = rs
     ui.cursor_comment = .None
-    persist(mut ui)
-    set_status(mut ui, "deleted draft #${c.id}")
+    if persist(mut ui) {
+        set_status(mut ui, "deleted draft #${c.id}")
+    }
 }
 
 fn clear_review_state(mut ui: Ui) needs { std.sys.Fs } {

@@ -105,9 +105,9 @@ pub fn parse_with_plugin(plugin_path: str, symbol: str, src: str) -> TsParseResu
     if abi != TS_SHIM_ABI {
         return TsParseResult { ok: false, has_error: false, error: "tree-sitter bridge ABI mismatch", nodes: [] }
     }
-    let pb: Vec<u8> = std.bytes.of_str(plugin_path.clone())
-    let sb: Vec<u8> = std.bytes.of_str(symbol.clone())
-    let tb: Vec<u8> = std.bytes.of_str(src.clone())
+    let pb: Vec<u8> = std.bytes.of_str(plugin_path)
+    let sb: Vec<u8> = std.bytes.of_str(symbol)
+    let tb: Vec<u8> = std.bytes.of_str(src)
     let handle: u64 = TsPluginSys.bldiff_ts_parse(pb.view_of(), sb.view_of(), tb.view_of())
     if handle == 0u64 {
         return TsParseResult { ok: false, has_error: false, error: "tree-sitter bridge returned no handle", nodes: [] }
@@ -261,8 +261,7 @@ priv fn definition_name(nodes: [TsNode], idx: u64) -> str {
 }
 
 /// Turns a parsed plugin node stream into normalized enclosing definitions.
-pub fn extract_definitions(lang: str, nodes: Vec<TsNode>) -> Vec<Definition> {
-    let _ = lang
+pub fn extract_definitions(nodes: Vec<TsNode>) -> Vec<Definition> {
     let defs: Vec<Definition> = []
     for i in 0..nodes.len() {
         match definition_kind_for(nodes, i) {

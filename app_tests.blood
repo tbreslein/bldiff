@@ -105,7 +105,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
         let built = build_patch(old, new, 0u64, 3u64)
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
         let ui = Ui {
@@ -176,7 +176,7 @@ test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
         let built = build_patch(old, new, 0u64, 3u64)
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 2u64, deleted: 0u64, row_start: 0u64, row_end: built.rows.len() }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
         let ui = make_test_ui(".", ".", rv, default_state(), [])
@@ -234,8 +234,8 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
             Row { kind: RowKind.Add, text: "c", old_no: 0u64, new_no: 1u64, file_index: 1u64 },
         ]
         let files: Vec<FilePatch> = [
-            FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 4u64 },
-            FilePatch { path: "b.txt", status: "modified", added: 1u64, deleted: 0u64, row_start: 4u64, row_end: 7u64 },
+            FilePatch { path: "a.txt", row_start: 0u64, row_end: 4u64 },
+            FilePatch { path: "b.txt", row_start: 4u64, row_end: 7u64 },
         ]
         let rv = Review { branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted", files, rows }
         let state = StateData {
@@ -365,7 +365,7 @@ test "z centers selected line; configured keybind chains move and center" {
         }
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 30u64, deleted: 0u64, row_start: 0u64, row_end: 30u64 }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 30u64 }],
             rows,
         }
         let ui = make_test_ui(".", ".", rv, default_state(), [])
@@ -387,8 +387,8 @@ test "z centers selected line; configured keybind chains move and center" {
         let rv2 = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
             files: [
-                FilePatch { path: "a.txt", status: "modified", added: 10u64, deleted: 0u64, row_start: 0u64, row_end: 10u64 },
-                FilePatch { path: "b.txt", status: "modified", added: 10u64, deleted: 0u64, row_start: 10u64, row_end: 21u64 },
+                FilePatch { path: "a.txt", row_start: 0u64, row_end: 10u64 },
+                FilePatch { path: "b.txt", row_start: 10u64, row_end: 21u64 },
             ],
             rows: rows2,
         }
@@ -409,7 +409,7 @@ test "command palette runs commands and keybind list shows configured bindings" 
         let built = build_patch(old, new, 0u64, 3u64)
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
         let ui = make_test_ui(".", ".", rv, default_state(), [])
@@ -457,7 +457,7 @@ test "command palette opens grammar catalog with current file language first" {
         ]
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "src/app.py", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 2u64 }],
+            files: [FilePatch { path: "src/app.py", row_start: 0u64, row_end: 2u64 }],
             rows,
         }
         let ui = make_test_ui(".", ".", rv, default_state(), [])
@@ -507,7 +507,7 @@ test "update grammar picker and update all commands work from the palette" {
         ]
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "src/app.mini", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 2u64 }],
+            files: [FilePatch { path: "src/app.mini", row_start: 0u64, row_end: 2u64 }],
             rows,
         }
         let git_dir = std.path.join(repo.clone(), ".git")
@@ -557,7 +557,7 @@ test "picker scroll stays put while moving inside the visible window" {
         let built = build_patch(old, new, 0u64, 3u64)
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
         let ui = make_test_ui(".", ".", rv, default_state(), [])
@@ -596,7 +596,7 @@ test "stale comments are visible, editable, and never sealed" {
         let built = build_patch(old, new, 0u64, 3u64)
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
         let add_row: u64 = NO_ROW
@@ -685,7 +685,7 @@ test "manual re-anchor moves stale draft to a live row and range" {
         ]
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.ts", status: "modified", added: 3u64, deleted: 0u64, row_start: 0u64, row_end: rows.len() }],
+            files: [FilePatch { path: "a.ts", row_start: 0u64, row_end: rows.len() }],
             rows,
             contexts: [FileContext {
                 path: "a.ts",
@@ -762,7 +762,7 @@ test "manual re-anchor cancels and refuses live or sealed drafts" {
         ]
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 0u64, row_start: 0u64, row_end: 2u64 }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 2u64 }],
             rows,
         }
         let state = StateData {
@@ -796,6 +796,77 @@ test "manual re-anchor cancels and refuses live or sealed drafts" {
     }
 }
 
+test "relocate clears stale semantic anchors and persist reports failures" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-anchor-clear")?
+        defer t.close_quiet()
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "const x = 1", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.ts", row_start: 0u64, row_end: 2u64 }],
+            rows,
+            contexts: [FileContext {
+                path: "a.ts", lang: "ts",
+                old_lines: [], new_lines: ["const x = 1".clone()],
+                old_defs: [], new_defs: [],
+            }],
+        }
+        let old_anchor = SemanticAnchor {
+            lang: "ts".clone(), node_kind: "function".clone(), name: "old".clone(),
+            node_start_line: 10u64, node_end_line: 20u64, start_offset: 4u64, end_offset: 4u64,
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [Comment {
+                id: 1u64, file: "a.ts", side: Side.New, start_line: 99u64, end_line: 99u64,
+                kind: Kind.Todo, body: "moved", quote: ["const x = 1".clone()], sealed: false,
+                anchor: .Some(old_anchor),
+            }],
+        }
+        let ui = make_test_ui(t.path(), t.path(), rv, state, [NO_ROW])
+        relocate_all(mut ui)
+        assert ui.comment_rows[0] == 1u64
+        assert ui.state.comments[0].start_line == 1u64 && ui.state.comments[0].end_line == 1u64
+        assert ui.state.comments[0].anchor is .None
+
+        // A git_dir that is a regular file makes save_state fail; persist must say so and return false.
+        let blocker = std.path.join(t.path(), "not-a-dir")
+        try { std.sys.write_text(blocker.clone(), "x")? } catch { _ => assert false }
+        ui.git_dir = blocker
+        assert !persist(mut ui)
+        assert ui.status.contains("could not save state")
+    }
+}
+
+test "IPC show and next clear thread and range selection state" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.FileHeader, text: "modified  b.txt", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+        Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 1u64, file_index: 1u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [
+            FilePatch { path: "a.txt", row_start: 0u64, row_end: 2u64 },
+            FilePatch { path: "b.txt", row_start: 2u64, row_end: 4u64 },
+        ],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.cursor_thread = .Some(0u64)
+    ui.visual = .Some(0u64)
+    assert request_show(mut ui, "b.txt:1".clone()) == "ok"
+    assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
+    ui.cursor_thread = .Some(0u64)
+    ui.visual = .Some(1u64)
+    assert request_next(mut ui) == "ok"
+    assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
+}
+
 test "PR threads render with authors, reply indentation, collapse, and actions" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
@@ -803,7 +874,7 @@ test "PR threads render with authors, reply indentation, collapse, and actions" 
         let built = build_patch(old, new, 0u64, 3u64)
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
         let ui = make_test_ui(".", ".", rv, default_state(), [])
@@ -936,7 +1007,7 @@ test "composer renders in place only, as a green-bordered box" {
     let built = build_patch(old, new, 0u64, 3u64)
     let rv = Review {
         branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-        files: [FilePatch { path: "a.txt", status: "modified", added: 1u64, deleted: 1u64, row_start: 0u64, row_end: built.rows.len() }],
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
         rows: built.rows,
     }
     let ui = Ui {
@@ -976,7 +1047,7 @@ test "ask_install prompts for a configured missing grammar and skip remembers th
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "src/a.mini", status: "modified", added: 0u64, deleted: 0u64, row_start: 0u64, row_end: 0u64 }],
+            files: [FilePatch { path: "src/a.mini", row_start: 0u64, row_end: 0u64 }],
             rows: [],
         }
         let ui = make_test_ui(".", ".git", rv, default_state(), [])
@@ -1020,7 +1091,7 @@ test "ask_install yes queues grammar install with progress and sync run installs
         let cache = std.path.join(t.path(), "cache")
         let rv = Review {
             branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
-            files: [FilePatch { path: "src/a.mini", status: "modified", added: 0u64, deleted: 0u64, row_start: 0u64, row_end: 0u64 }],
+            files: [FilePatch { path: "src/a.mini", row_start: 0u64, row_end: 0u64 }],
             rows: [],
         }
         let git_dir = std.path.join(repo.clone(), ".git")

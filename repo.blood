@@ -58,9 +58,6 @@ pub fn Row.anchor(c: Row) -> Option<(Side, u64)> {
 @derive(std.Show)
 pub struct FilePatch {
     pub path: str
-    pub status: str
-    pub added: u64
-    pub deleted: u64
     /// Half-open range of `Review.rows` owned by this file.
     pub row_start: u64
     pub row_end: u64
@@ -104,6 +101,8 @@ pub struct BuiltPatch {
     pub deleted: u64,
     pub binary: bool,
     pub changed: bool,
+    pub old_lines: Vec<str> = [],
+    pub new_lines: Vec<str> = [],
 }
 
 /// Diffs two blobs into display rows (no file header). Pure: tests drive it without a repo.
@@ -173,7 +172,15 @@ pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64
             }
         }
     }
-    BuiltPatch { rows, added: bd.stats.added, deleted: bd.stats.deleted, binary: false, changed: true }
+    BuiltPatch {
+        rows,
+        added: bd.stats.added,
+        deleted: bd.stats.deleted,
+        binary: false,
+        changed: true,
+        old_lines,
+        new_lines,
+    }
 }
 
 /// Accumulates files and their rows in order.
@@ -190,17 +197,20 @@ pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u
     let fi: u64 = a.files.len()
     let built = build_patch(old_data, new_data, fi, 3u64)
     if !built.changed { return }
-    let ctx = build_file_context(path.clone(), split_lines(old_data), split_lines(new_data))
-    if !built.binary && ctx.lang.len() > 0u64 { a.contexts.push(ctx) }
+    let BuiltPatch { rows, added, deleted, binary, changed: _, old_lines, new_lines } = built
+    if !binary {
+        let ctx = build_file_context(path.clone(), old_lines, new_lines)
+        if ctx.lang.len() > 0u64 { a.contexts.push(ctx) }
+    }
     let start: u64 = a.rows.len()
     a.rows.push(Row {
         kind: RowKind.FileHeader,
-        text: "${status}  ${path}  +${built.added} -${built.deleted}",
+        text: "${status}  ${path}  +${added} -${deleted}",
         old_no: 0u64,
         new_no: 0u64,
         file_index: fi,
     })
-    if built.binary {
+    if binary {
         a.rows.push(Row {
             kind: RowKind.Meta,
             text: "binary file differs",
@@ -209,10 +219,10 @@ pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u
             file_index: fi,
         })
     } else {
-        for r in built.rows { a.rows.push(r.clone()) }
+        for r in rows { a.rows.push(r.clone()) }
     }
     let end: u64 = a.rows.len()
-    a.files.push(FilePatch { path: path.clone(), status: status.clone(), added: built.added, deleted: built.deleted, row_start: start, row_end: end })
+    a.files.push(FilePatch { path: path.clone(), row_start: start, row_end: end })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -422,6 +432,19 @@ pub fn relocate(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     relocate_quote(rv, c)
 }
 
+fn row_line_on_side(r: Row, side: Side) -> Option<u64> {
+    match side {
+        Side.Old => match r.kind {
+            RowKind.Del | RowKind.Ctx => if r.old_no > 0u64 { .Some(r.old_no) } else { .None },
+            _ => .None,
+        },
+        Side.New => match r.kind {
+            RowKind.Add | RowKind.Ctx => if r.new_no > 0u64 { .Some(r.new_no) } else { .None },
+            _ => .None,
+        },
+    }
+}
+
 /// Quote-backed relocation fallback (also the whole behavior for old comments without an anchor).
 pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     if c.quote.len() == 0u64 { return .None }
@@ -429,42 +452,56 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     let .Some(f) = fi else { return .None }
     let fp = rv.files[f]
     let last: str = c.quote[c.quote.len() - 1u64]
+    let span: u64 = if c.quote.len() <= 1u64 {
+        0u64
+    } else if c.end_line >= c.start_line {
+        c.end_line - c.start_line
+    } else {
+        c.quote.len() - 1u64
+    }
+    let best: Option<(u64, u64, u64, u64)> = .None
     let i = fp.row_start
     while i < fp.row_end {
         let r = rv.rows[i]
-        let side_ok: bool = match r.anchor() {
-            .Some((s, _)) => s == c.side,
-            .None => false,
-        }
-        if side_ok && r.text == c.quote[0] {
-            // Nearest match to the old line wins; a range also needs its last quoted line.
-            let (_, start_ln) = r.anchor() ?? (c.side, 0u64)
-            let end_ln: u64 = start_ln + c.quote.len() - 1u64
-            let end_ok: bool = c.quote.len() == 1u64
-            if !end_ok {
-                let j = i + 1u64
-                while j < fp.row_end {
-                    let rj = rv.rows[j]
-                    match rj.anchor() {
-                        .Some((s, ln)) => {
-                            if s == c.side && ln == end_ln {
-                                end_ok = rj.text == last
-                                break
-                            }
-                            if s == c.side && ln > end_ln { break }
-                        },
-                        .None => (),
+        match row_line_on_side(r, c.side) {
+            .Some(start_ln) if r.text == c.quote[0] => {
+                let end_ln: u64 = start_ln + span
+                let end_ok: bool = c.quote.len() == 1u64
+                if c.quote.len() > 1u64 {
+                    let jstart = i + 1u64
+                    let j = jstart
+                    while j < fp.row_end {
+                        let rj = rv.rows[j]
+                        match row_line_on_side(rj, c.side) {
+                            .Some(ln) => {
+                                if ln == end_ln {
+                                    end_ok = rj.text == last
+                                    break
+                                }
+                                if ln > end_ln { break }
+                            },
+                            .None => (),
+                        }
+                        j += 1u64
                     }
-                    j += 1u64
                 }
-            }
-            if end_ok { return .Some((i, start_ln, end_ln)) }
+                if end_ok {
+                    let dist: u64 = if start_ln >= c.start_line { start_ln - c.start_line } else { c.start_line - start_ln }
+                    let better: bool = match best {
+                        .Some((best_dist, _, _, _)) => dist < best_dist,
+                        .None => true,
+                    }
+                    if better { best = .Some((dist, i, start_ln, end_ln)) }
+                }
+            },
+            _ => (),
         }
         i += 1u64
     }
-    // Second pass: collapse consecutive matches that are not adjacent rows is not attempted;
-    // the nearest match above is the quote-backed relocation.
-    .None
+    match best {
+        .Some((_, row, start_ln, end_ln)) => .Some((row, start_ln, end_ln)),
+        .None => .None,
+    }
 }
 
 /// One row of the commit picker.
