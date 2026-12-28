@@ -35,6 +35,22 @@ pub fn forge_label(f: Forge) -> str {
     }
 }
 
+pub fn forge_flag(f: Forge) -> str {
+    match f {
+        Forge.GitHub => "--gh".clone(),
+        Forge.GitLab => "--glab".clone(),
+        Forge.Tangled => "--tangled".clone(),
+    }
+}
+
+pub fn review_state_arg(state: ReviewState) -> str {
+    match state {
+        ReviewState.Comment => "comment".clone(),
+        ReviewState.Approve => "approved".clone(),
+        ReviewState.RequestChanges => "request-changes".clone(),
+    }
+}
+
 pub fn parse_review_state(text: str) -> Option<ReviewState> {
     match text.trim().clone() {
         "" | "comment" | "c" => .Some(ReviewState.Comment),
@@ -404,6 +420,31 @@ pub struct FilteredSubmission {
     pub warnings: Vec<str>
 }
 
+/// Only `[comment]` entries go to forges; todos and asks stay local for the agent.
+pub fn filter_pr_comments(sub: Submission) -> FilteredSubmission {
+    let kept: Vec<Comment> = []
+    let warnings: Vec<str> = []
+    for c in sub.comments.clone() {
+        if c.kind is Kind.Comment {
+            kept.push(c.clone())
+        } else {
+            warnings.push("${c.kind.ui_tag()} on ${c.location()} stays local for the agent (only [comment] is posted to PRs)".clone())
+        }
+    }
+    if warnings.len() == 0u64 {
+        return FilteredSubmission { sub: sub.clone(), warnings }
+    }
+    let filtered = Submission {
+        id: sub.id,
+        branch: sub.branch.clone(),
+        base: sub.base.clone(),
+        head: sub.head.clone(),
+        head_short: sub.head_short.clone(),
+        comments: kept,
+    }
+    FilteredSubmission { sub: filtered, warnings }
+}
+
 /// Drops comments whose file is not in the PR/MR diff, returning them as warnings. If the
 /// forge file list is unavailable (`None`), leaves the submission unchanged for the sink.
 pub fn filter_comments_for_changed_files(forge: Forge, sub: Submission, files_opt: Option<Vec<str>>) -> FilteredSubmission {
@@ -433,14 +474,20 @@ pub fn filter_comments_for_changed_files(forge: Forge, sub: Submission, files_op
     FilteredSubmission { sub: filtered, warnings }
 }
 
-/// Fetches the PR/MR changed files (best-effort) and filters comments to those files.
+/// Filters to PR comments and drops files outside the PR/MR diff (best-effort).
 pub fn filter_submission_for_forge(forge: Forge, root: str, sub: Submission) -> FilteredSubmission needs { std.sys.Process } {
+    let pr_only = filter_pr_comments(sub)
+    if pr_only.sub.comments.len() == 0u64 { return pr_only }
     let files_opt: Option<Vec<str>> = match forge {
         Forge.GitHub => github_changed_files(root),
         Forge.GitLab => gitlab_changed_files(root),
         Forge.Tangled => .None,
     }
-    filter_comments_for_changed_files(forge, sub, files_opt)
+    let in_files = filter_comments_for_changed_files(forge, pr_only.sub, files_opt)
+    let warnings: Vec<str> = []
+    for w in pr_only.warnings { warnings.push(w.clone()) }
+    for w in in_files.warnings { warnings.push(w.clone()) }
+    FilteredSubmission { sub: in_files.sub, warnings }
 }
 
 pub struct SubmitResult {
@@ -532,7 +579,7 @@ pub fn post_submission(forge: Forge, root: str, git_dir: str, sub: Submission, s
     SubmitResult { error, warnings: filtered.warnings, sent }
 }
 
-pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter, state_override: Option<ReviewState>, body_override: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     match forge_auth_error(forge, root) {
         .Some(e) => { forge_err("bldiff: ${e}"); return 1 },
         .None => (),
@@ -543,10 +590,23 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
         forge_err("bldiff: no pending submission for ${consumer}")
         return 1
     }
-    let prompt_meta = prompt_review_meta(mut prompter, forge)
-    let .Some(meta) = prompt_meta else {
-        forge_err("bldiff: review prompt cancelled")
-        return 1
+    let meta: ReviewMeta = match state_override {
+        .Some(st) => {
+            let body: str = match body_override { .Some(b) => b.clone(), .None => "".clone() }
+            ReviewMeta { state: st, body }
+        },
+        .None => {
+            if forge is Forge.Tangled {
+                ReviewMeta { state: ReviewState.Comment, body: "" }
+            } else {
+                let prompt_meta = prompt_review_meta(mut prompter, forge)
+                let .Some(m) = prompt_meta else {
+                    forge_err("bldiff: review prompt cancelled")
+                    return 1
+                }
+                m
+            }
+        },
     }
     let result = post_submission(forge, root, git_dir.clone(), sub.clone(), meta.state, meta.body)
     for w in result.warnings { forge_err("bldiff: warning: ${w}") }
@@ -565,13 +625,47 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
 @derive(Copy, std.Eq, std.Show)
 pub enum PrFilter { Mine, Review, Any }
 
-@derive(std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct PullRequest {
     pub id: str
     pub title: str
     pub source: str
     pub target: str
     pub author: str,
+}
+
+@derive(std.Json)
+pub struct SubmitPlanPayload {
+    pub sub: Submission
+    pub pr: PullRequest
+    pub warnings: Vec<str> = []
+}
+
+pub struct PlanOutcome {
+    pub payload: Option<SubmitPlanPayload>
+    pub error: str
+}
+
+/// Preflights a TUI forge submission: auth, next pending submission, current PR, filtering.
+pub fn build_submit_plan(forge: Forge, root: str, git_dir: str) -> PlanOutcome needs { std.sys.Fs, std.sys.Process } {
+    match forge_auth_error(forge, root.clone()) {
+        .Some(e) => return PlanOutcome { payload: .None, error: e },
+        .None => (),
+    }
+    let consumer: str = forge_consumer(forge)
+    let pending: Option<Submission> = next_pending(git_dir, consumer)
+    let .Some(sub) = pending else {
+        return PlanOutcome { payload: .None, error: "no pending submission for ${forge_consumer(forge)} — press s to seal drafts first".clone() }
+    }
+    let pr_opt: Option<PullRequest> = current_pull_request(forge, root.clone())
+    let .Some(pr) = pr_opt else {
+        return PlanOutcome { payload: .None, error: "no open ${forge_label(forge)} for the current branch".clone() }
+    }
+    let filtered = filter_submission_for_forge(forge, root, sub)
+    PlanOutcome {
+        payload: .Some(SubmitPlanPayload { sub: filtered.sub, pr, warnings: filtered.warnings }),
+        error: "",
+    }
 }
 
 @derive(std.Eq, std.Show)

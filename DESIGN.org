@@ -115,10 +115,11 @@ three PR scopes); modes that need refs open a fuzzy picker.
 
 * 4. Comments and anchors
 
-Kinds: =todo= (change this), =question= (answer this; do not change code
-for it), and =comment= (general/forge note; key =c=). Keys: =t= for todo,
-=a= for "ask", =c= for comment. The payload tags are =[todo]=,
-=[question]=, =[comment]=.
+Kinds: =todo= (change this; agent-local), =question= / ask (answer this
+without changing code; agent-local), and =comment= (PR/forge note; only
+comments are posted to forges, key =c=). Keys: =t= for todo, =a= for ask,
+=c= for PR comment. Payload tags are =[todo]=, =[question]=, =[comment]=;
+the UI labels asks as =[ask]= and forge entries as =PR comment=.
 
 ** Anchor model — B (quoted lines), v1
 
@@ -138,7 +139,8 @@ state and is shown at the bottom of the diff in a =stale comments= section
 with its original location and quote. Stale drafts can be selected and
 edited, deleted, or manually re-anchored like live drafts, but =s= skips them
 (they stay unsealed) and reports how many were skipped; sealed stale comments
-stay visible but immutable. Re-anchoring (=A= on a stale draft, then navigate
+stay visible but not editable (deletable from the state view), while sealed
+submission files stay immutable. Re-anchoring (=A= on a stale draft, then navigate
 to a live row or =v= range and =Enter=; =Esc= cancels) refreshes file, side,
 lines, quote, and semantic anchor, persists, and clears stale status.
 
@@ -422,7 +424,19 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 - *Composer scrolling*: the viewport follows the composer box (and its
   wrapped/multiline height), revealing the whole box when it fits or the
   caret line when it is taller than the viewport; anchoring on the bottom row
-  or a range ending at the viewport bottom no longer hides the input.
+  or a range ending at the viewport bottom no longer hides the input. An
+  upward range selection opens the composer at the bottom of the range and
+  moves the cursor there.
+- *Floating windows*: all modal overlays share one floating-window frame
+  (full four-sided border, title, bottom hints) in =FloatWindow= /
+  =paint_float_window=; pickers fill it with a query/list and the submit
+  widget fills it with tabs.
+- *Unified submit widget*: GitHub/GitLab submissions use one floating window
+  with =Summary= / =Review action= / =Review comment= tabs switched by
+  =Tab= / =Shift-Tab=. Review comment is the multiline composer inside the
+  window; =Enter= / =Ctrl-s= sends from any tab, =Ctrl-o= opens =$EDITOR=.
+  The header always shows the configured forge and origin; =:= offers
+  =Switch forge=.
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
   the state color (green while editing, red for a drafted todo, blue for a
@@ -466,8 +480,9 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   and reads it back on exit 0 (non-zero exit keeps the old body and shows a
   status message); the temp file is removed afterwards. =Enter= on a
   selected draft opens the same composer pre-filled (=edit_id=) and saving
-  updates the draft in place; =x= deletes a selected draft. Sealed comments
-  are immutable and reject edit/delete with a status message. =C= twice
+  updates the draft in place; =x= deletes a selected draft or removes a
+  sealed comment from the current view (sealed edits still reject with
+  =immutable=; submission files stay immutable). =C= twice
   (with =Esc= to cancel) clears the active scope/session's comment state
   (=.git/bldiff/branches/<branch>.json= for uncommitted, or
   =.git/bldiff/sessions/<branch>/<session>.json= for other scopes/PRs);
@@ -533,15 +548,17 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =z= | center selected line in viewport (selection stays) | done |
 | =v= then =t= / =a= | range comment (todo / ask) | done |
 | =t= | new todo on current line | done |
-| =a= | new question ("ask") on current line | done |
-| =c= | new general/forge comment on current line | done |
+| =a= | new ask (agent-local, payload =[question]=) on current line | done |
+| =c= | new PR comment (only kind posted to forges) on current line | done |
 | =Enter= on a selected draft | edit the draft in place | done |
 | =Enter= on a selected PR thread | collapse / expand replies | done |
 | =A= on a stale draft | re-anchor to a live row/range (=v= range, =Enter= confirms, =Esc= cancels) | done |
-| =x= on a selected draft | delete the draft | done |
+| =x= on a selected comment | delete draft / remove sealed comment from view | done |
 | =R= on a selected PR thread | reply to the thread | done |
 | =E= on a selected PR thread | edit your own last comment | done |
-| =S= | submit pending comments to the configured PR/MR after a summary preview | done |
+| =S= | submit PR comments to the configured PR/MR (unified summary/action/comment widget, background spinner) | done |
+| =:= then =Switch forge= | change the saved forge; header shows forge/origin | done |
+| =Tab= / =Shift-Tab= in submit widget | switch Summary / Review action / Review comment | done |
 | =T= | toggle loading PR/MR threads | done |
 | =C= then =C= | clear comment state for the active scope/session (=Esc= cancels) | done |
 | =s= | send (seal) all drafts as one submission | done |
@@ -603,7 +620,8 @@ Stale comments remain visible in a bottom =stale comments= section with
 their original location and quoted lines, are selectable, and stale drafts
 can be edited/deleted. =s= seals only live drafts, leaves stale drafts
 unsealed, and reports the number skipped; a send with only stale drafts
-seals nothing. Sealed stale comments are visible but immutable.
+seals nothing. Sealed stale comments are visible and not editable (deletable
+from the view; submission files stay immutable).
 
 ** v0.2.x — forge sinks, PR pickers, threads (done)
 
@@ -637,16 +655,17 @@ missing tools/plugins/parse failures.
 
 The TUI has =S= (=submit_pr=) and unbound palette commands =submit_github=,
 =submit_gitlab=, and =submit_tangled= for posting the next pending
-submission without leaving the review. The command checks forge auth,
-resolves the pending submission and current branch PR/MR, and opens a
-scrollable summary of the target plus every comment's kind, location, and
-body; Enter continues (Tangled submits), then GitHub/GitLab ask for review
-state and an optional review comment before posting and advancing the forge
-cursor. Comments on files outside the PR/MR changed-file list are dropped
-with warnings (shown in the summary and CLI stderr) instead of failing the
-submission; if nothing remains and the review is a plain comment with no
-body, posting is skipped while still advancing the cursor. Esc cancels
-without posting; errors surface in the status line.
+submission without leaving the review. Preflight runs as a background
+bldiff child (=submit-plan=) with a footer spinner; its JSON plan opens the
+unified floating widget with =Summary= / =Review action= / =Review comment=
+tabs (=Tab= / =Shift-Tab=). Submitting runs a background =bldiff submit
+--state ... [--body ...]= child with a spinner and status feedback. Only
+=[comment]= entries are posted to forges; =[todo]= and =[ask]= entries stay
+local with warnings. Comments on files outside the PR/MR changed-file list
+are dropped with warnings; if nothing remains for a plain comment review,
+posting is skipped while the cursor still advances. Esc cancels without
+posting; errors surface in the status line. The header shows configured
+forge + origin and =:= has =Switch forge=.
 
 ** v0.2.x — scope sessions and window fixes (done)
 
@@ -664,7 +683,8 @@ bottom.
 Stale drafts can be re-anchored in the TUI: select one, press =A=, move to a
 live diff row (optionally =v= for a range), and press =Enter= to update its
 file/side/lines/quote/semantic anchor, persist it, and clear stale status;
-=Esc= cancels. Sealed comments remain immutable and =s= still skips still-stale
+=Esc= cancels. Sealed comments cannot be edited (but can be deleted from the
+view) and =s= still skips still-stale
 drafts.
 
 ** Later — forge refinements and polish (stretch)
@@ -705,11 +725,11 @@ drafts.
   falls back to top-level comments/all open PRs. GitLab draft creation can
   leave unsubmitted drafts or duplicate notes on retry after a midway
   failure.
-- *Editing/deleting saved comments*: settled for v0.2 — drafts edit with
-  =Enter= and delete with =x=, sealed comments are immutable, and =C C=
-  clears the active scope/session state (sessions are keyed by scope/PR and
-  viewed through =views/<branch>.json=). Whether sealed submissions ever
-  need a retraction/editing path is still open.
+- *Editing/deleting saved comments*: drafts edit with =Enter= and delete
+  with =x=; sealed comments refuse edits but can be deleted from the active
+  state view, and =C C= clears the active scope/session state (sessions are
+  keyed by scope/PR and viewed through =views/<branch>.json=). Whether
+  sealed submissions ever need a retraction/editing path is still open.
 - *Socket lifetime*: the TUI removes and rebinds the socket path on start;
   a second running bldiff on the same repo would take it over. Single
   instance is assumed; detection is not designed.
@@ -753,8 +773,8 @@ Built in Blood 0.0.25 alongside this document.
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab, posts the next pending submission, advances that forge's cursor), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear scope state, =s= send, =S= submit to PR/MR, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
-- *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then remote tracking branches; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. The picker is a full single-line bordered floating box, drawn over a muted diff, and every picker (scope, commit, branch, commands, keybinds, grammar install) goes through =open_picker= / =paint_picker=.
-- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit/delete drafts, =A= re-anchors a stale draft to a live row/range, sealed comments are immutable, and =C C= clears the active scope/session state (other sessions and sealed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row.
+- *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then remote tracking branches; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. Picker and submit overlays share =FloatWindow= / =paint_float_window= (full four-sided border, title, bottom hints); every picker (scope, commit, branch, commands, keybinds, grammar install, forge) goes through =open_picker= / =paint_picker=.
+- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit drafts / delete drafts or remove sealed comments from view, =A= re-anchors a stale draft to a live row/range, sealed edits are refused while sealed submissions stay immutable, and =C C= clears the active scope/session state (other sessions and sealed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row; upward ranges place the composer at the bottom row.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
 - *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =update [name...]=, =list=, =remove <name>=, =doctor=. =update= rebuilds installed grammars from current config source/path/ref, else current builtin pin, else recorded =meta.json= origin/repo/path/ref; local paths recompile working tree, branch refs pull latest, pinned tags rebuild same tag; failed compile keeps old plugin/meta. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + parser files, and source-only dirs with =grammar.js= auto-run =tree-sitter generate= in a temp copy when the CLI is available. Configured =[treesitter]= (=enabled= default true, =auto_install=, =auto_update= default =[]= off / ="all_installed"= / list, =ask_install= default false, =git=/=tree_sitter=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs, and loaded plugin handles are cached by path/symbol + file stamp so repeated parses avoid =dlopen= while updated plugins reload. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-update (configured installed names or all installed) runs before auto-install in a background startup job shown with the TUI spinner; ask-install shows a yes/no picker for configured missing grammars when a review file needs them (suppressed while a grammar job is running). Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=/=tree-sitter=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
@@ -766,7 +786,7 @@ Built in Blood 0.0.25 alongside this document.
 
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + parser files (source-only grammar checkouts with =grammar.js= auto-generate via the =tree-sitter= CLI when present in a temp copy, else need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
-- Sealed comments are immutable; there is no retraction/editing path for a sealed submission.
+- Sealed comments cannot be edited; deleting one removes it from the active state view while sealed submission files remain immutable (no retraction path for already-posted/sent submissions).
 - Automated tests are headless (=Ui= driven directly; no pty in the agent sandbox). The TUI has been exercised interactively by the author (pickers, comments, ranges, colors); there is no automated terminal-paint test yet. Editor suspend/reopen is verified manually (the helper argv/process/temp-file path is tested with a fake editor; the host close/reopen itself needs a real terminal).
 - =package.lock= pins tag =v0.0.25= (commit =427981f4d5a53da52eaa1f70b75170bd23c2de46=); =blood pkg fetch= verified the pinned tree hashes on the networked checkout.
 - Config is a TOML subset (flat =[colors]=, =[keys]=, =[ui]=, =[treesitter]=, and =[grammars.<name>]= tables, see §14); other settings and the full TOML surface can move to bundled =pkg/toml= when they grow.

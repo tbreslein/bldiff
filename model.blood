@@ -77,6 +77,24 @@ pub fn Kind.tag(k: Kind) -> str {
     }
 }
 
+/// Short UI tag for comment boxes (asks display as `[ask]`; payload keeps `[question]`).
+pub fn Kind.ui_tag(k: Kind) -> str {
+    match k {
+        Kind.Todo => "todo",
+        Kind.Question => "ask",
+        Kind.Comment => "comment",
+    }
+}
+
+/// User-facing role: todos/asks stay with the agent, comments go to PRs.
+pub fn Kind.role_label(k: Kind) -> str {
+    match k {
+        Kind.Todo => "todo for agent",
+        Kind.Question => "ask for agent",
+        Kind.Comment => "PR comment",
+    }
+}
+
 /// `42` for a single line, `42-44` for a range.
 pub fn Comment.range_label(c: Comment) -> str {
     if c.start_line == c.end_line {

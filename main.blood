@@ -11,7 +11,7 @@ fn usage() -> str {
     s.push("  bldiff show <path[:line]>   move the running TUI to a file or line\n")
     s.push("  bldiff next            move the running TUI to the next changed file\n")
     s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
-    s.push("  bldiff submit [--gh|--glab|--tangled]  post the next sealed submission to a forge\n")
+    s.push("  bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge\n")
     s.push("  bldiff skill           print the agent skill in markdown\n")
     s.push("  bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin\n")
     s.push("  bldiff grammar update [name...]  rebuild installed grammar plugins\n")
@@ -394,28 +394,96 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         return 2
     }
     let (root, git_dir) = rp
-    if verb == "submit" {
+    if verb == "submit-plan" {
         let flag: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
-        let chosen: Option<Forge> = if flag.len() > 0u64 {
-            let parsed: Option<Forge> = match flag {
-                "--gh" => .Some(Forge.GitHub),
-                "--glab" => .Some(Forge.GitLab),
-                "--tangled" => .Some(Forge.Tangled),
-                _ => .None,
-            }
-            let .Some(f) = parsed else {
-                eprint("bldiff: submit accepts --gh, --glab, or --tangled")
-                return 2
-            }
-            .Some(f)
-        } else {
-            match load_forge_choice(git_dir) {
+        let chosen: Option<Forge> = match flag.clone() {
+            "--gh" => .Some(Forge.GitHub),
+            "--glab" => .Some(Forge.GitLab),
+            "--tangled" => .Some(Forge.Tangled),
+            "" => match load_forge_choice(git_dir.clone()) {
                 .Some(name) => parse_forge_name(name),
                 .None => .None,
+            },
+            _ => {
+                eprint("bldiff: submit-plan accepts --gh, --glab, or --tangled")
+                return 2
+            },
+        }
+        let .Some(f) = chosen else {
+            eprint("bldiff: no forge selected")
+            return 2
+        }
+        let outcome = build_submit_plan(f, root.clone(), git_dir.clone())
+        match outcome.payload {
+            .Some(payload) => {
+                write_out("${std.json.encode(payload)}\n")
+                return 0
+            },
+            .None => {
+                eprint("bldiff: ${outcome.error}")
+                return 1
+            },
+        }
+    }
+    if verb == "submit" {
+        let chosen: Option<Forge> = .None
+        let state_opt: Option<ReviewState> = .None
+        let body_opt: Option<str> = .None
+        let i = 1u64
+        while i < args.len() {
+            let a: str = args[i].clone()
+            match a.clone() {
+                "--gh" => { chosen = .Some(Forge.GitHub); i += 1u64 },
+                "--glab" => { chosen = .Some(Forge.GitLab); i += 1u64 },
+                "--tangled" => { chosen = .Some(Forge.Tangled); i += 1u64 },
+                "--state" => {
+                    if i + 1u64 >= args.len() {
+                        eprint("bldiff: --state needs a value")
+                        return 2
+                    }
+                    let .Some(st) = parse_review_state(args[i + 1u64].clone()) else {
+                        eprint("bldiff: unknown review state (use comment, approved, or request-changes)")
+                        return 2
+                    }
+                    state_opt = .Some(st)
+                    i += 2u64
+                },
+                "--body" => {
+                    if i + 1u64 >= args.len() {
+                        eprint("bldiff: --body needs a value")
+                        return 2
+                    }
+                    body_opt = .Some(args[i + 1u64].clone())
+                    i += 2u64
+                },
+                _ => {
+                    if std.text.starts_with(a.clone(), "--state=") {
+                        let val: str = a[8u64..a.len()].clone()
+                        let .Some(st) = parse_review_state(val) else {
+                            eprint("bldiff: unknown review state (use comment, approved, or request-changes)")
+                            return 2
+                        }
+                        state_opt = .Some(st)
+                        i += 1u64
+                    } else if std.text.starts_with(a.clone(), "--body=") {
+                        body_opt = .Some(a[7u64..a.len()].clone())
+                        i += 1u64
+                    } else {
+                        eprint("bldiff: submit accepts --gh, --glab, --tangled, --state, or --body")
+                        return 2
+                    }
+                },
             }
         }
+        let forge_chosen: Option<Forge> = match chosen {
+            .Some(f) => .Some(f),
+            .None => match load_forge_choice(git_dir.clone()) {
+                .Some(name) => parse_forge_name(name),
+                .None => .None,
+            },
+        }
         let prompter: Prompter = Prompter.new()
-        let forge: Option<Forge> = match chosen {
+        let forge: Option<Forge> = match forge_chosen {
             .Some(f) => .Some(f),
             .None => prompt_forge_choice(mut prompter),
         }
@@ -423,8 +491,8 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             eprint("bldiff: no forge selected")
             return 2
         }
-        let _ = try { save_forge_choice(git_dir, forge_consumer(f))? } catch { _ => () }
-        return submit_forge(f, root, git_dir, mut prompter)
+        let _ = try { save_forge_choice(git_dir.clone(), forge_consumer(f))? } catch { _ => () }
+        return submit_forge(f, root, git_dir, mut prompter, state_opt, body_opt)
     }
     if verb == "wait" {
         let json: bool = args.len() > 1u64 && args[1] == "--json"
@@ -455,6 +523,11 @@ fn dark_theme() -> ui.tokens.Theme { ui.tokens.Theme.Dark }
 struct GrammarChild {
     child: std.sys.IoChild
     job: GrammarJob
+}
+
+struct ForgeChild {
+    child: std.sys.IoChild
+    job: ForgeJob
 }
 
 fn spawn_grammar_child(job: GrammarJob, forced_config: str) -> Option<GrammarChild> needs { std.sys.Process } {
@@ -523,6 +596,75 @@ fn poll_grammar_child(mut ui: Ui, move active: Option<GrammarChild>) -> Option<G
     }
 }
 
+fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> needs { std.sys.Process } {
+    let exe: str = try { std.sys.Process.self_path()? } catch { _ => return .None }
+    let cmd: std.sys.Command = std.sys.command(exe)
+    if forced_config.len() > 0u64 {
+        std.sys.arg(mut cmd, "--config".clone())
+        std.sys.arg(mut cmd, forced_config.clone())
+    }
+    match job.kind {
+        ForgeJobKind.Plan => {
+            std.sys.arg(mut cmd, "submit-plan".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+        },
+        ForgeJobKind.Send => {
+            std.sys.arg(mut cmd, "submit".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--state".clone())
+            std.sys.arg(mut cmd, review_state_arg(job.state))
+            if job.body.len() > 0u64 {
+                std.sys.arg(mut cmd, "--body".clone())
+                std.sys.arg(mut cmd, job.body.clone())
+            }
+        },
+    }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child: std.sys.IoChild = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return .None }
+    .Some(ForgeChild { child, job: job.clone() })
+}
+
+fn poll_forge_child(mut ui: Ui, move active: Option<ForgeChild>) -> Option<ForgeChild> needs { std.sys.Process } {
+    let .Some(run) = move active else { return .None }
+    let waited: std.Option<std.sys.Exit> = try {
+        run.child.wait_within(0u64)?
+    } catch {
+        _ => {
+            run.child.abort()
+            finish_forge_job(mut ui, run.job.clone(), false, "", "could not poll forge command")
+            return .None
+        },
+    }
+    match waited {
+        .Some(_) => {
+            let output: std.sys.Output = try {
+                run.child.close()?
+            } catch {
+                _ => {
+                    finish_forge_job(mut ui, run.job.clone(), false, "", "could not collect forge command output")
+                    return .None
+                },
+            }
+            let ok: bool = match output.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            finish_forge_job(mut ui, run.job.clone(), ok, output.stdout, output.stderr)
+            .None
+        },
+        .None => {
+            ui.forge_frame += 1u64
+            .Some(run)
+        },
+    }
+}
+
 fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup, TsPluginSys } {
     let pair = find_repo()
     let .Some(rp) = pair else {
@@ -561,6 +703,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let exit_code: u8 = 0u8
     let first_host: bool = true
     let active_grammar: Option<GrammarChild> = .None
+    let active_forge: Option<ForgeChild> = .None
     while !quit && exit_code == 0u8 {
         let host: terminal.Host = tui.open_host(cfg)
         if !host.is_tty() {
@@ -582,6 +725,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         while !quit && !suspend && host.is_tty() {
             // 1. Feed terminal events.
             let animating: bool = active_grammar is .Some(_) || ui.grammar_job is .Some(_)
+                || active_forge is .Some(_) || ui.forge_job is .Some(_)
             let timeout_ns: u64 = if animating { 100_000_000u64 } else { 500_000_000u64 }
             let wait: u64 = std.u64.saturating_add(host.now(), timeout_ns)
             let got: i64 = host.read(wait, mut buf)
@@ -631,6 +775,24 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             }
             active_grammar = poll_grammar_child(mut ui, move next_grammar)
             if had_grammar || active_grammar is .Some(_) || ui.grammar_busy.len() > 0u64 { redraw = true }
+            // 1c. Start/drain a background forge plan or posting child.
+            let had_forge: bool = active_forge is .Some(_) || ui.forge_job is .Some(_)
+            let current_forge: Option<ForgeChild> = move active_forge
+            let next_forge: Option<ForgeChild> = match current_forge {
+                .Some(run) => .Some(run),
+                .None => match take_forge_job(mut ui) {
+                    .Some(job) => match spawn_forge_child(job.clone(), forced_path.clone()) {
+                        .Some(run) => .Some(run),
+                        .None => {
+                            finish_forge_job(mut ui, job, false, "", "could not start forge command")
+                            .None
+                        },
+                    },
+                    .None => .None,
+                },
+            }
+            active_forge = poll_forge_child(mut ui, move next_forge)
+            if had_forge || active_forge is .Some(_) || ui.forge_busy.len() > 0u64 { redraw = true }
             // 2. Serve socket requests from the bldiff CLI.
             let served: bool = false
             if listener is .Some(lfd) {
@@ -691,12 +853,25 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 let edited: Option<str> = edit_temp_text(editor, ui.root.clone(), tmp, text)
                 apply_body_edit(mut ui, edited)
             },
+            .Some(EditorJob.SubmitBody { text }) => {
+                let tmp: str = comment_temp_path()
+                let edited: Option<str> = edit_temp_text(editor, ui.root.clone(), tmp, text)
+                apply_submit_body_edit(mut ui, edited)
+            },
             .None => (),
         }
     }
     match move active_grammar {
         .Some(run) => {
             let GrammarChild { child, job } = run
+            let _ = job
+            std.sys.IoChild.abort(move child)
+        },
+        .None => (),
+    }
+    match move active_forge {
+        .Some(run) => {
+            let ForgeChild { child, job } = run
             let _ = job
             std.sys.IoChild.abort(move child)
         },

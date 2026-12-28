@@ -326,30 +326,32 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
         assert ui.input is .None
         assert ui.state.comments.len() == 4u64
         assert ui.state.comments[0].id == 1u64 && ui.state.comments[0].body == "first draft!"
-        // Sealed comments reject edits and deletes.
+        // Sealed comments reject edits but can be removed from the view.
         ui.cursor = 3u64
         ui.cursor_comment = .Some(2u64)
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
         assert ui.input is .None && ui.status.contains("immutable")
         let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
-        assert ui.state.comments.len() == 4u64 && ui.status.contains("immutable")
+        assert ui.state.comments.len() == 3u64
+        assert ui.state.comments[0].id == 1u64 && ui.state.comments[1].id == 2u64 && ui.state.comments[2].id == 4u64
+        assert ui.status.contains("removed sealed comment #3")
         // Delete draft.
         ui.cursor = 2u64
         ui.cursor_comment = .Some(0u64)
         let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
-        assert ui.state.comments.len() == 3u64
+        assert ui.state.comments.len() == 2u64
         assert ui.state.comments[0].id == 2u64
-        assert ui.comment_rows.len() == 3u64
+        assert ui.comment_rows.len() == 2u64
         assert ui.cursor_comment is .None && ui.status.contains("deleted draft #1")
         // Clear requires two C presses; Esc cancels.
         let _ = on_key(mut ui, 'C', 0u8, terminal.KEY_PRESS)
-        assert ui.pending_clear && ui.state.comments.len() == 3u64
+        assert ui.pending_clear && ui.state.comments.len() == 2u64
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
-        assert !ui.pending_clear && ui.state.comments.len() == 3u64
+        assert !ui.pending_clear && ui.state.comments.len() == 2u64
         let _ = on_key(mut ui, 'C', 0u8, terminal.KEY_PRESS)
         let _ = on_key(mut ui, 'C', 0u8, terminal.KEY_PRESS)
         assert !ui.pending_clear && ui.state.comments.len() == 0u64 && ui.comment_rows.len() == 0u64
-        assert ui.status.contains("cleared 3")
+        assert ui.status.contains("cleared 2")
         let state_file: str = state_path(root, "main")
         let exists: bool = try { std.sys.Fs.exists(state_file)? } catch { _ => true }
         assert !exists
@@ -1319,6 +1321,7 @@ test "submit summary lists target, locations, bodies, and commands are registere
     for c in commands() { names.push(c.id.clone()) }
     assert names.contains("submit_pr".clone()) && names.contains("submit_github".clone())
     assert names.contains("submit_gitlab".clone()) && names.contains("submit_tangled".clone())
+    assert names.contains("switch_forge".clone())
     assert bindings_for(keymap_with([]), "submit_pr") == "S"
 
     let sub = Submission {
@@ -1330,12 +1333,12 @@ test "submit summary lists target, locations, bodies, and commands are registere
         comments: [
             Comment {
                 id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 10u64, end_line: 12u64,
-                kind: Kind.Todo, body: "fix this across several wrapped words".clone(),
+                kind: Kind.Comment, body: "fix this across several wrapped words".clone(),
                 quote: ["q".clone()], sealed: true,
             },
             Comment {
                 id: 2u64, file: "src/b.ts".clone(), side: Side.Old, start_line: 5u64, end_line: 5u64,
-                kind: Kind.Question, body: "why?\nsecond line".clone(),
+                kind: Kind.Comment, body: "why?\nsecond line".clone(),
                 quote: ["q".clone()], sealed: true,
             },
         ],
@@ -1345,8 +1348,9 @@ test "submit summary lists target, locations, bodies, and commands are registere
         target: "main".clone(), author: "me".clone(),
     }
     let plan = SubmitPlan {
-        forge: Forge.GitHub, sub, pr, state: ReviewState.Comment, body: "",
-        step: SubmitStep.Summary, scroll: 0u64,
+        forge: Forge.GitHub, sub, pr, state: ReviewState.Comment,
+        body: tui.TextInputState.multiline(), tab: SubmitTab.Summary,
+        scroll: 0u64, comment_scroll: 0u64,
         warnings: ["discarded comment on src/old.ts:1 — file is not part of the GitHub PR changes".clone()],
     }
     let lines: Vec<str> = submit_summary_lines(plan, 40u64)
@@ -1357,14 +1361,14 @@ test "submit summary lists target, locations, bodies, and commands are registere
     assert text.contains("across 2")
     assert text.contains("warning: discarded comment")
     assert text.contains("src/old")
-    assert text.contains("[todo] src/a.ts:10-12")
-    assert text.contains("[question] src/b.ts:~5")
+    assert text.contains("[PR comment] src/a.ts:10-12")
+    assert text.contains("[PR comment] src/b.ts:~5")
     assert text.contains("fix this")
     assert text.contains("second line")
     for line in lines { assert line.str_width() <= 40u64 }
 }
 
-test "tui submit summary scrolls, picks review state, and cancels cleanly" {
+test "tui submit widget switches tabs, scrolls, edits body, and cancels cleanly" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let sub = Submission {
             id: 1u64,
@@ -1375,7 +1379,7 @@ test "tui submit summary scrolls, picks review state, and cancels cleanly" {
             comments: [
                 Comment {
                     id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 4u64, end_line: 4u64,
-                    kind: Kind.Question, body: "why?\nsecond line\nthird line".clone(),
+                    kind: Kind.Comment, body: "line one\nline two\nline three\nline four\nline five".clone(),
                     quote: ["q1".clone(), "q2".clone()], sealed: true,
                 },
             ],
@@ -1385,44 +1389,44 @@ test "tui submit summary scrolls, picks review state, and cancels cleanly" {
             target: "main".clone(), author: "me".clone(),
         }
         let plan = SubmitPlan {
-            forge: Forge.GitLab, sub, pr, state: ReviewState.Comment, body: "",
-            step: SubmitStep.Summary, scroll: 0u64, warnings: [],
+            forge: Forge.GitLab, sub, pr, state: ReviewState.Comment,
+            body: tui.TextInputState.multiline(), tab: SubmitTab.Summary,
+            scroll: 0u64, comment_scroll: 0u64, warnings: [],
         }
         let rv = Review {
             branch: "feat".clone(), base: "main".clone(), head: "abc".clone(), head_short: "abc1234".clone(),
             summary: "PR".clone(), files: [], rows: [],
         }
         let ui = make_test_ui(".", ".git", rv, default_state(), [])
-        ui.height = 7u64
+        ui.height = 8u64
         ui.submit_plan = .Some(plan.clone())
         let _ = on_key(mut ui, terminal.KEY_PAGE_DOWN, 0u8, terminal.KEY_PRESS)
         if ui.submit_plan is .Some(p) { assert p.scroll > 0u64 } else { assert false }
         let _ = on_key(mut ui, terminal.KEY_HOME, 0u8, terminal.KEY_PRESS)
         if ui.submit_plan is .Some(p) { assert p.scroll == 0u64 } else { assert false }
+        // Tab cycles Summary -> Review action -> Review comment; Shift-Tab goes back.
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.State } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.state is ReviewState.Approve } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_TAB, terminal.MOD_SHIFT, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.Summary } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        if ui.submit_plan is .Some(p) { assert p.tab is SubmitTab.Comment } else { assert false }
+        press_text(mut ui, "ship it")
+        if ui.submit_plan is .Some(p) { assert p.body.text() == "ship it" } else { assert false }
+        // Enter from the comment tab queues a background send job.
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.submit_plan is .None
+        assert ui.forge_job is .Some(_)
+        assert ui.forge_busy.contains("Submitting review to glab")
+        // Esc cancels without posting.
+        ui.forge_job = .None
+        ui.forge_busy = ""
+        ui.submit_plan = .Some(plan)
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
         assert ui.submit_plan is .None
-        assert ui.status.contains("submission cancelled")
-
-        // Enter opens the review-state picker, then the optional review comment prompt.
-        ui.submit_plan = .Some(plan.clone())
-        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
-        if ui.picker is .Some(p) { assert p.kind is PickKind.ReviewState } else { assert false }
-        press_text(mut ui, "request")
-        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
-        assert ui.picker is .None && ui.review_input is .Some(_)
-        if ui.submit_plan is .Some(p) {
-            assert p.state is ReviewState.RequestChanges && p.step is SubmitStep.Body
-        } else { assert false }
-        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
-        assert ui.review_input is .None && ui.submit_plan is .None
-        assert ui.status.contains("submission cancelled")
-
-        // Esc at the picker cancels the whole flow.
-        ui.submit_plan = .Some(plan)
-        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
-        assert ui.picker is .Some(_)
-        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
-        assert ui.picker is .None && ui.submit_plan is .None
         assert ui.status.contains("submission cancelled")
     }
 }
@@ -1563,5 +1567,117 @@ test "PR scene, scope sessions, and drafted comments survive a TUI restart" {
         let ui4 = open(root, git_dir, Scope.default(), default_palette())
         assert ui4.scope.mode is ScopeMode.LastCommit
         assert ui4.pull is .None
+    }
+}
+
+test "upward range selection opens the composer at the bottom of the range" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -0 +1,4 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "a", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "b", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "c", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "d", old_no: 0u64, new_no: 4u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 6u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        // Start the range at the bottom row and move the cursor upward before commenting.
+        ui.visual = .Some(5u64)
+        ui.cursor = 2u64
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        assert ui.input is .Some(_)
+        assert ui.cursor == 5u64
+        if ui.input is .Some(cp) {
+            assert cp.row == 5u64
+            assert cp.start_line == 1u64 && cp.end_line == 4u64
+            assert cp.quote.len() == 4u64
+        } else { assert false }
+    }
+}
+
+test "forge indicator, switch forge command, and background job feedback" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-forge-switch")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        run_git_ok(root, ["remote", "add", "origin", "git@gitlab.com:group/proj.git"])
+        let path = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), "one\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path.clone(), "two\n")? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root, ".git")
+        let ui = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert ui.origin == "git@gitlab.com:group/proj.git"
+        assert forge_indicator(ui).contains("forge: unset")
+        assert forge_indicator(ui).contains("origin: gitlab.com:group/proj")
+
+        // Switch forge from the command palette; current choice is saved and shown.
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "switch forge")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Forge
+            assert p.title.contains("Choose forge")
+        } else { assert false }
+        press_text(mut ui, "glab")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert load_forge_choice(git_dir.clone()) is .Some(_)
+        if load_forge_choice(git_dir.clone()) is .Some(chosen) { assert chosen == "glab" }
+        assert ui.forge_name == "glab"
+        assert ui.status.contains("forge set to glab")
+        assert forge_indicator(ui).contains("forge: glab")
+        // Switch away and back to prove the picker is not stuck on one forge.
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "switch forge")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "github")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.forge_name == "gh"
+        assert forge_indicator(ui).contains("forge: gh")
+
+        // Background plan completion opens the unified widget; send feedback uses the spinner text.
+        let sub = Submission {
+            id: 2u64, branch: "feat".clone(), base: "main".clone(), head: "abc".clone(),
+            head_short: "abc1234".clone(),
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                    kind: Kind.Comment, body: "looks good".clone(), quote: ["two".clone()], sealed: true,
+                },
+            ],
+        }
+        let pr = PullRequest {
+            id: "7".clone(), title: "Fix bug".clone(), source: "feat".clone(),
+            target: "main".clone(), author: "me".clone(),
+        }
+        let payload = SubmitPlanPayload { sub, pr, warnings: ["warning one".clone()] }
+        ui.forge_busy = "Checking glab".clone()
+        ui.forge_frame = 0u64
+        assert forge_busy_status(ui).contains("Checking glab")
+        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Plan, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, true, std.json.encode(payload), "")
+        assert ui.forge_busy == "" && ui.forge_job is .None
+        assert ui.submit_plan is .Some(_)
+        if ui.submit_plan is .Some(plan) {
+            assert plan.tab is SubmitTab.Summary && plan.forge is Forge.GitLab
+            assert plan.sub.id == 2u64 && plan.warnings.len() == 1u64
+        } else { assert false }
+
+        ui.forge_busy = "Submitting review to glab".clone()
+        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, true, "bldiff: submitted submission #2 to glab (1 comment(s))\n", "bldiff: warning: kept local\n")
+        assert ui.status.contains("submitted submission #2 to glab")
+        assert ui.status.contains("warning: kept local")
+        ui.forge_busy = "Submitting review to glab".clone()
+        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, false, "", "bldiff: glab mr note draft create failed: nope\n")
+        assert ui.status.contains("submit failed: glab mr note draft create failed: nope")
     }
 }

@@ -219,3 +219,25 @@ test "reply and edit argv for all forges" {
     assert std.text.join(edit_forge_argv(Forge.GitLab, pr.clone(), comment.clone(), "new"), " ") == "glab mr note update 12 5 --message=new"
     assert std.text.join(edit_forge_argv(Forge.Tangled, pr.clone(), comment.clone(), "new"), " ") == "tangled comment edit 5 --body=new"
 }
+
+test "only comment entries are posted to forges" {
+    let sub = Submission {
+        id: 5u64,
+        branch: "feat",
+        base: "main",
+        head: "abc",
+        head_short: "abc",
+        comments: [
+            Comment { kind: Kind.Todo, ..forge_comment(1u64, "src/a.ts", Side.New, 1u64, 1u64, "todo") },
+            Comment { kind: Kind.Question, ..forge_comment(2u64, "src/b.ts", Side.New, 2u64, 2u64, "ask") },
+            Comment { kind: Kind.Comment, ..forge_comment(3u64, "src/c.ts", Side.New, 3u64, 3u64, "pr note") },
+        ],
+    }
+    let filtered = filter_pr_comments(sub.clone())
+    assert filtered.sub.comments.len() == 1u64
+    assert filtered.sub.comments[0].id == 3u64 && filtered.sub.comments[0].body == "pr note"
+    assert filtered.warnings.len() == 2u64
+    assert filtered.warnings[0].contains("todo on src/a.ts:1 stays local")
+    assert filtered.warnings[1].contains("ask on src/b.ts:2 stays local")
+    assert filtered.warnings[1].contains("only [comment] is posted to PRs")
+}

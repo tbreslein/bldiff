@@ -156,7 +156,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 86 tests, all pass
+blood test           # 89 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -295,7 +295,21 @@ Known behavior / constraints:
   `branches/<branch>.json`); last scope + PR metadata save to
   `views/<branch>.json` and restore on startup (PR header/status too), with
   legacy branch state adopted by the first non-default session while no view
-  exists. `C C` clears only the active session. 86 tests pass.
+  exists. `C C` clears only the active session.
+- Unified review/submit UI + feedback: shared `FloatWindow` chrome (full
+  border) now backs pickers and the new tabbed submit widget
+  (Summary / Review action / Review comment, Tab/Shift-Tab, multiline
+  composer with Ctrl-o editor, Enter/Ctrl-s send). Forge preflight
+  (`bldiff submit-plan`) and posting (`bldiff submit --state ... [--body]`)
+  run as background bldiff children with footer spinners. Header shows
+  `forge: ... · origin: ...`; command palette `Switch forge` persists/saves
+  the choice. Upward range selection moves the cursor to the range bottom
+  and anchors the composer there.
+- Kind separation + deletions: only `[comment]` entries go to forges;
+  `[todo]`/`[ask]` (payload `[question]`) stay agent-local with warnings.
+  UI labels explain roles; sealed comments still reject edits but `x`
+  removes them from the active state view (submission files immutable).
+  89 tests pass.
 
 ## Performance follow-ups (noted, not blocking correctness)
 

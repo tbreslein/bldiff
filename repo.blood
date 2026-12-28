@@ -293,6 +293,28 @@ pub fn head_branch(root: str) -> str needs { std.sys.Fs } {
     try { git.refs.head_branch(repo)? ?? "".clone() } catch { _ => "".clone() }
 }
 
+/// Configured `remote.origin.url` from <git_dir>/config, or empty when absent.
+pub fn origin_remote_url(git_dir: str) -> str needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(std.path.join(git_dir, "config"))? } catch { _ => return "".clone() }
+    let in_origin = false
+    for raw in text.split("\n") {
+        let line: str = raw.trim().clone()
+        if line.len() == 0u64 || std.text.starts_with(line.clone(), "#") || std.text.starts_with(line.clone(), ";") { continue }
+        if std.text.starts_with(line.clone(), "[") {
+            in_origin = std.text.lower(line) == "[remote \"origin\"]"
+            continue
+        }
+        if in_origin && std.text.starts_with(std.text.lower(line.clone()), "url") {
+            let eq: Option<u64> = try { .Some(line.find("=")?) } catch { _ => .None }
+            if eq is .Some(pos) {
+                let val: str = line[pos + 1u64..line.len()].trim().clone()
+                if val.len() > 0u64 { return val }
+            }
+        }
+    }
+    "".clone()
+}
+
 /// Loads the review for `scope` in the repository at `root`.
 pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs, std.sys.Env, TsPluginSys } fails { git.Error, std.sys.IoError, git.index.Error } {
     load_review_with(root, scope, true)?
