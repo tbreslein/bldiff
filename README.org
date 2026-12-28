@@ -484,7 +484,10 @@ dropped with warnings (shown in the summary and on the CLI as =bldiff:
 warning: ...=). If there is no pending submission yet, seal drafts with =s=
 first.
 
-*Known limitations:* submissions are append-only and not yet tagged by
+*Known limitations:* =bldiff clear= removes all local state from the CLI, but
+there is no TUI palette command for a full reset yet, and a running TUI does
+not react to external full-state deletion until restarted. Submissions are
+append-only and not yet tagged by
 scope/PR session, and deleting comments (locally or on the PR) does not retire
 an already-sealed pending submission — the next =S= can post the oldest
 unsubmitted submission for that forge before a newer one. Existing PR comments

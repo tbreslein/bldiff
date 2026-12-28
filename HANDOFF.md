@@ -399,6 +399,15 @@ Needed design/work:
 - Add tests for pure reconciliation/parser pieces; manual GitLab/GitHub flow
   should cover post, edit/delete on PR, sync, and re-submit without dupes.
 
+## Recorded follow-up: TUI clear command
+
+`bldiff clear` is CLI-only right now. Later add a TUI palette command for
+clearing the whole `.git/bldiff` state, with confirmation, and make the
+running TUI handle full-state deletion gracefully (reset in-memory comments,
+threads, submit/plan state, saved view/session state, forge/origin indicator,
+and/or reload from empty state; also consider an external `bldiff clear`
+popping up/painting stale state while the TUI is open).
+
 ## Remaining backlog after that
 
 In rough priority order (details in DESIGN §9, §11, §12, §13):
