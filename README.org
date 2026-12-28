@@ -117,6 +117,7 @@ bldiff show <path[:line]>     move the running TUI to a file or line
 bldiff next                   move the running TUI to the next changed file
 bldiff wait [--json]          print the next sealed submission (blocks)
 bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge
+bldiff clear                   remove all local bldiff state (.git/bldiff)
 bldiff skill                   print the agent skill in markdown
 bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin
 bldiff grammar update [name...]  rebuild installed grammar plugins
@@ -525,6 +526,11 @@ GitLab midway failure leaves the cursor unadvanced and can duplicate draft
 notes on retry.
 
 * Storage
+
+=bldiff clear= removes the whole =.git/bldiff= state tree (drafts/sessions,
+saved views, submissions, consumer cursors, and the saved forge choice); it is
+safe to run when no state exists. =C C= in the TUI clears only the active
+scope/session.
 
 Everything is local to the checkout, inside the worktree's git dir
 (=<git-dir>/bldiff/=; a linked worktree gets its own):

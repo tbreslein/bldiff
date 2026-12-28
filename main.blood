@@ -12,6 +12,7 @@ fn usage() -> str {
     s.push("  bldiff next            move the running TUI to the next changed file\n")
     s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
     s.push("  bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge\n")
+    s.push("  bldiff clear           remove all local bldiff state (.git/bldiff)\n")
     s.push("  bldiff skill           print the agent skill in markdown\n")
     s.push("  bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin\n")
     s.push("  bldiff grammar update [name...]  rebuild installed grammar plugins\n")
@@ -381,6 +382,25 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
     }
     if verb == "skill" {
         write_out(skill_text())
+        return 0
+    }
+    if verb == "clear" {
+        if args.len() > 1u64 {
+            eprint("bldiff: clear takes no arguments")
+            return 2
+        }
+        let pair_opt = find_repo()
+        let .Some(rp) = pair_opt else {
+            eprint("bldiff: not inside a git repository")
+            return 2
+        }
+        let (root, git_dir) = rp
+        let state_dir: str = root_dir(git_dir)
+        if !clear_all_state(git_dir) {
+            eprint("bldiff: could not clear ${state_dir}")
+            return 1
+        }
+        write_out("cleared ${state_dir}\n")
         return 0
     }
     if verb == "grammar" {

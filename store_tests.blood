@@ -124,3 +124,21 @@ test "scope session states are separate and saved views roundtrip" {
         assert load_saved_view(git_dir, "other") is .None
     }
 }
+
+test "clear_all_state removes the whole bldiff tree" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-clear-all")?
+        defer t.close_quiet()
+        let git_dir = t.path()
+        save_state(git_dir, "main", StateData { next_id: 2u64, comments: [draft()] })?
+        save_state_key(git_dir, "main", "pr:7:feat:main", StateData { next_id: 1u64, comments: [] })?
+        save_saved_view(git_dir, "main", SavedView {})?
+        save_forge_choice(git_dir, "glab")?
+        write_cursor(git_dir, "agent", 1u64)?
+        assert try { std.sys.Fs.exists(root_dir(git_dir))? } catch { _ => false }
+        assert clear_all_state(git_dir)
+        assert !(try { std.sys.Fs.exists(root_dir(git_dir))? } catch { _ => true })
+        // Idempotent when already clear.
+        assert clear_all_state(git_dir)
+    }
+}

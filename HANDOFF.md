@@ -92,7 +92,8 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   uncommitted state (`branches/<branch>.json`), per-scope/PR session state
   (`sessions/<branch>/<session>.json`), saved views (`views/<branch>.json`,
   `SavedView`), submissions, per-consumer cursors, forge choice, session-aware
-  `load_state_key`/`save_state_key`/`clear_state_key`/`seal_drafts_key`.
+  `load_state_key`/`save_state_key`/`clear_state_key`/`seal_drafts_key`, and
+  `clear_all_state` (removes `.git/bldiff`; CLI=`bldiff clear`).
   Legacy branch state is adopted by the first non-default session selected
   before a saved view exists. Submissions are still globally append-only and
   not session-tagged (see next task).
@@ -173,7 +174,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 89 tests, all pass
+blood test           # 90 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -333,7 +334,7 @@ Known behavior / constraints:
   confirmation popup (Enter confirms, Esc back); Enter in comment inserts a
   newline; inactive panes use visible bold foreground (not muted).
 - Remaining known gaps to tackle next: pending-submission retirement and PR
-  comment sync (see top of "Next task" below). 89 tests pass.
+  comment sync (see top of "Next task" below). 90 tests pass.
 
 ## Performance follow-ups (noted, not blocking correctness)
 
