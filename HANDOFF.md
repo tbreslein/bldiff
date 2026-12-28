@@ -1,4 +1,4 @@
-# bldiff handoff — post submission retirement + PR sync
+# bldiff handoff — approved next task: PR discussions + sync controls
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
@@ -370,53 +370,135 @@ Known behavior / constraints:
 - `run_wait` still re-enumerates/sorts all submission ids every 100 ms; a
   cached max-id or timestamp could make long-lived waits cheaper.
 
-## Next task: pick from the remaining backlog
+## Next task (approved design, not implemented): PR discussions + sync controls
 
-Submission retirement and PR comment sync (the previous priority task) are
-implemented. Remaining known gaps/next candidates, roughly ordered:
+The user approved this design; implement it before the hunk/copy features
+below. Existing thread outline in DESIGN §8 must be preserved (author footer,
+replies bulk-indented by `[ui] reply_indent` non-cumulatively, Enter collapse,
+R reply, E edit own last comment). Related existing root-only sync lives in
+`forge.blood` (`reconcile_forge_threads`, `SyncPayload`, `SyncJob`), `app.blood`
+(`sync_pr`, `finish_forge_job` Sync), `config.blood`, `keys.blood`.
+
+### 1. Sync controls
+
+- Add default normal-mode key `Y` -> `sync_pr` (Sync PR comments). Lowercase
+  `y` is reserved for the future clipboard copy command below. Mirror in
+  `example-config/bldiff.toml`; command palette shows key.
+- Add `[forge] sync_interval = 0` config (seconds; 0 default = periodic sync
+  disabled). Parse non-negative integer; malformed/negative -> 0. Add parser,
+  config tests, example config/docs. (Repo-local config is fine; unlike native
+  grammars this is just network polling.)
+- Auto-sync immediately after a PR scope is selected via the PR picker (after
+  `finish_scope_with_pull` succeeds), and also once when restoring a saved PR
+  scope on startup. Only PR scopes with a configured forge; no auto-sync for
+  local scopes.
+- Periodic auto-sync only when: PR scope active, forge configured,
+  `sync_interval > 0`, no forge/grammar job running/queued, and no modal
+  (picker/composer/search/submit widget/editor) open; defer until idle.
+  Deadline measured from previous sync completion; manual `Y` resets timer.
+  Skip status churn if periodic sync finds no changes; report errors.
+  Reuse existing background `ForgeJobKind.Sync` child + footer spinner.
+- Need a scheduler timestamp in Ui/main host loop; existing 500 ms loop tick is
+  coarse enough for whole-second intervals, or wake at min(500ms, deadline).
+
+### 2. Persisted discussions + replies (single source of truth)
+
+- Additive `Comment.remote_replies: Vec<RemoteReply> = []` (default `[]`;
+  reply fields `id`, `author`, `body`, `mine`) or equivalent persisted thread
+  data. Extend sync reconciliation to update root + replies (new/edited/
+  deleted replies), including reply author/mine metadata; legacy state decodes
+  unchanged.
+- Make persisted state the single source of truth for synced discussions from
+  PRs; eliminate/replace the volatile `ui.forge_threads` parallel model (or
+  make it a derived projection) so replies survive restart and do not drift.
+  `R`/`E`/reply-fetch should operate from persisted comment/thread data.
+- Keep root `Comment` mapping by `remote_id`/`remote_thread`; replies do not
+  need to become local comments. Unanchored PR discussions go to a bottom
+  `PR discussions` section (rename from `PR threads`), not stale comments.
+- Existing deletion rules stay: own synced root `x` deletes remote; another
+  author's synced root refused; remote deletions remove local synced data.
+
+### 3. Comment/discussion visual states
+
+- Agent notes (`[todo]`/`[ask]`): keep current local boxes/tags/colors; sealed
+  agent notes remain muted grey.
+- Local PR comments (kind `Comment`, no `remote_id`): yellow `comment` accent,
+  `[PR comment]` tag; sealed-but-not-synced shows `[PR comment · pending]`.
+- Synced PR discussions (`Comment` with `remote_id`): new distinct discussion
+  box styling that pops out:
+  - Add palette keys `discussion` (border/author accent; default ANSI cyan 6)
+    and `discussion_bg` (default 256-color 236) to `Palette`, `default_palette`,
+    `color_keys`, `example-config`, docs, tests. Keep selection using existing
+    `comment_selected_bg`/`comment_selected_border` (or document if a dedicated
+    selected token is added).
+  - Root box header line shows author: `▌ @alice · PR discussion · N replies`
+    with accent author; own comments show `@me (you)`; body wrapped below.
+  - Replies rendered inside same discussion box as one bulk indented by
+    `[ui] reply_indent` (default 4, non-cumulative), each with author footer
+    `— @bob` and body; collapsed root footer `— @alice · N replies collapsed`.
+  - `Enter` toggles collapse; `R` replies in place using the existing thread
+    composer; `E` edits own last comment; selection selects whole box and range
+    highlight still uses root file/side/range.
+  - A local pending PR comment that syncs to a remote root switches from yellow
+    pending box to discussion style with author.
+- `T` keeps role as show/hide toggle for the remote discussion layer (synced
+  roots+replies+unanchored discussions). Local agent notes / local PR comments
+  always visible. After selecting/restoring a PR scope with sync, discussions
+  should default visible unless user hid them with `T` in this session.
+- Keep `[ui] reply_indent` behavior and existing thread interaction semantics.
+
+### 4. Tests / verification
+
+- Config parse/default tests for `[forge] sync_interval`; example config mirror;
+  default keybind `Y` drift test.
+- Scheduler tests: 0 disabled, interval triggers only in PR scope, no overlap,
+  modal/busy defer, manual sync resets deadline; selection/restore auto-sync
+  queues one job.
+- Reconciliation tests for replies: add/edit/delete reply, root deletion, pending
+  copy retirement, persistence round-trip/legacy decode.
+- Rendering/key tests: three comment families, author header/(you), reply
+  indentation/collapse/reply/edit, `T` visibility, range highlight/selection.
+- Keep `blood check`, `blood test`, `blood build -o bldiff` green; update
+  README/DESIGN/HANDOFF and example config.
+
+## Recorded future ideas / bugs (after the next task)
+
+- **Clipboard copy (`y`)**: after the PR/forge work is done, add lowercase `y`
+  on a line or `v` range to copy the selected contents to the clipboard
+  (cmd `copy_selection`? distinguish from uppercase `Y` sync). Preserve raw
+  source lines vs diff prefix decision; use platform clipboard mechanism and
+  report status; add to keymap/example config/help/docs/tests. Wait until PR
+  discussion UI is done.
+- **Range selection across hunks / hunk expansion**: bug — visual ranges can
+  currently cross hunk boundaries (even include other hunks/headers);
+  `selection_target` only checks same file, not same hunk. Ranges should stay
+  within one hunk/contiguous body. Evaluate/fix when implementing hunk
+  expansion: expand a hunk by N lines on either side, or fold/unfold lines
+  between hunks; may need to decouple hunk navigation (`]h`/`[h`) from the
+  traditional git diff hunk boundaries. Record design before implementing.
+- **TUI clear-all-state command**: `bldiff clear` is CLI-only. Add palette
+  command with confirmation and make a running TUI handle full `.git/bldiff`
+  deletion gracefully (reset/reload comments, threads, submit/plan state, saved
+  view/session state, forge/origin indicator; external clear while TUI runs).
+
+## Remaining backlog after the next task
+
+Rough priority (details in DESIGN §9, §11, §12, §13):
 
 1. Tune `bldiff skill` / markdown wording with real harnesses; concrete
    opencode slash-command example.
-2. Forge sync/reliability refinements: poll/background PR sync or reconcile
-   nested reply threads as local comments; retry-idempotent GitLab posting
-   (midway failures can still duplicate draft notes); Tangled richer inline
-   support; thread resolve/unresolve; choosing among multiple own comments in
-   a thread; PR sync currently handles root comments only.
-3. Recorded follow-up: TUI palette clear-all-state command + graceful running
-   TUI handling of full state deletion (see section below).
-4. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
-   built-in known grammars/tags, tree-sitter syntax highlighting/structural
-   movement using the same bridge/node stream.
-5. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
-   collapsible files/hunks; review-progress sidebar with hunk/file reviewed
-   marks; sticky file context in header; read-only LSP last.
-
-## Recorded follow-up: TUI clear command
-
-`bldiff clear` is CLI-only right now. Later add a TUI palette command for
-clearing the whole `.git/bldiff` state, with confirmation, and make the
-running TUI handle full-state deletion gracefully (reset in-memory comments,
-threads, submit/plan state, saved view/session state, forge/origin indicator,
-and/or reload from empty state; also consider an external `bldiff clear`
-popping up/painting stale state while the TUI is open).
-
-## Remaining backlog after that
-
-In rough priority order (details in DESIGN §9, §11, §12, §13):
-
-1. Tune `bldiff skill` / markdown wording with real harnesses; concrete
-   opencode slash-command example.
-2. Forge refinements: retry-idempotent GitLab posting, thread
-   resolve/unresolve, choosing among multiple own comments in a thread,
-   richer Tangled support if its CLI/API exposes inline/threaded comments.
+2. Forge reliability refinements: retry-idempotent GitLab posting (midway
+   failures can still duplicate draft notes), thread resolve/unresolve,
+   choosing among multiple own comments in a thread, richer Tangled support if
+   its CLI/API exposes inline/threaded comments.
 3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
    built-in known grammars/tags, and tree-sitter syntax highlighting/structural
    movement using the same bridge/node stream.
-4. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
-   collapsible files/hunks; review-progress sidebar with hunk/file reviewed
-   marks; sticky file context in header; read-only LSP last.
+4. File picker through `Picker`/`open_picker`/`paint_picker`; collapsible
+   files/hunks; hunk expansion (above); review-progress sidebar with hunk/file
+   reviewed marks; sticky file context in header; read-only LSP last.
 
-Do not widen `package.blood` dependencies without checking `package.lock`;
-the config parser is a deliberate TOML subset until settings grow. If adding
+Do not widen `package.blood` dependencies without checking `package.lock`; the
+config parser is a deliberate TOML subset until settings grow. If adding
 `pkg/tree_sitter`/`pkg/grammar` later, verify Blood 0.0.25 package/lock
 availability and whether the native plugin path still covers the need first.

@@ -504,7 +504,13 @@ there is no TUI palette command for a full reset yet, and a running TUI does
 not react to external full-state deletion until restarted. PR sync reconciles
 root comments only (replies remain threads), Tangled comments have no
 file/line positions, and GitLab retry after a midway failure can still
-duplicate draft notes.
+duplicate draft notes. Range selection currently checks only the file, so a
+visual range can cross hunk boundaries; fixing that is planned with hunk
+expansion/unfolding. Planned next UX: a default `Y` sync keybind, auto-sync on
+PR scope selection + `[forge] sync_interval` (seconds, 0 default off), distinct
+discussion styling/thread display with visible authors/persisted replies, and
+later lowercase `y` to copy a line/range to the clipboard. See DESIGN §9/§13
+and HANDOFF.md.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the

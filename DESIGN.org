@@ -726,6 +726,30 @@ updates/removes root PR comments against the active session, retires pending
 copies of synced comments, and deleting own synced comments deletes them on
 the forge. See §5 for details and remaining root-only/reply limitations.
 
+** Next — PR discussion UI + sync controls (approved, not implemented)
+
+- Sync controls: default normal-mode `Y` -> `sync_pr` (lowercase `y` reserved
+  for future clipboard copy); auto-sync right after selecting a PR scope and on
+  startup restore of a saved PR scope; `[forge] sync_interval = 0` seconds
+  (default 0 disables periodic sync; malformed -> 0). Periodic sync only in PR
+  scopes with configured forge, no active forge/grammar job, and no modal open;
+  deadline measured from last completion; manual sync resets it; skip status
+  churn when nothing changed.
+- Data/rendering: persist replies on synced roots (`Comment.remote_replies`
+  additive default `[]`, or equivalent persisted thread data) so state is the
+  single source of truth (retire/deprecate volatile `ui.forge_threads` or make
+  it a projection); unanchored discussions go to bottom `PR discussions`.
+  Visual states: existing agent notes (`[todo]`/`[ask]`), yellow local
+  `[PR comment]`/`[PR comment · pending]`, and distinct synced discussion
+  boxes with new palette keys `discussion` (accent, default cyan ANSI 6) and
+  `discussion_bg` (default 256-color 236). Root header shows author
+  (`▌ @alice · PR discussion · N replies`, `(you)` for mine); replies remain
+  bulk-indented by `[ui] reply_indent` non-cumulatively with `— @bob` author
+  footers, Enter collapse, R reply, E edit own last. `T` toggles remote
+  discussion layer; local comments always visible. Keep existing thread
+  interaction/author-footer behavior.
+- See HANDOFF.md "Next task" for detailed implementation/test checklist.
+
 ** Later — forge refinements and polish (stretch)
 
 - Forge refinements: idempotent/retryable GitLab posting (a midway failure can
@@ -828,6 +852,8 @@ Built in Blood 0.0.25 alongside this document.
 
 - *Clear-all-state follow-up*: `bldiff clear` removes `.git/bldiff` from the CLI; add a TUI palette command (with confirmation) and make a running TUI handle full-state deletion gracefully (reset/reload comments, threads, submit flow, saved view/session, forge/origin indicator, including external clears).
 - *PR sync*: reconciles root PR/MR comments (import/map/update/delete and pending retirement); replies stay in the T= thread view, Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` still cover reply/edit workflows.
+- *Range selection across hunk boundaries (bug)*: `selection_target` currently checks same file only, so visual ranges can cross hunks/headers; fix with upcoming hunk expansion/unfolding design (must decouple `]h`/`[h` navigation if needed). See §13.
+- *Planned next UX*: `Y` sync keybind + auto-sync/`[forge] sync_interval`, distinct discussion/author styling with persisted replies/thread display (`T` toggle); future lowercase `y` clipboard copy on line/range. See §9/§13 and HANDOFF.md.
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + parser files (source-only grammar checkouts with =grammar.js= auto-generate via the =tree-sitter= CLI when present in a temp copy, else need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments cannot be edited; deleting one removes it from the active state view while sealed submission files remain immutable (no retraction path for already-posted/sent submissions).
@@ -847,6 +873,15 @@ Built in Blood 0.0.25 alongside this document.
   reviewed wholesale without marking every hunk first.
 - *Diff display beyond patch style*: collapse files and hunks in the view;
   explore display shapes other than a patch-like file listing.
+- *Hunk expansion/unfolding + range bug*: expand a hunk on either side or
+  fold/unfold lines between hunks; investigate allowing explicit expansion
+  beyond currently shown hunk while keeping `]h`/`[h` navigation useful —
+  likely needs decoupling hunks from traditional git diff patch groupings.
+  Fix the current bug where `selection_target` allows a range across hunk
+  boundaries (it only checks same file) when designing this.
+- *Clipboard copy (`y`)*: after PR/forge work, lowercase `y` on a line or `v`
+  range copies contents to clipboard (planned; distinct from `Y` sync). Decide
+  raw source vs diff prefix and implement platform clipboard + tests.
 - *Header bar*: below the scope line, show the name of the file that is
   partially scrolled out of view at the top; with treesitter, breadcrumbs or
   a sticky context line (nvim-treesitter-context style). Make the header pop
