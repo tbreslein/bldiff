@@ -1,0 +1,36 @@
+namespace bldiff
+
+test "ipc listener accepts a bounded request and sends a reply" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.os.Libc } {
+        let t = std.test.TempDir.with_prefix("bldiff-ipc")?
+        defer t.close_quiet()
+        let git_dir = std.path.join(t.path(), "repo")
+        try { std.sys.Fs.make_dir_all(git_dir.clone())? } catch { _ => assert false }
+        let listener_opt = listen(git_dir.clone())
+        let .Some(lfd) = listener_opt else { assert false; return }
+        let path = socket_path(git_dir.clone())
+        let client_opt: Option<std.os.Fd> = try { .Some(std.os.unix_connect(path.clone())?) } catch { _ => .None }
+        let .Some(client) = client_opt else { assert false; std.os.close_quiet(lfd); return }
+        let wrote: bool = try { std.os.write_all(client, std.bytes.of_str("show a.txt:1\n"))?; true } catch { _ => false }
+        assert wrote
+        let accepted = accept_request(lfd)
+        let .Some((server, req)) = accepted else { assert false; std.os.close_quiet(client); std.os.close_quiet(lfd); return }
+        assert req == "show a.txt:1"
+        send_reply(move server, "ok")
+        let buf: [u8; 64] = [0u8; 64]
+        let n: u64 = try { std.os.Fd.read(client, mut buf)? } catch { _ => 0u64 }
+        assert n == 3u64
+        assert buf[0] == 'o' && buf[1] == 'k' && buf[2] == 10u8
+        std.os.close_quiet(client)
+        // No waiting client: the bounded accept returns promptly with None.
+        match accept_request(lfd) {
+            .None => (),
+            .Some((stray, _)) => {
+                std.os.close_quiet(stray)
+                assert false
+            },
+        }
+        std.os.close_quiet(lfd)
+        let _ = try { std.sys.Fs.remove(path)? } catch { _ => () }
+    }
+}

@@ -1097,9 +1097,9 @@ pub fn auto_install_grammars(settings: GrammarSettings, cache_root: str) -> Vec<
     auto_install_outcome(settings, cache_root).messages
 }
 
-pub fn configured_source_types(src: GrammarSourceConfig) -> Vec<str> {
+fn configured_source_types_with(src: GrammarSourceConfig, known: [KnownGrammar]) -> Vec<str> {
     if src.file_types.len() > 0u64 { return normalize_file_types(src.file_types.clone()) }
-    for k in known_grammars() {
+    for k in known {
         if k.name == src.name || known_matches(k.clone(), src.name.clone()) {
             return k.file_types.clone()
         }
@@ -1108,12 +1108,17 @@ pub fn configured_source_types(src: GrammarSourceConfig) -> Vec<str> {
     normalize_file_types(one)
 }
 
+pub fn configured_source_types(src: GrammarSourceConfig) -> Vec<str> {
+    configured_source_types_with(src, known_grammars())
+}
+
 pub fn configured_grammar_for_ext(settings: GrammarSettings, ext: str) -> Option<str> {
     let key = grammar_lower(ext.trim().clone())
+    let known = known_grammars()
     for src in settings.sources {
-        if configured_source_types(src.clone()).contains(key.clone()) { return .Some(src.name.clone()) }
+        if configured_source_types_with(src, known).contains(key.clone()) { return .Some(src.name.clone()) }
     }
-    for k in known_grammars() {
+    for k in known {
         if k.file_types.contains(key.clone()) { return .Some(k.name.clone()) }
     }
     .None
@@ -1291,9 +1296,9 @@ pub fn grammar_update(settings: GrammarSettings, cache_root: str, requested: Vec
 }
 
 pub fn grammar_remove(cache_root: str, name: str) -> (bool, str) needs { std.sys.Fs } {
-    if !valid_grammar_name(name.clone()) { return (false, "invalid grammar name '${name}'") }
-    let installed = installed_grammars(cache_root.clone())
     let known = find_known(name.clone())
+    if !valid_grammar_name(name.clone()) && known is .None { return (false, "invalid grammar name '${name}'") }
+    let installed = installed_grammars(cache_root.clone())
     let expected = match known {
         .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
         .None => name.clone(),

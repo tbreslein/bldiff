@@ -77,10 +77,13 @@ test "forge names, review states, and auth output parsing" {
     assert parse_review_state("request-changes") is .Some(ReviewState.RequestChanges)
     assert parse_review_state("nope") is .None
     assert tangled_auth_output_valid("[{\"valid\":true}]")
+    assert tangled_auth_output_valid("{\"valid\" : true}")
+    assert tangled_auth_output_valid("{\"status\" : \"valid\"}")
     assert tangled_auth_output_valid("alice.tngl.sh did:plc:x oauth valid")
     assert !tangled_auth_output_valid("[{\"valid\":false}]")
     assert !tangled_auth_output_valid("[{\"valid\": false}]")
     assert !tangled_auth_output_valid("{\"valid\": false}")
+    assert !tangled_auth_output_valid("session is not valid")
     assert !tangled_auth_output_valid("alice.tngl.sh did:plc:x oauth unknown")
 }
 

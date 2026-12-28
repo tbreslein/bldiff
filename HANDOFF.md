@@ -263,6 +263,13 @@ Known behavior / constraints:
   Python triple-quoted strings are cleaned from heuristic scans; thread
   entries are not cloned during line building; grammar section prefix parsing
   is centralized; docs corrected for types/prompt mapping and config roles.
+- Fourth review-fix pass: repo-local bldiff.toml auto_install/auto_update are
+  stripped from `load_config` so cloned repos cannot auto-compile/load native
+  grammars on launch (explicit `--config`/user config still allows); failed
+  scope reload no longer claims a PR loaded; review-meta prompts abort on EOF;
+  malformed scalar keybind values are ignored; `grammar remove c++` accepts
+  known aliases; Tangled auth parses JSON via cursor; open composer clears
+  thread selection; branch docs and IPC socket tests added (79 tests).
 
 ## Next task: pick from the remaining backlog
 

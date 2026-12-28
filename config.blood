@@ -56,10 +56,19 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
     })
 }
 
-/// The default config with any discovered config file applied.
+/// The default config with any discovered config file applied. Auto grammar
+/// installs/updates from a repo-local bldiff.toml are ignored: a cloned repo
+/// must not compile and load native grammar code merely because bldiff starts.
 pub fn load_config(root: str) -> ConfigFile needs { std.sys.Fs, std.sys.Env } {
     let .Some(path) = config_path(root) else { return default_config() }
-    load_config_at(path) ?? default_config()
+    let cfg = load_config_at(path.clone()) ?? default_config()
+    let local: str = std.path.join(root, "bldiff.toml")
+    if path == local {
+        cfg.grammar.auto_install = []
+        cfg.grammar.auto_update_all = false
+        cfg.grammar.auto_update = []
+    }
+    cfg
 }
 
 /// Loads one explicit config file's palette; `None` when it cannot be read.
@@ -216,6 +225,7 @@ pub fn parse_keybind_specs(text: str) -> Vec<KeyBindSpec> {
         if line.header || line.section != "keys" { continue }
         let key: str = unquote(line.key.clone())
         if key.len() == 0u64 { continue }
+        if !std.text.starts_with(line.value.trim().clone(), "[") { continue }
         out.push(KeyBindSpec { key, commands: parse_string_array(line.value.clone()) })
     }
     out

@@ -243,7 +243,7 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         ui.grammar_busy = "Installing/updating grammars".clone()
         ui.grammar_frame = 0u64
     }
-    reload(mut ui)
+    let _ = reload(mut ui)
     if auto_msgs.len() > 0u64 {
         ui.status = "${ui.status} — ${std.text.join(auto_msgs, "; ")}"
     }
@@ -323,7 +323,7 @@ pub fn finish_grammar_job(mut ui: Ui, job: GrammarJob, ok: bool, stdout: str, st
     let out = flatten_grammar_output(stdout)
     let err = flatten_grammar_output(stderr)
     if ok {
-        reload(mut ui)
+        let _ = reload(mut ui)
         if out.len() > 0u64 {
             set_status(mut ui, out)
         } else if !is_auto {
@@ -406,7 +406,7 @@ fn maybe_ask_grammar(mut ui: Ui) needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
-pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     let loaded: Option<Review> = try load_review_with(ui.root, ui.scope.clone(), ui.grammar.enabled)
     match loaded {
         .Some(rv) => {
@@ -457,9 +457,11 @@ pub fn reload(mut ui: Ui) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
             ui.status = "${ui.review.summary}  (${n} files)"
             if !saved { ui.status = "${ui.status} — could not save state" }
             maybe_ask_grammar(mut ui)
+            true
         },
         .None => {
             ui.status = "load failed"
+            false
         },
     }
 }
@@ -1187,6 +1189,7 @@ fn open_composer(mut ui: Ui, kind: Kind) {
     }
     ui.visual = .None
     ui.cursor_comment = .None
+    ui.cursor_thread = .None
     ui.pending_keys.clear()
     ui.pending_clear = false
     ui.kill_ring.last_yank = false
@@ -1888,7 +1891,7 @@ fn start_ref_picker(mut ui: Ui, mode: ScopeMode, first: str, stage_b: bool) need
     }
 }
 
-fn finish_scope(mut ui: Ui, move scope: Scope) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+fn finish_scope(mut ui: Ui, move scope: Scope) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     ui.picker = .None
     ui.scope = scope
     ui.cursor = 0u64
@@ -1918,7 +1921,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             let .Some(mode) = scope_mode_of(value) else { ui.picker = .None; return Outcome.Stay }
             match mode {
                 ScopeMode.Uncommitted | ScopeMode.Unstaged | ScopeMode.Staged | ScopeMode.LastCommit => {
-                    finish_scope(mut ui, Scope { mode, a: "", b: "" })
+                    let _ = finish_scope(mut ui, Scope { mode, a: "", b: "" })
                 },
                 _ => start_ref_picker(mut ui, mode, "", false),
             }
@@ -1927,18 +1930,18 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             if p.mode is ScopeMode.CommitVsCommit {
                 start_ref_picker(mut ui, p.mode, value, true)
             } else {
-                finish_scope(mut ui, Scope { mode: p.mode, a: value, b: "" })
+                let _ = finish_scope(mut ui, Scope { mode: p.mode, a: value, b: "" })
             }
         },
-        PickKind.CommitSecond => finish_scope(mut ui, Scope { mode: p.mode, a: p.first.clone(), b: value }),
+        PickKind.CommitSecond => { let _ = finish_scope(mut ui, Scope { mode: p.mode, a: p.first.clone(), b: value }) },
         PickKind.BranchFirst => {
             if p.mode is ScopeMode.BranchVsBranch {
                 start_ref_picker(mut ui, p.mode, value, true)
             } else {
-                finish_scope(mut ui, Scope { mode: p.mode, a: value, b: "" })
+                let _ = finish_scope(mut ui, Scope { mode: p.mode, a: value, b: "" })
             }
         },
-        PickKind.BranchSecond => finish_scope(mut ui, Scope { mode: p.mode, a: p.first.clone(), b: value }),
+        PickKind.BranchSecond => { let _ = finish_scope(mut ui, Scope { mode: p.mode, a: p.first.clone(), b: value }) },
         PickKind.Command => {
             ui.picker = .None
             return run_command(mut ui, value)
@@ -1967,7 +1970,9 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 if pr.id.len() == value.len() && pr.id.starts_with(value.clone()) { chosen = .Some(pr.clone()) }
             }
             let .Some(pr) = chosen else { return Outcome.Stay }
-            finish_scope(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: pr.target.clone(), b: pr.source.clone() })
+            if !finish_scope(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: pr.target.clone(), b: pr.source.clone() }) {
+                return Outcome.Stay
+            }
             ui.pull = .Some(pr.clone())
             ui.show_threads = false
             ui.forge_threads.clear()
@@ -2417,7 +2422,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "reanchor_stale" => start_reanchor(mut ui),
         "delete_draft" => delete_selected_draft(mut ui),
         "send" => send_drafts(mut ui),
-        "reload" => reload(mut ui),
+        "reload" => { let _ = reload(mut ui) },
         "scope_picker" => open_scope_picker(mut ui),
         "open_editor" => request_editor_at_cursor(mut ui),
         "search" => open_search(mut ui),

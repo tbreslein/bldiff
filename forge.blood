@@ -259,41 +259,62 @@ pub fn prompt_forge_choice(mut p: Prompter) -> Option<Forge> needs { std.sys.Std
     }
 }
 
-fn prompt_review_meta(mut p: Prompter, forge: Forge) -> ReviewMeta needs { std.sys.Stdio } {
+fn prompt_review_meta(mut p: Prompter, forge: Forge) -> Option<ReviewMeta> needs { std.sys.Stdio } {
     if forge is Forge.Tangled {
-        return ReviewMeta { state: ReviewState.Comment, body: "" }
+        return .Some(ReviewMeta { state: ReviewState.Comment, body: "" })
     }
     let state: ReviewState = loop {
         forge_err("Review state: comment, approved, or request-changes (default: comment)")
-        let line: str = prompt_line(mut p, "state> ") ?? ""
+        let line: str = prompt_line(mut p, "state> ") ?? return .None
         match parse_review_state(line) {
             .Some(s) => break s,
             .None => forge_err("bldiff: unknown review state (use comment, approved, or request-changes)"),
         }
     }
-    let body: str = prompt_line(mut p, "Review comment (optional): ") ?? ""
-    ReviewMeta { state, body }
+    let body: str = prompt_line(mut p, "Review comment (optional): ") ?? return .None
+    .Some(ReviewMeta { state, body })
+}
+
+fn tangled_auth_object(o: std.json.Cursor) -> Option<bool> {
+    let valid = try { o.opt_bool("valid")? } catch { _ => return .None }
+    match valid {
+        .Some(true) => return .Some(true),
+        .Some(false) => return .Some(false),
+        .None => (),
+    }
+    let status = try { o.opt_str("status")? } catch { _ => return .None }
+    match status {
+        .Some(s) => .Some(std.text.lower(s.trim().clone()) == "valid"),
+        .None => .Some(false),
+    }
+}
+
+fn tangled_auth_json(text: str) -> Option<bool> {
+    let bs: Vec<u8> = std.bytes.of_str(text)
+    let cur: std.json.Cursor = std.json.Cursor.new(bs.view_of())
+    let doc = try { cur.next_doc()? } catch { _ => return .None }
+    let .Some(d) = doc else { return .None }
+    let k: std.json.Kind = try { d.kind()? } catch { _ => return .None }
+    if k is std.json.Kind.Array {
+        let els = d
+        let el = try { els.next_elem()? } catch { _ => return .None }
+        let .Some(obj) = el else { return .Some(false) }
+        return tangled_auth_object(obj)
+    }
+    if k is std.json.Kind.Object {
+        return tangled_auth_object(d)
+    }
+    .Some(false)
 }
 
 pub fn tangled_auth_output_valid(text: str) -> bool {
-    if text.contains("\"valid\":true") || text.contains("\"valid\": true") { return true }
-    if text.contains("\"status\":\"valid\"") || text.contains("\"status\": \"valid\"") { return true }
-    for line in text.split("\n") {
-        for tok in line.split(" ") {
-            let t: str = std.text.lower(tok.trim().clone())
-            let clean = ""
-            let plain = true
-            for i in 0..t.len() {
-                let b: u8 = t.byte(i)
-                if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' {
-                    clean.push(t[i..i + 1u64].clone())
-                } else {
-                    plain = false
-                    break
-                }
-            }
-            if plain && clean == "valid" { return true }
-        }
+    match tangled_auth_json(text.clone()) {
+        .Some(ok) => return ok,
+        .None => (),
+    }
+    for line in std.text.lower(text).split("\n") {
+        let t: str = line.trim().clone()
+        if t == "valid" || std.text.ends_with(t.clone(), " oauth valid") { return true }
     }
     false
 }
@@ -435,7 +456,11 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
         forge_err("bldiff: no pending submission for ${consumer}")
         return 1
     }
-    let meta: ReviewMeta = prompt_review_meta(mut prompter, forge)
+    let prompt_meta = prompt_review_meta(mut prompter, forge)
+    let .Some(meta) = prompt_meta else {
+        forge_err("bldiff: review prompt cancelled")
+        return 1
+    }
     let ok: bool = match forge {
         Forge.GitHub => submit_github(root, sub.clone(), meta.state, meta.body),
         Forge.GitLab => submit_gitlab(root, sub.clone(), meta.state, meta.body),

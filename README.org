@@ -189,8 +189,8 @@ open a second picker:
 
 - commits show short hash, subject, author and relative age (newest first,
   up to 300 from HEAD and all branch tips);
-- branches list local branches first (current marked), then =origin/*=
-  remotes;
+- branches list local branches first (current marked), then all remote
+  tracking branches;
 - PR pickers use =gh pr list= / =glab mr list= / =tangled pull list=
   filtered by author/reviewer as requested (Tangled has no reviewer filter, so
   its review/any lists both show all open PRs);
@@ -291,7 +291,10 @@ bldiff grammar remove python
   "repo-url-or-local-path"=, optional =path = "subdir/in/repo"= (default
   ="."=), =ref = "tag-or-branch"=, and optional =types = ["ext", ...]= for
   prompt extension mapping. Installs record file types from the grammar
-  manifest. Startup order is auto_update then auto_install.
+  manifest. Startup order is auto_update then auto_install. For safety,
+  auto_install/auto_update from a repo-local bldiff.toml are ignored (a cloned
+  repo cannot trigger native grammar compilation/loading merely on startup);
+  use explicit --config FILE or a user config with no repo-local file.
 - Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
   mismatch, parse error, or unmatched extension all fall back silently to the
   built-in structural scanner and quote relocation. Install/compile failures

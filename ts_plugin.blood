@@ -211,7 +211,9 @@ priv fn definition_name(nodes: [TsNode], idx: u64) -> str {
         let c = nodes[j]
         if c.text.len() > 0u64 {
             if c.field == "name" {
-                if c.depth == d + 1u64 && direct_name is .None { direct_name = .Some(c.text.clone()) }
+                if c.depth == d + 1u64 {
+                    return c.text.clone()
+                }
                 if any_name is .None { any_name = .Some(c.text.clone()) }
             }
             if nodes[idx].kind == "impl_item" && (c.field == "type" || c.field == "trait") && any_name is .None {

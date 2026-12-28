@@ -34,14 +34,20 @@ test "local bldiff.toml is discovered before user config" {
         let t = std.test.TempDir.with_prefix("bldiff-cfg")?
         defer t.close_quiet()
         let root: str = t.path()
-        let _ = try { std.sys.write_text(std.path.join(root, "bldiff.toml"), "[colors]\nadd = \"#123456\"\n")? } catch { _ => assert false }
+        let local = std.path.join(root, "bldiff.toml")
+        let _ = try { std.sys.write_text(local.clone(), "[colors]\nadd = \"#123456\"\n[treesitter]\nauto_install = [\"mini\"]\nauto_update = \"all_installed\"\n")? } catch { _ => assert false }
         if config_path(root) is .Some(path) {
-            assert path == std.path.join(root, "bldiff.toml")
+            assert path == local
         } else {
             assert false
         }
-        let pal: Palette = load_palette(root)
-        assert pal.add == terminal.hex_color(0x123456u32)
+        let cfg = load_config(root)
+        assert cfg.palette.add == terminal.hex_color(0x123456u32)
+        // Repo-local config cannot trigger native-code auto jobs.
+        assert cfg.grammar.auto_install.len() == 0u64 && !cfg.grammar.auto_update_all
+        // Explicit --config loading keeps the requested auto settings.
+        let explicit = load_config_at(local) ?? default_config()
+        assert explicit.grammar.auto_install == ["mini".clone()] && explicit.grammar.auto_update_all
     }
 }
 
@@ -74,6 +80,8 @@ test "keybind table parses lists and example config mirrors all defaults" {
         assert specs[1].key == "q" && specs[1].commands[0] == "quit"
         let quoted_eq: Vec<KeyBindSpec> = parse_keybind_specs("[keys]\n\"Ctrl-=\" = [\"search\"]\n")
         assert quoted_eq.len() == 1u64 && quoted_eq[0].key == "Ctrl-=" && quoted_eq[0].commands == ["search".clone()]
+        let malformed: Vec<KeyBindSpec> = parse_keybind_specs("[keys]\n\"x\" = scalar\n")
+        assert malformed.len() == 0u64
 
         let example: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
         let have: Vec<KeyBindSpec> = parse_keybind_specs(example)
