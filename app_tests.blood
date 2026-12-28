@@ -1320,6 +1320,7 @@ test "submit summary lists target, locations, bodies, and commands are registere
     let names: Vec<str> = []
     for c in commands() { names.push(c.id.clone()) }
     assert names.contains("submit_pr".clone()) && names.contains("submit_github".clone())
+    assert names.contains("sync_pr".clone())
     assert names.contains("submit_gitlab".clone()) && names.contains("submit_tangled".clone())
     assert names.contains("switch_forge".clone())
     assert bindings_for(keymap_with([]), "submit_pr") == "S"
@@ -1696,5 +1697,82 @@ test "forge indicator, switch forge command, and background job feedback" {
         ui.forge_busy = "Submitting review to glab".clone()
         finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, false, "", "bldiff: glab mr note draft create failed: nope\n")
         assert ui.status.contains("submit failed: glab mr note draft create failed: nope")
+    }
+}
+
+test "sync completion reconciles state and deleting sealed comment retires pending submission" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-sync-app")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+            summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 4u64 }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                    kind: Kind.Comment, body: "posted".clone(), quote: ["two".clone()], sealed: true, submission_id: 1u64,
+                },
+            ],
+        }
+        save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), state.clone())?
+        // A pending submission containing the already-locally-posted comment.
+        save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), StateData {
+            next_id: 2u64,
+            comments: [Comment { sealed: false, ..state.comments[0].clone() }],
+        })?
+        let _ = seal_drafts_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), "HEAD".clone(), "worktree".clone(), "abc1234".clone(), [], load_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone()))?
+        // Restore state as the TUI sees it (sealed with submission_id 1).
+        let sealed_state = load_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone())
+        assert sealed_state.comments[0].submission_id == 1u64
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, sealed_state, [2u64])
+        ui.git_dir = git_dir.clone()
+        let threads: Vec<ForgeThread> = [
+            ForgeThread {
+                id: "t1".clone(), file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                collapsed: false,
+                comments: [ForgeComment { id: "r1".clone(), author: "me".clone(), body: "posted".clone(), mine: true }],
+            },
+            ForgeThread {
+                id: "t2".clone(), file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                collapsed: false,
+                comments: [ForgeComment { id: "r2".clone(), author: "alice".clone(), body: "remote note".clone(), mine: false }],
+            },
+        ]
+        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "", branch: "main".clone(), session: "uncommitted".clone(), pr_id: "7".clone() }, true, std.json.encode(SyncPayload { threads }), "")
+        assert ui.status.contains("synced PR comments: +1 new, ~1 updated, -0 removed")
+        assert ui.state.comments.len() == 2u64
+        assert ui.state.comments[0].remote_id == "r1" && ui.state.comments[1].remote_id == "r2"
+        assert ui.state.comments[1].quote.len() == 1u64 && ui.state.comments[1].quote[0] == "two"
+        assert next_pending_match(git_dir.clone(), "gh", "main".clone(), "uncommitted".clone()) is .None
+        // Deleting a local sealed comment retires an unposted submission directly.
+        save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), StateData {
+            next_id: 2u64,
+            comments: [Comment { id: 9u64, body: "newest".clone(), sealed: false, ..state.comments[0].clone() }],
+        })?
+        let _ = seal_drafts_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), "HEAD".clone(), "worktree".clone(), "abc1234".clone(), [], load_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone()))?
+        let st = load_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone())
+        let sub_id = st.comments[0].submission_id
+        let ui2 = make_test_ui(root, git_dir.clone(), rv, st, [2u64])
+        ui2.git_dir = git_dir.clone()
+        ui2.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui2, 'x', 0u8, terminal.KEY_PRESS)
+        assert ui2.state.comments.len() == 0u64
+        assert ui2.status.contains("retired its pending submission copy")
+        let sub = load_submission(git_dir, sub_id) ?? { assert false; Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] } }
+        assert sub.retired
     }
 }

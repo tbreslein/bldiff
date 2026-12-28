@@ -75,13 +75,12 @@ back to the built-in scanner and quote relocation. Unsupported file types,
 top-level lines, renamed/removed symbols, and ranges that span nodes fall back
 to quote relocation (see DESIGN §4).
 
-Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealing creates
-append-only submissions that are not yet session-tagged/retirable when
-comments are deleted or cleared, PR comments are not yet synced/reconciled
-with existing forge comments, sealed comments cannot be edited (but can be
-deleted from the current view), Tangled CLI comments are top-level (no
-inline/threaded PR comments yet), and GitLab draft posting is not
-retry-idempotent after a midway failure.
+Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments cannot
+be edited (but can be deleted and retired if still unposted), nested PR reply
+threads are not imported as local comments (replies stay in the =T= thread
+view / =R= /=E=), Tangled CLI comments are top-level (no inline/threaded PR
+comments yet), and GitLab draft posting is not retry-idempotent after a midway
+failure.
 
 * Requirements
 
@@ -185,6 +184,7 @@ The loop:
 | =E= | edit your own comment in the selected PR thread |
 | =S= | submit pending PR comments to the configured PR/MR (floating summary/action/comment widget; background spinner) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
+| =:= then =Sync PR comments= | fetch/reconcile existing PR/MR comments with the active session (background spinner) |
 | =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
 | =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review state → Review comment (all three tiles stay visible) |
 | =Ctrl-s= in the submit widget | open the small send-confirmation popup (=Enter= confirms, =Esc= goes back) |
@@ -468,7 +468,8 @@ The TUI header shows the configured forge and origin (for example
 change the saved forge. In the TUI, =S= (=submit_pr=; it uses the configured
 forge or opens the forge picker) and the command palette's =Submit PR
 comments to GitHub / GitLab / Tangled= commands run the same flow without
-leaving the review. Preflight (auth, PR lookup, filtering) and posting both
+leaving the review. =:= → =Sync PR comments= (=sync_pr=) reconciles existing
+forge comments with the active session in the background. Preflight (auth, PR lookup, filtering) and posting both
 run as background commands with a footer spinner/status. One master-stack
 floating window shows =Summary= on the left (full height), =Review state= as
 radio buttons (=Comment=, =Approve=, =Request changes=) on the top right,
@@ -484,16 +485,26 @@ dropped with warnings (shown in the summary and on the CLI as =bldiff:
 warning: ...=). If there is no pending submission yet, seal drafts with =s=
 first.
 
+Submissions carry branch + scope/PR session ids and a =retired= flag: forge
+submission selects the next non-retired submission for the current
+branch/session; deleting a sealed comment removes it from an unposted
+submission (retiring the submission if empty), =C C= retires unposted
+submissions for that session, and consumed/posted submissions stay immutable.
+
+=:= → =Sync PR comments= fetches existing PR/MR comments in the background
+and reconciles root comments with the active session: matching local sealed
+comments get remote ids, new remote root comments are imported as sealed PR
+comments, remote edits update local bodies, remote deletions remove local
+synced comments, and pending copies of synced comments are retired. Deleting
+your own synced comment with =x= deletes it on the forge; another author's
+synced comment is refused. Nested replies stay in the =T= thread view.
+
 *Known limitations:* =bldiff clear= removes all local state from the CLI, but
 there is no TUI palette command for a full reset yet, and a running TUI does
-not react to external full-state deletion until restarted. Submissions are
-append-only and not yet tagged by
-scope/PR session, and deleting comments (locally or on the PR) does not retire
-an already-sealed pending submission — the next =S= can post the oldest
-unsubmitted submission for that forge before a newer one. Existing PR comments
-are also not reconciled/synced with local comments yet (beyond =T= thread
-viewing and =R=/=E= replies/edits). The next work item is submission
-retirement + PR comment sync; see DESIGN §5/§9 and HANDOFF.md.
+not react to external full-state deletion until restarted. PR sync reconciles
+root comments only (replies remain threads), Tangled comments have no
+file/line positions, and GitLab retry after a midway failure can still
+duplicate draft notes.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
@@ -539,18 +550,19 @@ Everything is local to the checkout, inside the worktree's git dir
 (=<git-dir>/bldiff/=; a linked worktree gets its own):
 
 - =branches/<branch-key>.json= — drafts + sealed comments for the branch's
-  default uncommitted scope (comments may carry an optional =anchor= object;
-  older files without it decode and relocate by quote; sealed entries remain
-  in state until deleted/cleared and their submission files stay immutable);
+  default uncommitted scope (comments carry optional =anchor=, =submission_id=,
+  and synced PR metadata =remote_id=/=remote_thread=/=remote_author=/=remote_mine=;
+  older files without them decode and relocate by quote);
 - =sessions/<branch-key>/<session-key>.json= — per-scope/per-PR comment
   state; =C C= clears only the active session. Legacy branch state is adopted
   by the first non-default session selected before a saved view exists;
 - =views/<branch-key>.json= — saved last scope (and selected PR/MR metadata)
   restored when bldiff starts on that branch;
 - =forge= — persisted forge choice (=gh=, =glab=, or =tangled=);
-- =submissions/<id>.json= — immutable submissions (JSON source of truth for
-  =wait --json= and later forge submission; not yet session-tagged/retirable
-  — pending retirement + PR sync is next);
+- =submissions/<id>.json= — submissions (JSON source of truth for =wait
+  --json= and forge submission; carry additive =session= and =retired= flags;
+  unposted submissions can lose deleted comments/be retired, consumed/posted
+  ones stay immutable);
 - =consumers/<name>.cursor= — last submission id handed to each consumer
   (=agent= today; =gh=, =glab=, =tangled= for forge submission).
 

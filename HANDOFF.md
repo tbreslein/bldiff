@@ -1,4 +1,4 @@
-# bldiff handoff — forge submission retirement + PR sync next
+# bldiff handoff — post submission retirement + PR sync
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
@@ -93,10 +93,15 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   (`sessions/<branch>/<session>.json`), saved views (`views/<branch>.json`,
   `SavedView`), submissions, per-consumer cursors, forge choice, session-aware
   `load_state_key`/`save_state_key`/`clear_state_key`/`seal_drafts_key`, and
-  `clear_all_state` (removes `.git/bldiff`; CLI=`bldiff clear`).
-  Legacy branch state is adopted by the first non-default session selected
-  before a saved view exists. Submissions are still globally append-only and
-  not session-tagged (see next task).
+  `clear_all_state` (removes `.git/bldiff`; CLI=`bldiff clear`),
+  `submission_consumed`, `retire_comment_in_submission`,
+  `retire_pending_for_session`, `save_submission`, and session/branch-aware
+  `next_pending_match` (skips retired submissions; legacy empty session still
+  matches). Submissions carry `session`/`retired`; sealed comments carry
+  `submission_id`; synced PR comments carry
+  `remote_id`/`remote_thread`/`remote_author`/`remote_mine`. Legacy branch
+  state is adopted by the first non-default session selected before a saved
+  view exists.
 - `ipc.blood` — per-repo Unix socket (`show`, `next`, `ping`).
 - `config.blood` + `config_tests.blood` — TOML-subset config: `[colors]`,
   `[keys]`, `[ui]`, `[treesitter]` (`enabled` default true, `auto_install`,
@@ -111,9 +116,11 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `forge.blood` + `forge_tests.blood` — GitHub/GitLab/Tangled submission sinks,
   PR scopes/threads/reply/edit, auth/file warnings, `filter_pr_comments`
   (only `Kind.Comment` goes to forges), changed-file filtering,
-  `SubmitPlanPayload`/`build_submit_plan`, `post_prepared_submission` /
-  `post_submission`, `forge_flag`/`review_state_arg` for background child
-  calls.
+  `SubmitPlanPayload`/`build_submit_plan` (branch/session-filtered),
+  `post_prepared_submission` / `post_submission`,
+  `forge_flag`/`review_state_arg` for background child calls,
+  `SyncPayload`/`reconcile_forge_threads` (root-comment import/mapping/update/
+  deletion), and `delete_forge_argv`/`delete_forge_comment`.
 - `skill.blood` + `skill_tests.blood` — `bldiff skill` markdown.
 - `app.blood` + `app_tests.blood` — `Ui` (grammar job fields plus
   `forge_job: Option<ForgeJob>`, `forge_busy`, `forge_frame`,
@@ -123,7 +130,10 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   (full-border pickers + master-stack submit widget: Summary left, Review
   state radio top right, Review comment composer bottom right; Tab order
   Summary -> Review state -> Review comment; Ctrl-s confirm popup; Enter
-  newline in composer; background forge jobs; `Switch forge`). `open(..., grammar = default,
+  newline in composer; background forge jobs; `Switch forge`; `sync_pr`
+  command reconciling fetched root PR comments into the active session;
+  `x` deletes own synced comments on the forge and retires unposted submission
+  copies for local sealed comments; `C C` retires pending session submissions). `open(..., grammar = default,
   defer_auto = false)` runs configured `auto_update` then `auto_install` once
   before reload when not deferred; `run_tui` passes `defer_auto = true` so
   startup auto becomes a queued `GrammarJob { action: "auto" }` with busy
@@ -153,8 +163,11 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `main.blood` — CLI (`show`, `next`, `wait [--json]`, `submit
   [--gh|--glab|--tangled] [--state STATE] [--body TEXT]`, internal
   `submit-plan <forge>`, `skill`, `grammar install|update|list|remove|doctor`
-  plus internal `grammar auto`, `--config`), TUI host loop with background
-  grammar child and background forge child (`ForgeChild`: plan/send). `main()` provides
+  plus internal `grammar auto`, `submit-plan`, `sync-plan`, `--config`), TUI
+  host loop with background grammar child and background forge child
+  (`ForgeChild`: plan/send/sync). Internal `submit-plan`/`submit` accept
+  branch/session selectors; manual `submit` resolves current branch + saved
+  view session. `main()` provides
   `TsPluginSys`; `run_tui` needs it and passes `loaded.grammar` to
   `open(..., true)`. `--config` is also forwarded to `run_cli`/grammar
   settings and to spawned grammar children. The TUI drains
@@ -174,7 +187,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 90 tests, all pass
+blood test           # 94 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -333,8 +346,13 @@ Known behavior / constraints:
   focus Summary -> Review state -> Review comment; Ctrl-s opens a small
   confirmation popup (Enter confirms, Esc back); Enter in comment inserts a
   newline; inactive panes use visible bold foreground (not muted).
-- Remaining known gaps to tackle next: pending-submission retirement and PR
-  comment sync (see top of "Next task" below). 90 tests pass.
+- Submission retirement + PR sync: session/branch-filtered pending selection;
+  deleting sealed comments rewrites/retires unposted submissions, `C C`
+  retires unposted session submissions, consumed submissions stay immutable;
+  `sync_pr`/background `sync-plan` reconciles root PR comments (import, remote
+  id mapping, remote edits/deletions, pending copy retirement); own synced
+  comment `x` deletes on forge. PR sync limits: replies remain threads,
+  Tangled comments have no file/line positions, no polling. 94 tests pass.
 
 ## Performance follow-ups (noted, not blocking correctness)
 
@@ -352,52 +370,26 @@ Known behavior / constraints:
 - `run_wait` still re-enumerates/sorts all submission ids every 100 ms; a
   cached max-id or timestamp could make long-lived waits cheaper.
 
-## Next task (priority): pending-submission retirement + PR comment sync
+## Next task: pick from the remaining backlog
 
-These are the two explicit follow-ups from the last round.
+Submission retirement and PR comment sync (the previous priority task) are
+implemented. Remaining known gaps/next candidates, roughly ordered:
 
-### 1. Fix pending-submission retirement
-
-Observed bug: user deleted comments on GitLab and cleared/deleted them in
-bldiff, added a new comment, then submitted and an old comment was sent.
-Cause: submissions are append-only and not session-scoped; `next_pending`
-walks submission ids > the per-consumer cursor globally and returns the
-oldest unsubmitted one. Deleting sealed comments from the view, `C C`, or
-deleting comments on the PR does not retire/withdraw an unsubmitted
-submission. A stale session/branch submission can therefore be posted before
-the new submission.
-
-Needed design/work:
-- Add additive session/scope identity to sealed `Submission` records (and
-  probably branch/PR identity) and make forge submission selection ignore
-  submissions from other active sessions or explain when one is pending.
-- Decide retirement semantics when sealed comments are deleted/cleared or
-  their PR comments are removed: mark a pending submission retired/tombstoned
-  or allow rewriting/cancelling only while unsubmitted; posted history stays
-  immutable. Keep `consumers/<name>.cursor` semantics coherent (do not silently
-  resend old submissions).
-- Cover with store/app tests (old pending submission + new session/comment;
-  delete/clear then submit; cursor advancement).
-
-### 2. Add PR comment sync
-
-Current state: `T`/threads loads PR/MR comments and `R`/`E` reply/edit one
-thread, but local comments and forge comments are not reconciled. Local
-sealed comments stay local-only; deletions/edits on the forge are invisible;
-there is no import/dedup mapping. `/diff` push only posts local `[comment]`
-entries and relies on cursors/filters.
-
-Needed design/work:
-- Sync local session comments with existing forge/MR comments (import
-  threads/comments into sessions; map forge comment ids/discussion ids to
-  local comments; avoid duplicate posting on retry/re-sync; handle deleted
-  comments on either side and derive retired/updated state).
-- Reconcile with pending-submission retirement above (same identity/cursor
-  model), for GitHub (`gh api` review comments + reviews), GitLab
-  (`glab api` discussions/draft notes/approvals), and Tangled where its CLI
-  supports it.
-- Add tests for pure reconciliation/parser pieces; manual GitLab/GitHub flow
-  should cover post, edit/delete on PR, sync, and re-submit without dupes.
+1. Tune `bldiff skill` / markdown wording with real harnesses; concrete
+   opencode slash-command example.
+2. Forge sync/reliability refinements: poll/background PR sync or reconcile
+   nested reply threads as local comments; retry-idempotent GitLab posting
+   (midway failures can still duplicate draft notes); Tangled richer inline
+   support; thread resolve/unresolve; choosing among multiple own comments in
+   a thread; PR sync currently handles root comments only.
+3. Recorded follow-up: TUI palette clear-all-state command + graceful running
+   TUI handling of full state deletion (see section below).
+4. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
+   built-in known grammars/tags, tree-sitter syntax highlighting/structural
+   movement using the same bridge/node stream.
+5. File picker through the existing `Picker`/`open_picker`/`paint_picker`;
+   collapsible files/hunks; review-progress sidebar with hunk/file reviewed
+   marks; sticky file context in header; read-only LSP last.
 
 ## Recorded follow-up: TUI clear command
 

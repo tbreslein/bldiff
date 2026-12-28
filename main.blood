@@ -415,25 +415,44 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
     }
     let (root, git_dir) = rp
     if verb == "submit-plan" {
-        let flag: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
-        let chosen: Option<Forge> = match flag.clone() {
-            "--gh" => .Some(Forge.GitHub),
-            "--glab" => .Some(Forge.GitLab),
-            "--tangled" => .Some(Forge.Tangled),
-            "" => match load_forge_choice(git_dir.clone()) {
+        let chosen_opt: Option<Forge> = .None
+        let branch: str = "".clone()
+        let session: str = "".clone()
+        let i = 1u64
+        while i < args.len() {
+            let a: str = args[i].clone()
+            match a.clone() {
+                "--gh" => { chosen_opt = .Some(Forge.GitHub); i += 1u64 },
+                "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
+                "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
+                "--branch" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --branch needs a value"); return 2 }
+                    branch = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                "--session" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --session needs a value"); return 2 }
+                    session = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                _ => {
+                    eprint("bldiff: submit-plan accepts --gh, --glab, --tangled, --branch, or --session")
+                    return 2
+                },
+            }
+        }
+        let chosen: Option<Forge> = match chosen_opt {
+            .Some(f) => .Some(f),
+            .None => match load_forge_choice(git_dir.clone()) {
                 .Some(name) => parse_forge_name(name),
                 .None => .None,
-            },
-            _ => {
-                eprint("bldiff: submit-plan accepts --gh, --glab, or --tangled")
-                return 2
             },
         }
         let .Some(f) = chosen else {
             eprint("bldiff: no forge selected")
             return 2
         }
-        let outcome = build_submit_plan(f, root.clone(), git_dir.clone())
+        let outcome = build_submit_plan(f, root.clone(), git_dir.clone(), branch, session)
         match outcome.payload {
             .Some(payload) => {
                 write_out("${std.json.encode(payload)}\n")
@@ -445,10 +464,60 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             },
         }
     }
+    if verb == "sync-plan" {
+        let chosen_opt: Option<Forge> = .None
+        let pr_id: str = "".clone()
+        let i = 1u64
+        while i < args.len() {
+            let a: str = args[i].clone()
+            match a.clone() {
+                "--gh" => { chosen_opt = .Some(Forge.GitHub); i += 1u64 },
+                "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
+                "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
+                "--pr-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --pr-id needs a value"); return 2 }
+                    pr_id = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                _ => {
+                    eprint("bldiff: sync-plan accepts --gh, --glab, --tangled, and --pr-id")
+                    return 2
+                },
+            }
+        }
+        let .Some(f) = chosen_opt else {
+            eprint("bldiff: sync-plan needs --gh, --glab, or --tangled")
+            return 2
+        }
+        if pr_id.len() == 0u64 {
+            eprint("bldiff: sync-plan needs --pr-id")
+            return 2
+        }
+        match forge_auth_error(f, root.clone()) {
+            .Some(e) => { eprint("bldiff: ${e}"); return 1 },
+            .None => (),
+        }
+        let pr = PullRequest {
+            id: pr_id,
+            title: "".clone(),
+            source: "".clone(),
+            target: "".clone(),
+            author: "".clone(),
+        }
+        let res = load_forge_threads(f, root, pr)
+        if res.error.len() > 0u64 {
+            eprint("bldiff: ${res.error}")
+            return 1
+        }
+        write_out("${std.json.encode(SyncPayload { threads: res.items })}\n")
+        return 0
+    }
     if verb == "submit" {
         let chosen: Option<Forge> = .None
         let state_opt: Option<ReviewState> = .None
         let body_opt: Option<str> = .None
+        let branch_opt: Option<str> = .None
+        let session_opt: Option<str> = .None
         let i = 1u64
         while i < args.len() {
             let a: str = args[i].clone()
@@ -476,6 +545,22 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                     body_opt = .Some(args[i + 1u64].clone())
                     i += 2u64
                 },
+                "--branch" => {
+                    if i + 1u64 >= args.len() {
+                        eprint("bldiff: --branch needs a value")
+                        return 2
+                    }
+                    branch_opt = .Some(args[i + 1u64].clone())
+                    i += 2u64
+                },
+                "--session" => {
+                    if i + 1u64 >= args.len() {
+                        eprint("bldiff: --session needs a value")
+                        return 2
+                    }
+                    session_opt = .Some(args[i + 1u64].clone())
+                    i += 2u64
+                },
                 _ => {
                     if std.text.starts_with(a.clone(), "--state=") {
                         let val: str = a[8u64..a.len()].clone()
@@ -488,12 +573,29 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                     } else if std.text.starts_with(a.clone(), "--body=") {
                         body_opt = .Some(a[7u64..a.len()].clone())
                         i += 1u64
+                    } else if std.text.starts_with(a.clone(), "--branch=") {
+                        branch_opt = .Some(a[9u64..a.len()].clone())
+                        i += 1u64
+                    } else if std.text.starts_with(a.clone(), "--session=") {
+                        session_opt = .Some(a[10u64..a.len()].clone())
+                        i += 1u64
                     } else {
-                        eprint("bldiff: submit accepts --gh, --glab, --tangled, --state, or --body")
+                        eprint("bldiff: submit accepts --gh, --glab, --tangled, --state, --body, --branch, or --session")
                         return 2
                     }
                 },
             }
+        }
+        let branch_final: str = match branch_opt {
+            .Some(b) => b,
+            .None => head_branch(root.clone()),
+        }
+        let session_final: str = match session_opt {
+            .Some(s) => s,
+            .None => match load_saved_view(git_dir.clone(), branch_final.clone()) {
+                .Some(view) => session_key_for_view(view),
+                .None => "uncommitted".clone(),
+            },
         }
         let forge_chosen: Option<Forge> = match chosen {
             .Some(f) => .Some(f),
@@ -512,7 +614,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             return 2
         }
         let _ = try { save_forge_choice(git_dir.clone(), forge_consumer(f))? } catch { _ => () }
-        return submit_forge(f, root, git_dir, mut prompter, state_opt, body_opt)
+        return submit_forge(f, root, git_dir, mut prompter, state_opt, body_opt, branch_final, session_final)
     }
     if verb == "wait" {
         let json: bool = args.len() > 1u64 && args[1] == "--json"
@@ -627,6 +729,10 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
         ForgeJobKind.Plan => {
             std.sys.arg(mut cmd, "submit-plan".clone())
             std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--branch".clone())
+            std.sys.arg(mut cmd, job.branch.clone())
+            std.sys.arg(mut cmd, "--session".clone())
+            std.sys.arg(mut cmd, job.session.clone())
         },
         ForgeJobKind.Send => {
             std.sys.arg(mut cmd, "submit".clone())
@@ -637,6 +743,16 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
                 std.sys.arg(mut cmd, "--body".clone())
                 std.sys.arg(mut cmd, job.body.clone())
             }
+            std.sys.arg(mut cmd, "--branch".clone())
+            std.sys.arg(mut cmd, job.branch.clone())
+            std.sys.arg(mut cmd, "--session".clone())
+            std.sys.arg(mut cmd, job.session.clone())
+        },
+        ForgeJobKind.Sync => {
+            std.sys.arg(mut cmd, "sync-plan".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--pr-id".clone())
+            std.sys.arg(mut cmd, job.pr_id.clone())
         },
     }
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
@@ -650,7 +766,7 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
     .Some(ForgeChild { child, job: job.clone() })
 }
 
-fn poll_forge_child(mut ui: Ui, move active: Option<ForgeChild>) -> Option<ForgeChild> needs { std.sys.Process } {
+fn poll_forge_child(mut ui: Ui, move active: Option<ForgeChild>) -> Option<ForgeChild> needs { std.sys.Process, std.sys.Fs } {
     let .Some(run) = move active else { return .None }
     let waited: std.Option<std.sys.Exit> = try {
         run.child.wait_within(0u64)?

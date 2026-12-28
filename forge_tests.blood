@@ -241,3 +241,79 @@ test "only comment entries are posted to forges" {
     assert filtered.warnings[1].contains("ask on src/b.ts:2 stays local")
     assert filtered.warnings[1].contains("only [comment] is posted to PRs")
 }
+
+test "sync reconciles local and remote comments, mapping and deletions" {
+    let state = StateData {
+        next_id: 5u64,
+        comments: [
+            // Local sealed comment matching an existing remote root by content/location.
+            Comment {
+                id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 10u64, end_line: 10u64,
+                kind: Kind.Comment, body: "local note".clone(), quote: ["q".clone()], sealed: true, submission_id: 1u64,
+            },
+            // Synced local comment whose remote body was edited.
+            Comment {
+                id: 2u64, file: "src/b.ts".clone(), side: Side.Old, start_line: 4u64, end_line: 4u64,
+                kind: Kind.Comment, body: "old remote body".clone(), quote: ["q".clone()], sealed: true,
+                remote_id: "r2".clone(), remote_thread: "t2".clone(), remote_author: "me".clone(), remote_mine: true,
+            },
+            // Synced local comment deleted remotely.
+            Comment {
+                id: 3u64, file: "src/c.ts".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Comment, body: "gone remote".clone(), quote: ["q".clone()], sealed: true,
+                remote_id: "r-gone".clone(), remote_thread: "t-gone".clone(), remote_author: "me".clone(), remote_mine: true,
+            },
+            // Local draft is untouched.
+            Comment {
+                id: 4u64, file: "src/d.ts".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                kind: Kind.Comment, body: "draft".clone(), quote: ["q".clone()], sealed: false,
+            },
+            // Local todo is untouched.
+            Comment {
+                id: 5u64, file: "src/e.ts".clone(), side: Side.New, start_line: 3u64, end_line: 3u64,
+                kind: Kind.Todo, body: "agent todo".clone(), quote: ["q".clone()], sealed: true, submission_id: 1u64,
+            },
+        ],
+    }
+    let threads: Vec<ForgeThread> = [
+        ForgeThread {
+            id: "t1".clone(), file: "src/a.ts".clone(), side: Side.New, start_line: 10u64, end_line: 10u64,
+            collapsed: false,
+            comments: [ForgeComment { id: "r1".clone(), author: "me".clone(), body: "local note".clone(), mine: true }],
+        },
+        ForgeThread {
+            id: "t2".clone(), file: "src/b.ts".clone(), side: Side.Old, start_line: 4u64, end_line: 4u64,
+            collapsed: false,
+            comments: [ForgeComment { id: "r2".clone(), author: "me".clone(), body: "new remote body".clone(), mine: true }],
+        },
+        ForgeThread {
+            id: "t3".clone(), file: "src/f.ts".clone(), side: Side.New, start_line: 7u64, end_line: 8u64,
+            collapsed: false,
+            comments: [ForgeComment { id: "r3".clone(), author: "alice".clone(), body: "reviewer note".clone(), mine: false }],
+        },
+    ]
+    let res = reconcile_forge_threads(Forge.GitHub, state, threads)
+    assert res.added == 1u64 && res.updated == 2u64 && res.removed == 1u64
+    assert res.state.next_id == 6u64
+    assert res.state.comments.len() == 5u64
+    // Matched local comment gets remote mapping.
+    let c1 = res.state.comments[0]
+    assert c1.id == 1u64 && c1.remote_id == "r1" && c1.remote_thread == "t1" && c1.remote_mine && c1.remote_author == "me"
+    // Remote edit updates normal body.
+    let c2 = res.state.comments[1]
+    assert c2.id == 2u64 && c2.body == "new remote body" && c2.remote_id == "r2"
+    // Remote-deleted comment is gone; draft/todo remain.
+    assert res.state.comments[2].id == 4u64 && res.state.comments[3].id == 5u64
+    // New remote reviewer comment is imported.
+    let c5 = res.state.comments[4]
+    assert c5.id == 5u64 && c5.remote_id == "r3" && c5.remote_thread == "t3"
+    assert c5.file == "src/f.ts" && c5.start_line == 7u64 && c5.end_line == 8u64
+    assert !c5.remote_mine && c5.remote_author == "alice" && c5.kind is Kind.Comment && c5.sealed
+}
+
+test "delete PR comment argv for all forges" {
+    let pr = PullRequest { id: "12".clone(), title: "T".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() }
+    assert std.text.join(delete_forge_argv(Forge.GitHub, pr.clone(), "5"), " ") == "gh api repos/{owner}/{repo}/pulls/comments/5 --method DELETE"
+    assert std.text.join(delete_forge_argv(Forge.GitLab, pr.clone(), "77"), " ") == "glab api projects/:fullpath/merge_requests/12/notes/77 --method DELETE"
+    assert std.text.join(delete_forge_argv(Forge.Tangled, pr, "c9"), " ") == "tangled comment delete c9"
+}

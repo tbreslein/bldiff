@@ -328,20 +328,31 @@ one-at-a-time for its forge and advances the cursor only after the forge CLI
 succeeds. Sealing in the TUI is not consumption — the same submission can go
 to the agent and later to each forge.
 
-** Current limitations (next task: retirement + PR sync)
+** Submission retirement and PR sync (implemented)
 
-- Submissions are globally append-only and not tagged with session/scope.
-  `next_pending` picks the oldest submission id above a consumer cursor, so
-  deleting sealed comments from the view, clearing state (`C C`), or deleting
-  comments on the PR does not retire an already-sealed submission. An older
-  pending submission can therefore be posted before a newer one (observed:
-  old comment sent after deleting comments locally/on GitLab and adding a
-  new one). Retirement/tombstoning and session-scoped selection are needed.
-- Forge comments are not synced with local comments. Threads can be viewed and
-  replied/edited in the TUI (`T`/`R`/`E`), but local comments have no forge
-  id/discussion mapping, external edits/deletions are not imported, and
-  re-submit relies only on consumer cursors/filters (no reconciliation). PR
-  sync should be built together with the retirement/identity model.
+- Submissions carry additive `session` (active scope/PR key) and `retired`
+  fields; sealed comments store `submission_id`. Forge preflight/posting
+  selects the next non-retired pending submission matching the active branch
+  + session (legacy blank-session submissions still match). Deleting a sealed
+  comment removes it from its unposted submission (retiring the submission when
+  empty); `C C` retires unposted submissions for the active session; already
+  consumed/posted submissions stay immutable. This fixes the old-comment-sent
+  bug after deleting/clearing comments and adding a new one.
+- `:= -> Sync PR comments` (background `sync-plan` child + spinner) fetches
+  existing forge threads and reconciles root comments with local state:
+  matching sealed local comments are mapped to `remote_id`/`remote_thread`/
+  `remote_author`/`remote_mine` (location + end line + body; own comments),
+  new remote root comments are imported as sealed PR comments with quote/anchor
+  from the current review, remote body edits update local synced bodies, and
+  remote deletions remove local synced comments. Mapped pending submission
+  copies are retired. Deleting your own synced comment via `x` deletes it on
+  the forge; another author's synced comment is refused. Nested replies stay
+  in the `T` thread view (`R`/`E`), and file-level forge filtering still drops
+  comments outside the PR diff with warnings.
+- Remaining PR-sync limits: root comments only (replies not imported as local
+  comments), Tangled top-level comments lack file/line positions, remote
+  sync is on demand (no background polling), and GitLab midway retry can still
+  duplicate draft notes.
 
 ** Forge config, auth, and review publishing
 
@@ -707,20 +718,13 @@ file/side/lines/quote/semantic anchor, persist it, and clear stale status;
 view) and =s= still skips still-stale
 drafts.
 
-** Next — submission retirement + PR comment sync (planned, priority)
+** v0.2.x — submission retirement + PR comment sync (done)
 
-- Pending-submission retirement: additive session/scope identity on
-  submissions; cancellation/tombstone (or safe rewrite while unsubmitted) when
-  sealed comments are deleted/cleared or PR comments are removed; keep posted
-  submission history immutable and consumer cursors coherent so stale pending
-  submissions cannot leapfrog newer ones.
-- PR comment sync/reconciliation: import existing forge threads/comments into
-  the active session, map forge comment/discussion ids to local comments,
-  reconcile edits/deletions on both sides and pending submissions, avoid
-  duplicate posting; cover GitHub (`gh api` review comments/reviews), GitLab
-  (`glab api` discussions/drafts/approvals), and Tangled where its CLI allows.
-- Both need pure reconciliation/selection helpers with unit tests plus manual
-  forge checks (post, edit/delete on PR, sync, re-submit without duplicates).
+Submissions are session-tagged/retirable; forge selection filters by active
+branch/session and skips retired submissions. `Sync PR comments` imports/maps/
+updates/removes root PR comments against the active session, retires pending
+copies of synced comments, and deleting own synced comments deletes them on
+the forge. See §5 for details and remaining root-only/reply limitations.
 
 ** Later — forge refinements and polish (stretch)
 
@@ -761,21 +765,22 @@ drafts.
   leave unsubmitted drafts or duplicate notes on retry after a midway
   failure.
 - *Editing/deleting saved comments*: drafts edit with =Enter= and delete
-  with =x=; sealed comments refuse edits but can be deleted from the active
-  state view, and =C C= clears the active scope/session state (sessions are
-  keyed by scope/PR and viewed through =views/<branch>.json=). Posted
-  submission files stay immutable; retiring/cancelling *unsubmitted* pending
-  submissions (and syncing deletions with PR comments) is the next task —
-  see §5 limitations and §9 next planned work.
+  with =x=; sealed comments refuse edits but deleting one removes it from the
+  active view and retires/removes it from an unposted submission; =C C= clears
+  the active scope/session state and retires its unposted submissions. Posted
+  submission history stays immutable. Synced own PR comments delete on the
+  forge; remote edits/deletions reconcile on `Sync PR comments` (see §5).
 - *Socket lifetime*: the TUI removes and rebinds the socket path on start;
   a second running bldiff on the same repo would take it over. Single
   instance is assumed; detection is not designed.
 - *Schema evolution*: state/submission JSON still has no version field.
   Settled practice is additive/defaulted fields: =Comment.anchor= is an
-  optional =SemanticAnchor= defaulting to =.None= (omitted when empty), and
-  =SemanticAnchor= fields have defaults so old branch state and sealed
-  submissions decode unchanged and remain quote-only. Future fields should
-  follow the same rule until a versioned migration is actually needed.
+  optional =SemanticAnchor= defaulting to =.None= (omitted when empty),
+  =Submission.session= / =Submission.retired=, and
+  =Comment.submission_id= / =remote_id= / =remote_thread= / =remote_author= /
+  =remote_mine= all default to empty/zero/false so old branch state and
+  sealed submissions decode unchanged and remain quote-only. Future fields
+  should follow the same rule until a versioned migration is actually needed.
 - *Grammar plugins*: native grammar plugins are optional and trusted-code;
   known names are pinned to tags in =grammar.blood= (blood pins branch main
   until it tags), local dirs need =tree-sitter.json= + parser files (missing
@@ -811,7 +816,7 @@ Built in Blood 0.0.25 alongside this document.
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
 - *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear scope state, =s= send, =S= submit to PR/MR, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then remote tracking branches; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. Picker and submit overlays share =FloatWindow= / =paint_float_window= (full four-sided border, title, bottom hints); every picker (scope, commit, branch, commands, keybinds, grammar install, forge) goes through =open_picker= / =paint_picker=.
-- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit drafts / delete drafts or remove sealed comments from view, =A= re-anchors a stale draft to a live row/range, sealed edits are refused while sealed submissions stay immutable, and =C C= clears the active scope/session state (other sessions and sealed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row; upward ranges place the composer at the bottom row.
+- *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit drafts / delete drafts, remove sealed comments from view (retiring unposted submission copies), and delete own synced PR comments on the forge, =A= re-anchors a stale draft to a live row/range, sealed edits are refused while consumed submissions stay immutable, and =C C= clears the active scope/session state (retiring its unposted submissions; other sessions/consumed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row; upward ranges place the composer at the bottom row.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
 - *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =update [name...]=, =list=, =remove <name>=, =doctor=. =update= rebuilds installed grammars from current config source/path/ref, else current builtin pin, else recorded =meta.json= origin/repo/path/ref; local paths recompile working tree, branch refs pull latest, pinned tags rebuild same tag; failed compile keeps old plugin/meta. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + parser files, and source-only dirs with =grammar.js= auto-run =tree-sitter generate= in a temp copy when the CLI is available. Configured =[treesitter]= (=enabled= default true, =auto_install=, =auto_update= default =[]= off / ="all_installed"= / list, =ask_install= default false, =git=/=tree_sitter=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs, and loaded plugin handles are cached by path/symbol + file stamp so repeated parses avoid =dlopen= while updated plugins reload. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-update (configured installed names or all installed) runs before auto-install in a background startup job shown with the TUI spinner; ask-install shows a yes/no picker for configured missing grammars when a review file needs them (suppressed while a grammar job is running). Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=/=tree-sitter=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
@@ -822,7 +827,7 @@ Built in Blood 0.0.25 alongside this document.
 ** Known gaps (not yet done)
 
 - *Clear-all-state follow-up*: `bldiff clear` removes `.git/bldiff` from the CLI; add a TUI palette command (with confirmation) and make a running TUI handle full-state deletion gracefully (reset/reload comments, threads, submit flow, saved view/session, forge/origin indicator, including external clears).
-- *Pending-submission retirement + PR sync (next)*: submissions are not session-tagged and deletion/clearing does not retire pending sealed submissions, so an older pending submission can be posted before a newer one; PR comments are not reconciled with local comments/ids (T/R/E only view/reply/edit threads). See §5 limitations and §9 next planned work.
+- *PR sync*: reconciles root PR/MR comments (import/map/update/delete and pending retirement); replies stay in the T= thread view, Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` still cover reply/edit workflows.
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + parser files (source-only grammar checkouts with =grammar.js= auto-generate via the =tree-sitter= CLI when present in a temp copy, else need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments cannot be edited; deleting one removes it from the active state view while sealed submission files remain immutable (no retraction path for already-posted/sent submissions).

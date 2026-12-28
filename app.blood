@@ -26,21 +26,24 @@ pub struct GrammarJob {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ForgePending { None, Prs(PrFilter), Threads, Submit }
+pub enum ForgePending { None, Prs(PrFilter), Threads, Submit, Sync }
 
 @derive(std.Eq, std.Show)
 pub enum ForgeAction { Reply { thread: u64 }, Edit { thread: u64, comment: str } }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ForgeJobKind { Plan, Send }
+pub enum ForgeJobKind { Plan, Send, Sync }
 
-/// A forge preflight or posting request queued for the host loop.
+/// A forge preflight, posting, or sync request queued for the host loop.
 @derive(std.Eq, std.Show)
 pub struct ForgeJob {
     pub kind: ForgeJobKind
     pub forge: Forge
     pub state: ReviewState
     pub body: str
+    pub branch: str = ""
+    pub session: str = ""
+    pub pr_id: str = ""
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -326,6 +329,16 @@ fn scope_mode_key(mode: ScopeMode) -> str {
     }
 }
 
+pub fn session_key_for_view(view: SavedView) -> str {
+    let mode_opt: Option<ScopeMode> = scope_mode_of(view.mode.clone())
+    let .Some(mode) = mode_opt else { return "uncommitted".clone() }
+    if mode is ScopeMode.BranchVsBranch && view.pull_id.len() > 0u64 {
+        return "pr:${view.pull_id}:${view.pull_source}:${view.pull_target}".clone()
+    }
+    let scope = Scope { mode, a: view.a.clone(), b: view.b.clone() }
+    scope_session_key(scope)
+}
+
 fn scope_session_key(scope: Scope) -> str {
     let base: str = scope_mode_key(scope.mode)
     if scope.a.len() == 0u64 && scope.b.len() == 0u64 { return base }
@@ -484,14 +497,23 @@ pub fn take_forge_job(mut ui: Ui) -> Option<ForgeJob> {
     job
 }
 
-fn start_forge_job(mut ui: Ui, kind: ForgeJobKind, forge: Forge, state: ReviewState, body: str) -> bool {
+fn start_forge_job(mut ui: Ui, kind: ForgeJobKind, forge: Forge, state: ReviewState, body: str, pr_id: str) -> bool {
     if ui.forge_busy.len() > 0u64 || ui.grammar_busy.len() > 0u64 { return false }
     let consumer: str = forge_consumer(forge)
     let label: str = match kind {
         ForgeJobKind.Plan => "Checking ${consumer} for pending PR comments",
         ForgeJobKind.Send => "Submitting review to ${consumer}",
+        ForgeJobKind.Sync => "Syncing PR comments from ${consumer}",
     }
-    ui.forge_job = .Some(ForgeJob { kind, forge, state, body: body.clone() })
+    ui.forge_job = .Some(ForgeJob {
+        kind,
+        forge,
+        state,
+        body: body.clone(),
+        branch: ui.review.branch.clone(),
+        session: current_session_key(ui),
+        pr_id: pr_id.clone(),
+    })
     ui.forge_busy = label
     ui.forge_frame = 0u64
     true
@@ -1743,13 +1765,36 @@ fn edit_selected_comment(mut ui: Ui) {
     set_status(mut ui, "editing ${c.kind.role_label()} on ${c.file}:${c.start_line} — Ctrl-s saves, Esc cancels")
 }
 
-fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs } {
+fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
     let sel: u64 = ui.cursor_comment ?? NO_ROW
     if sel == NO_ROW || sel >= ui.state.comments.len() {
         set_status(mut ui, "move to a comment to delete it")
         return
     }
     let c = ui.state.comments[sel].clone()
+    if c.remote_id.len() > 0u64 {
+        if !c.remote_mine {
+            set_status(mut ui, "cannot delete another author's PR comment")
+            return
+        }
+        let forge_opt: Option<Forge> = configured_forge(ui)
+        let .Some(forge) = forge_opt else {
+            set_status(mut ui, "no forge configured to delete PR comment")
+            return
+        }
+        let pr_opt: Option<PullRequest> = ui.pull.clone()
+        let .Some(pr) = pr_opt else {
+            set_status(mut ui, "no PR/MR selected to delete PR comment")
+            return
+        }
+        match delete_forge_comment(forge, ui.root.clone(), pr, c.remote_id.clone()) {
+            .Some(err) => {
+                set_status(mut ui, "delete failed: ${err}")
+                return
+            },
+            .None => (),
+        }
+    }
     let cs: Vec<Comment> = []
     let rs: Vec<u64> = []
     for i in 0..ui.state.comments.len() {
@@ -1762,8 +1807,17 @@ fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs } {
     ui.comment_rows = rs
     ui.cursor_comment = .None
     if persist(mut ui) {
+        if c.remote_id.len() > 0u64 {
+            set_status(mut ui, "deleted PR comment ${c.remote_id}")
+            return
+        }
         if c.sealed {
-            set_status(mut ui, "removed sealed comment #${c.id} from view")
+            let retired: bool = retire_comment_in_submission(ui.git_dir, ui.review.branch.clone(), c.submission_id, c.id)
+            if retired {
+                set_status(mut ui, "removed sealed comment #${c.id} and retired its pending submission copy")
+            } else {
+                set_status(mut ui, "removed sealed comment #${c.id} from view (already posted/sent)")
+            }
         } else {
             set_status(mut ui, "deleted draft #${c.id}")
         }
@@ -2190,7 +2244,7 @@ fn submit_summary_max_scroll(plan: SubmitPlan, width: u64, height: u64) -> (u64,
 fn start_submit(mut ui: Ui, forge: Forge) needs { std.sys.Fs } {
     let _ = try { save_forge_choice(ui.git_dir, forge_consumer(forge))? } catch { _ => () }
     ui.forge_name = forge_consumer(forge)
-    if !start_forge_job(mut ui, ForgeJobKind.Plan, forge, ReviewState.Comment, "") {
+    if !start_forge_job(mut ui, ForgeJobKind.Plan, forge, ReviewState.Comment, "", "") {
         set_status(mut ui, "another operation is in progress")
         return
     }
@@ -2208,7 +2262,55 @@ fn submit_command(mut ui: Ui) needs { std.sys.Fs } {
     }
 }
 
-pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr: str) {
+fn start_sync(mut ui: Ui, forge: Forge) needs { std.sys.Fs, std.sys.Process } {
+    let pr: PullRequest = match ui.pull.clone() {
+        .Some(p) => p,
+        .None => match current_pull_request(forge, ui.root.clone()) {
+            .Some(found) => {
+                ui.pull = .Some(found.clone())
+                found
+            },
+            .None => {
+                set_status(mut ui, "no open ${forge_label(forge)} for the current branch")
+                return
+            },
+        },
+    }
+    if !start_forge_job(mut ui, ForgeJobKind.Sync, forge, ReviewState.Comment, "", pr.id.clone()) {
+        set_status(mut ui, "another operation is in progress")
+        return
+    }
+    ui.picker = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    set_status(mut ui, "")
+}
+
+fn sync_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
+    match configured_forge(ui) {
+        .Some(f) => start_sync(mut ui, f),
+        .None => open_forge_picker(mut ui, ForgePending.Sync),
+    }
+}
+
+fn quote_from_review(rv: Review, file: str, side: Side, start_line: u64, end_line: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let fi_opt: Option<u64> = file_index(rv, file)
+    let .Some(fi) = fi_opt else { return out }
+    let fp = rv.files[fi]
+    for i in fp.row_start..fp.row_end {
+        match rv.rows[i].anchor() {
+            .Some((s, ln)) => {
+                if s == side && ln >= start_line && ln <= end_line { out.push(rv.rows[i].text.clone()) }
+            },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr: str) needs { std.sys.Fs } {
     ui.forge_busy = ""
     ui.forge_frame = 0u64
     ui.forge_job = .None
@@ -2256,13 +2358,61 @@ pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr
                 set_status(mut ui, "submit failed: ${msg}")
             }
         },
+        ForgeJobKind.Sync => {
+            if !ok {
+                let msg: str = if detail.len() > 0u64 { detail } else { "could not sync PR comments".clone() }
+                set_status(mut ui, "sync failed: ${msg}")
+                return
+            }
+            let payload_opt: Option<SyncPayload> = try { .Some(std.json.decode<SyncPayload>(stdout)?) } catch { _ => .None }
+            let .Some(payload) = payload_opt else {
+                set_status(mut ui, "sync failed: could not parse PR comments")
+                return
+            }
+            let existing: StateData = load_state_key(ui.git_dir, job.branch.clone(), job.session.clone())
+            let result = reconcile_forge_threads(job.forge, existing, payload.threads.clone())
+            let current: bool = current_session_key(ui) == job.session && ui.review.branch == job.branch
+            let final_state = result.state
+            if current {
+                let filled: Vec<Comment> = []
+                for c in final_state.comments.clone() {
+                    if c.remote_id.len() > 0u64 && c.quote.len() == 0u64 && c.file != "(PR)" {
+                        let quote: Vec<str> = quote_from_review(ui.review, c.file.clone(), c.side, c.start_line, c.end_line)
+                        let anchor: Option<SemanticAnchor> = capture_anchor_for(ui.review, c.file.clone(), c.side, c.start_line, c.end_line)
+                        filled.push(Comment { quote, anchor, ..c.clone() })
+                    } else {
+                        filled.push(c.clone())
+                    }
+                }
+                final_state = StateData { next_id: final_state.next_id, comments: filled }
+            }
+            let saved: bool = try { save_state_key(ui.git_dir, job.branch.clone(), job.session.clone(), final_state.clone())?; true } catch { _ => false }
+            if !saved {
+                set_status(mut ui, "sync failed: could not save state")
+                return
+            }
+            for c in final_state.comments.clone() {
+                if c.remote_id.len() > 0u64 && c.submission_id > 0u64 {
+                    let _ = retire_comment_in_submission(ui.git_dir, job.branch.clone(), c.submission_id, c.id)
+                }
+            }
+            let msg: str = "synced PR comments: +${result.added} new, ~${result.updated} updated, -${result.removed} removed"
+            if current {
+                ui.state = final_state
+                relocate_all(mut ui)
+                ui.forge_threads = payload.threads
+                relocate_threads(mut ui)
+                let _ = persist(mut ui)
+            }
+            set_status(mut ui, msg)
+        },
     }
 }
 
 fn start_send_review(mut ui: Ui, plan: SubmitPlan) {
     let body: str = plan.body.text().trim().clone()
     ui.submit_plan = .None
-    if !start_forge_job(mut ui, ForgeJobKind.Send, plan.forge, plan.state, body) {
+    if !start_forge_job(mut ui, ForgeJobKind.Send, plan.forge, plan.state, body, "") {
         ui.submit_plan = .Some(plan.clone())
         set_status(mut ui, "another operation is in progress")
         return
@@ -2487,6 +2637,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 ForgePending.Prs(filter) => open_pr_picker(mut ui, f, filter),
                 ForgePending.Threads => toggle_forge_threads(mut ui),
                 ForgePending.Submit => start_submit(mut ui, f),
+                ForgePending.Sync => start_sync(mut ui, f),
                 ForgePending.None => {
                     ui.show_threads = false
                     ui.forge_threads.clear()
@@ -2982,6 +3133,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "reply_thread" => reply_selected_thread(mut ui),
         "edit_forge_comment" => edit_selected_forge_comment(mut ui),
         "submit_pr" => submit_command(mut ui),
+        "sync_pr" => sync_command(mut ui),
         "submit_github" => start_submit(mut ui, Forge.GitHub),
         "submit_gitlab" => start_submit(mut ui, Forge.GitLab),
         "submit_tangled" => start_submit(mut ui, Forge.Tangled),

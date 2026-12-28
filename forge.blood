@@ -426,7 +426,11 @@ pub fn filter_pr_comments(sub: Submission) -> FilteredSubmission {
     let warnings: Vec<str> = []
     for c in sub.comments.clone() {
         if c.kind is Kind.Comment {
-            kept.push(c.clone())
+            if c.remote_id.len() > 0u64 {
+                warnings.push("PR comment on ${c.location()} is already synced with remote ${c.remote_id} — skipped".clone())
+            } else {
+                kept.push(c.clone())
+            }
         } else {
             warnings.push("${c.kind.ui_tag()} on ${c.location()} stays local for the agent (only [comment] is posted to PRs)".clone())
         }
@@ -579,13 +583,13 @@ pub fn post_submission(forge: Forge, root: str, git_dir: str, sub: Submission, s
     SubmitResult { error, warnings: filtered.warnings, sent }
 }
 
-pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter, state_override: Option<ReviewState>, body_override: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter, state_override: Option<ReviewState>, body_override: Option<str>, branch: str, session: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     match forge_auth_error(forge, root) {
         .Some(e) => { forge_err("bldiff: ${e}"); return 1 },
         .None => (),
     }
     let consumer: str = forge_consumer(forge)
-    let pending: Option<Submission> = next_pending(git_dir, consumer.clone())
+    let pending: Option<Submission> = next_pending_match(git_dir, consumer.clone(), branch, session)
     let .Some(sub) = pending else {
         forge_err("bldiff: no pending submission for ${consumer}")
         return 1
@@ -647,13 +651,13 @@ pub struct PlanOutcome {
 }
 
 /// Preflights a TUI forge submission: auth, next pending submission, current PR, filtering.
-pub fn build_submit_plan(forge: Forge, root: str, git_dir: str) -> PlanOutcome needs { std.sys.Fs, std.sys.Process } {
+pub fn build_submit_plan(forge: Forge, root: str, git_dir: str, branch: str, session: str) -> PlanOutcome needs { std.sys.Fs, std.sys.Process } {
     match forge_auth_error(forge, root.clone()) {
         .Some(e) => return PlanOutcome { payload: .None, error: e },
         .None => (),
     }
     let consumer: str = forge_consumer(forge)
-    let pending: Option<Submission> = next_pending(git_dir, consumer)
+    let pending: Option<Submission> = next_pending_match(git_dir, consumer, branch, session)
     let .Some(sub) = pending else {
         return PlanOutcome { payload: .None, error: "no pending submission for ${forge_consumer(forge)} — press s to seal drafts first".clone() }
     }
@@ -668,7 +672,7 @@ pub fn build_submit_plan(forge: Forge, root: str, git_dir: str) -> PlanOutcome n
     }
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct ForgeComment {
     pub id: str,
     pub author: str,
@@ -676,7 +680,7 @@ pub struct ForgeComment {
     pub mine: bool,
 }
 
-@derive(std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show)
 pub struct ForgeThread {
     pub id: str,
     pub file: str,
@@ -685,6 +689,110 @@ pub struct ForgeThread {
     pub end_line: u64,
     pub collapsed: bool,
     pub comments: Vec<ForgeComment>,
+}
+
+@derive(std.Json)
+pub struct SyncPayload {
+    pub threads: Vec<ForgeThread> = [],
+}
+
+pub struct SyncResult {
+    pub state: StateData
+    pub added: u64
+    pub updated: u64
+    pub removed: u64,
+}
+
+/// Reconciles local comments with fetched forge threads: maps matching sealed comments by
+/// location/body, imports new PR comments, updates edited remote bodies, and removes local
+/// synced comments whose remote counterpart disappeared.
+pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<ForgeThread>) -> SyncResult {
+    let _ = forge
+    let local: Vec<Comment> = state.comments.clone()
+    let remote_ids: Map<str, bool> = Map.new<str, bool>()
+    for th in threads.clone() {
+        if th.comments.len() > 0u64 { remote_ids.insert(th.comments[0].id.clone(), true) }
+    }
+    let next_id: u64 = state.next_id
+    let added: u64 = 0u64
+    let updated: u64 = 0u64
+    for th in threads {
+        if th.comments.len() == 0u64 { continue }
+        let root = th.comments[0].clone()
+        if root.id.len() == 0u64 { continue }
+        let found: u64 = NO_ROW
+        for j in 0..local.len() {
+            if local[j].remote_id.len() > 0u64 && local[j].remote_id == root.id { found = j; break }
+        }
+        if found == NO_ROW && root.mine {
+            for j in 0..local.len() {
+                let c = local[j]
+                if c.remote_id.len() == 0u64 && c.kind is Kind.Comment && c.sealed
+                    && c.file == th.file && c.side == th.side
+                    && c.end_line == th.end_line
+                    && (th.start_line == th.end_line || c.start_line == th.start_line)
+                    && c.body == root.body {
+                    found = j
+                    break
+                }
+            }
+        }
+        if found != NO_ROW {
+            let old = local[found].clone()
+            let changed: bool = old.body != root.body || old.remote_id != root.id
+                || old.remote_thread != th.id || old.remote_author != root.author
+                || old.remote_mine != root.mine
+            if changed {
+                local[found] = Comment {
+                    body: root.body.clone(),
+                    remote_id: root.id.clone(),
+                    remote_thread: th.id.clone(),
+                    remote_author: root.author.clone(),
+                    remote_mine: root.mine,
+                    ..old
+                }
+                updated += 1u64
+            }
+        } else {
+            let file: str = if th.file.len() > 0u64 { th.file.clone() } else { "(PR)".clone() }
+            let line: u64 = if th.end_line > 0u64 { th.end_line } else { 1u64 }
+            let start: u64 = if th.start_line > 0u64 { th.start_line } else { line }
+            local.push(Comment {
+                id: next_id,
+                file,
+                side: th.side,
+                start_line: start,
+                end_line: line,
+                kind: Kind.Comment,
+                body: root.body.clone(),
+                quote: [],
+                sealed: true,
+                anchor: .None,
+                submission_id: 0u64,
+                remote_id: root.id.clone(),
+                remote_thread: th.id.clone(),
+                remote_author: root.author.clone(),
+                remote_mine: root.mine,
+            })
+            next_id += 1u64
+            added += 1u64
+        }
+    }
+    let kept: Vec<Comment> = []
+    let removed: u64 = 0u64
+    for c in local {
+        if c.remote_id.len() > 0u64 && !remote_ids.contains(c.remote_id.clone()) {
+            removed += 1u64
+        } else {
+            kept.push(c.clone())
+        }
+    }
+    SyncResult {
+        state: StateData { next_id, comments: kept },
+        added,
+        updated,
+        removed,
+    }
 }
 
 pub struct PrListResult {
@@ -1159,6 +1267,10 @@ pub fn load_forge_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoa
     }
 }
 
+pub fn fetch_sync_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoadResult needs { std.sys.Process } {
+    load_forge_threads(forge, root, pr)
+}
+
 pub fn reply_forge_argv(forge: Forge, pr: PullRequest, thread: ForgeThread, body: str) -> Vec<str> {
     match forge {
         Forge.GitHub => {
@@ -1176,6 +1288,20 @@ pub fn edit_forge_argv(forge: Forge, pr: PullRequest, comment: ForgeComment, bod
         Forge.GitLab => ["glab", "mr", "note", "update", pr.id.clone(), comment.id.clone(), "--message=${body}"],
         Forge.Tangled => ["tangled", "comment", "edit", comment.id.clone(), "--body=${body}"],
     }
+}
+
+pub fn delete_forge_argv(forge: Forge, pr: PullRequest, comment_id: str) -> Vec<str> {
+    match forge {
+        Forge.GitHub => ["gh", "api", "repos/{owner}/{repo}/pulls/comments/${comment_id}", "--method", "DELETE"],
+        Forge.GitLab => ["glab", "api", "projects/:fullpath/merge_requests/${pr.id}/notes/${comment_id}", "--method", "DELETE"],
+        Forge.Tangled => ["tangled", "comment", "delete", comment_id.clone()],
+    }
+}
+
+pub fn delete_forge_comment(forge: Forge, root: str, pr: PullRequest, comment_id: str) -> Option<str> needs { std.sys.Process } {
+    let r = run_tool(root, delete_forge_argv(forge, pr, comment_id))
+    if !r.ok { return .Some(tool_error_text("delete PR comment", r)) }
+    .None
 }
 
 pub fn reply_forge_thread(forge: Forge, root: str, pr: PullRequest, thread: ForgeThread, body: str) -> Option<str> needs { std.sys.Process } {

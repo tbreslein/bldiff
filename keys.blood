@@ -67,6 +67,7 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("reply_thread", "Reply to PR thread"),
         cmd("edit_forge_comment", "Edit own PR comment"),
         cmd("submit_pr", "Submit PR comments"),
+        cmd("sync_pr", "Sync PR comments"),
         cmd("switch_forge", "Switch forge"),
         cmd("submit_github", "Submit PR comments to GitHub"),
         cmd("submit_gitlab", "Submit PR comments to GitLab"),

@@ -142,3 +142,48 @@ test "clear_all_state removes the whole bldiff tree" {
         assert clear_all_state(git_dir)
     }
 }
+
+test "pending submission retirement and session filtering" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-retire")?
+        defer t.close_quiet()
+        let git_dir = t.path()
+        // Sealed comments remember submission + session; another session stays separate.
+        let s1 = StateData { next_id: 3u64, comments: [
+            Comment { id: 1u64, kind: Kind.Comment, body: "first PR note", ..draft() },
+            Comment { id: 2u64, kind: Kind.Comment, body: "second PR note", ..draft() },
+        ] }
+        save_state_key(git_dir, "feat", "pr:1:feat:main", s1)?
+        let sub1 = seal_drafts_key(git_dir, "feat", "pr:1:feat:main", "main", "feat", "abc", [], load_state_key(git_dir, "feat", "pr:1:feat:main"))?
+        let first = sub1 ?? { assert false; default_state_submission() }
+        assert first.id == 1u64 && first.session == "pr:1:feat:main" && !first.retired
+        let st1 = load_state_key(git_dir, "feat", "pr:1:feat:main")
+        assert st1.comments[0].submission_id == 1u64 && st1.comments[1].submission_id == 1u64
+        let s2 = StateData { next_id: 2u64, comments: [Comment { id: 1u64, kind: Kind.Comment, body: "other PR", ..draft() }] }
+        save_state_key(git_dir, "feat", "pr:2:feat:main", s2)?
+        let _ = seal_drafts_key(git_dir, "feat", "pr:2:feat:main", "main", "feat", "abc", [], load_state_key(git_dir, "feat", "pr:2:feat:main"))?
+        let p1 = next_pending_match(git_dir, "glab", "feat", "pr:1:feat:main") ?? { assert false; default_state_submission() }
+        let p2 = next_pending_match(git_dir, "glab", "feat", "pr:2:feat:main") ?? { assert false; default_state_submission() }
+        assert p1.id == 1u64 && p2.id == 2u64
+        assert next_pending_match(git_dir, "glab", "feat", "pr:3:feat:main") is .None
+        assert next_pending_match(git_dir, "glab", "other", "pr:1:feat:main") is .None
+        // Deleting one sealed comment rewrites only the unposted submission.
+        assert retire_comment_in_submission(git_dir, "feat", 1u64, 1u64)
+        let after = load_submission(git_dir, 1u64) ?? { assert false; default_state_submission() }
+        assert after.comments.len() == 1u64 && after.comments[0].id == 2u64 && !after.retired
+        // Clearing session state retires remaining unposted submissions for that session.
+        assert clear_state_key(git_dir, "feat", "pr:1:feat:main")
+        let retired = load_submission(git_dir, 1u64) ?? { assert false; default_state_submission() }
+        assert retired.retired
+        assert next_pending_match(git_dir, "glab", "feat", "pr:1:feat:main") is .None
+        // Other session submission is untouched.
+        assert next_pending_match(git_dir, "glab", "feat", "pr:2:feat:main") is .Some(_)
+        // Once consumed/posted, submission history is immutable.
+        write_cursor(git_dir, "glab", 2u64)?
+        save_state_key(git_dir, "feat", "pr:2:feat:main", StateData { next_id: 3u64, comments: [Comment { id: 1u64, kind: Kind.Comment, body: "changed", ..draft() }] })?
+        // (This second seal gets id 3; test retirement against consumed id 2.)
+        assert !retire_comment_in_submission(git_dir, "feat", 2u64, 1u64)
+        let immutable = load_submission(git_dir, 2u64) ?? { assert false; default_state_submission() }
+        assert immutable.comments.len() == 1u64
+    }
+}
