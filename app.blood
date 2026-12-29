@@ -160,13 +160,13 @@ pub struct Picker {
     pub mode: ScopeMode
     pub first: str
 }
-
 @derive(Copy, std.Eq, std.Show)
 pub enum VClass { File, Hunk, Ctx, Add, Del, Meta, CommentTodo, CommentAsk, CommentNote, CommentSealed, DiscussionHeader, DiscussionBody, DiscussionFooter, Composer }
 
 pub struct VLine {
     pub row: u64
     pub text: str
+
     pub class: VClass
     /// For composer lines: caret column inside `text`; NO_ROW for every other line.
     pub cursor_col: u64

@@ -921,9 +921,11 @@ Built in Blood 0.0.25 alongside this document.
   boundaries (it only checks same file) when designing this.
 - *Clipboard copy (`y`, done)*: lowercase `y` copies the current diff line or
   `v` range as raw source lines (no diff prefixes) to the clipboard; `Y` stays
-  sync. Uses `pbcopy` on macOS, `wl-copy`/`xclip`/`xsel` on Linux, with
-  `$BLDIFF_CLIPBOARD` override; reports copied count/failure in status and
-  clears the range selection on success.
+  sync. Uses `/usr/bin/pbcopy` (or `pbcopy` on PATH) on macOS,
+  `wl-copy`/`xclip`/`xsel` on Linux, then falls back to an OSC 52 terminal
+  escape; `$BLDIFF_CLIPBOARD` overrides the command and disables fallbacks.
+  Reports copied count/failure in status and clears the range selection on
+  success. Clear-all state was confirmed interactively by the user.
 - *Header bar*: below the scope line, show the name of the file that is
   partially scrolled out of view at the top; with treesitter, breadcrumbs or
   a sticky context line (nvim-treesitter-context style). Make the header pop

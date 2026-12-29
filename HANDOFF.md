@@ -210,7 +210,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 115 tests, all pass
+blood test           # 116 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -405,11 +405,13 @@ Known behavior / constraints:
 ## Completed: clipboard copy + TUI clear-all state
 
 - Lowercase `y` -> `copy_selection` copies the current diff line or `v` range
-  as raw source lines (diff prefixes stripped) using `pbcopy` on macOS or
-  `wl-copy`/`xclip`/`xsel` on Linux, with `$BLDIFF_CLIPBOARD` override
-  (whitespace-split); status reports copied line count/failure and successful
+  as raw source lines (diff prefixes stripped) using `/usr/bin/pbcopy` or
+  `pbcopy` on macOS, `wl-copy`/`xclip`/`xsel` on Linux, then an OSC 52
+  terminal fallback; `$BLDIFF_CLIPBOARD` overrides (whitespace-split) and
+  disables fallbacks. Status reports copied line count/failure and successful
   copy clears the range selection. Help/footer/example config/docs updated.
 - `:= -> Clear all bldiff state` (`clear_all_state`, unbound palette command)
+  (confirmed working interactively by the user)
   opens a `PickKind.ClearAllConfirm` picker; confirming removes `.git/bldiff`
   and resets comments/discussions, comment rows, cursor/scroll/range/reanchor,
   submit plan, picker/composer/search state, scope to uncommitted with no PR,
@@ -477,9 +479,10 @@ Known behavior / constraints:
   reply separator row, background reply/edit spinner jobs, GitLab
   null-position replies, and login JSON fallback tests. Clipboard copy tests
   cover single-line/raw-range selection plus platform override command writing
-  stdin; clear-all tests cover confirmation/cancel, full `.git/bldiff` removal,
-  in-memory view/forge/scope/submit-plan reset, stale job epoch ignore, and
-  external clear detection/reset. 115 tests pass.
+  stdin plus base64/OSC 52 encoding; clear-all tests cover confirmation/cancel,
+  full `.git/bldiff` removal, in-memory view/forge/scope/submit-plan reset,
+  stale job epoch ignore, and external clear detection/reset. Clear-all was
+  also confirmed interactively by the user. 116 tests pass.
 
 ## Recorded future ideas / bugs (next)
 

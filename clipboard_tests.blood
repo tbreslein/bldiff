@@ -15,6 +15,23 @@ test "clipboard override runs a command and writes text to stdin" {
     }
 }
 
+test "clipboard base64 and osc52 sequences encode UTF-8 bytes" {
+    let hello: Vec<u8> = std.bytes.of_str("hello")
+    assert base64_encode(hello.view_of()) == "aGVsbG8="
+    let f: Vec<u8> = std.bytes.of_str("f")
+    assert base64_encode(f.view_of()) == "Zg=="
+    let fo: Vec<u8> = std.bytes.of_str("fo")
+    assert base64_encode(fo.view_of()) == "Zm8="
+    let foo: Vec<u8> = std.bytes.of_str("foo")
+    assert base64_encode(foo.view_of()) == "Zm9v"
+    let seq: str = osc52_sequence("hi".clone())
+    let want = ""
+    std.text.push_scalar(mut want, 27u32)
+    want.push("]52;c;aGk=")
+    std.text.push_scalar(mut want, 7u32)
+    assert seq == want
+}
+
 test "clipboard candidates honor override args and missing commands fail" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
         let t = std.test.TempDir.with_prefix("bldiff-clip-fail")?

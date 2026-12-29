@@ -170,7 +170,7 @@ The loop:
 | =t= | add a =[todo]= for the agent on the current line |
 | =a= | add an =[ask]= (payload =[question]=) for the agent |
 | =c= | add a PR comment for the forge (yellow border in example config) |
-| =y= | copy the current diff line, or the =v= range, as raw source lines (=+ / - / space diff prefixes stripped=) to the clipboard; =$BLDIFF_CLIPBOARD= overrides the clipboard command (whitespace-separated) |
+| =y= | copy the current diff line, or the =v= range, as raw source lines (=+ / - / space diff prefixes stripped=) to the clipboard (=/usr/bin/pbcopy= / =wl-copy= / =xclip= / =xsel=, or OSC 52 fallback); =$BLDIFF_CLIPBOARD= overrides the command (whitespace-separated) |
 | =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
 | =r= | reload the diff; relocate comments, keeping stale ones in the bottom section |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
@@ -533,9 +533,11 @@ churn when nothing changed).
 GitLab retry after a midway failure can still duplicate draft notes. Range
 selection currently checks only the file, so a visual range can cross hunk
 boundaries; fixing that is planned with hunk expansion/unfolding. Clipboard
-copy uses =pbcopy= on macOS and =wl-copy=/=xclip=/=xsel= on Linux (a running
-TUI reacts to external =bldiff clear= within the 500 ms loop tick). See
-DESIGN §9/§13 and HANDOFF.md.
+copy uses =/usr/bin/pbcopy= (or =pbcopy=) on macOS and
+=wl-copy=/=xclip=/=xsel= on Linux, falling back to the terminal's OSC 52
+escape when no utility is available; =$BLDIFF_CLIPBOARD= overrides the
+command. A running TUI reacts to external =bldiff clear= within the 500 ms
+loop tick. See DESIGN §9/§13 and HANDOFF.md.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
