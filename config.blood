@@ -1,6 +1,6 @@
 /// Configuration: `bldiff.toml` discovery, palette, keybinds, UI, and tree-sitter tables.
 /// TOML subset for now: `[colors]` (`key = "value"`), `[keys]` (`"sequence" = ["command", ...]`),
-/// `[ui]` (`reply_indent`), `[treesitter]`, and `[grammars.<name>]`.
+/// `[ui]` (`reply_indent`, `show_fold_markers`), `[treesitter]`, and `[grammars.<name>]`.
 namespace bldiff
 
 pub struct ConfigFile {
@@ -9,12 +9,14 @@ pub struct ConfigFile {
     pub reply_indent: u64
     pub grammar: GrammarSettings
     pub sync_interval: u64 = 0u64
+    pub show_fold_markers: bool = false
 }
 
 pub fn default_config() -> ConfigFile {
     ConfigFile {
         palette: default_palette(), keybinds: [], reply_indent: 4u64,
         grammar: default_grammar_settings(), sync_interval: 0u64,
+        show_fold_markers: false,
     }
 }
 
@@ -58,7 +60,8 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
         keybinds: parse_keybind_specs(text.clone()),
         reply_indent: parse_reply_indent(text.clone()),
         grammar: parse_grammar_settings(text.clone()),
-        sync_interval: parse_sync_interval(text),
+        sync_interval: parse_sync_interval(text.clone()),
+        show_fold_markers: parse_show_fold_markers(text),
     })
 }
 
@@ -252,6 +255,16 @@ pub fn parse_reply_indent(text: str) -> u64 {
         }
     }
     4u64
+}
+
+/// Reads `[ui] show_fold_markers = true|false`; false when absent or malformed.
+pub fn parse_show_fold_markers(text: str) -> bool {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "show_fold_markers" { continue }
+        return parse_bool_value(line.value) ?? false
+    }
+    false
 }
 
 /// Reads `[forge] sync_interval = N` seconds; 0 when absent, malformed, or negative.

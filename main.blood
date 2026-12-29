@@ -951,11 +951,13 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let reply_indent: u64 = loaded.reply_indent
     let grammar: GrammarSettings = loaded.grammar
     let sync_interval: u64 = loaded.sync_interval
+    let show_fold_markers: bool = loaded.show_fold_markers
     let cfg: tui.RunConfig = tui_config()
     let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar, true)
     ui.keymap = keymap_with(binds)
     ui.reply_indent = reply_indent
     ui.sync_interval = sync_interval
+    ui.show_fold_markers = show_fold_markers
     let listener: Option<std.os.Fd> = listen(git_dir)
     let buf: [u8; 512] = [0u8; 512]
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(16u64)

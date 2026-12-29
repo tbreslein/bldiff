@@ -1,130 +1,50 @@
-# bldiff handoff — next: quote-relocation test gap + hunk-expansion follow-ups
+# bldiff handoff — hunk expansion follow-ups implemented
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
 (pinned at **0.0.25** via flake + `package.lock`). The repo is at
-`/Users/tommy/Projects/bldiff` on `main` at `d6eb178` (one local commit ahead
-of `origin/main`, not pushed). HEAD includes tree-sitter grammar
-plugins/background grammar jobs, manual stale-draft re-anchoring, semantic
-anchors, scoped/PR sessions restored across restarts, the master-stack forge
-submit widget with background preflight/posting, forge/origin header
-indicator + `Switch forge`, only-PR-comment forge posting, persisted PR
-discussions with replies + sync controls (`Y`, auto-sync, `[forge]
-sync_interval`), and hunk expansion / fold markers / scoped visual ranges.
-Local commits are not pushed; tag `v0.2.1` predates this work;
-`package.blood` version is still `0.2.1`.
+`/Users/tommy/Projects/bldiff` on `main`; latest work builds on `d64935a`
+(check `git log -1`). It includes tree-sitter grammar plugins/background
+grammar jobs, manual stale-draft re-anchoring, semantic anchors, scoped/PR
+sessions restored across restarts, the master-stack forge submit widget with
+background preflight/posting, forge/origin header indicator + `Switch forge`,
+only-PR-comment forge posting, persisted PR discussions with replies + sync
+controls (`Y`, auto-sync, `[forge] sync_interval`), and hunk expansion / fold
+markers / scoped visual ranges with persistent reload state and hidden fold
+markers by default. Local commits are not pushed; tag `v0.2.1` predates this
+work; `package.blood` version is still `0.2.1`.
 
 Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
 quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
-(status/gaps), §13 (planned hunk-expansion follow-ups), §14 (config).
+(status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Next task (pick up first) — relocation test gap + hunk-expansion follow-ups
+## Most recent completed work — relocation guard test + hunk expansion follow-ups
 
-Implement both parts in one pass. Work locally only: do not stage, commit,
-push, or open a PR unless the user asks. Before editing, run `blood check` and
-`blood test` (currently 138 tests pass) and inspect `git status`; preserve
-unrelated user changes if any.
+- Quote relocation: added visible multi-line regression coverage for the
+  `quote[0] == last` / `end_line == start_line` (span 0) and positive-span
+  duplicate-quote happy paths; no behavior change.
+- Hunk expansion persists in-memory across `r` reloads: `repo.blood` derives
+  and caches content keys per hunk in `FilePatch.hunk_keys` (path + ordered
+  changed Add/Del rows + duplicate ordinal, no indices/line numbers),
+  `capture_hunk_expansions` records stored `expand_above`/`expand_below`
+  requests, and `apply_hunk_expansions_retain` reapplies them before
+  relocation/rebuild and returns surviving records for `Ui.hunk_expansions`
+  (clears on scope/PR switch and clear-all); unchanged hunks survive line
+  shifts, edited/split/merged hunks collapse, newly appearing hunks start
+  collapsed, `O` records all current hunk requests.
+- Fold markers hidden by default: `[ui] show_fold_markers` config (bool,
+  default `false`; malformed -> false) parsed in `config.blood`, wired through
+  `main.blood` to `Ui.show_fold_markers`; `build_lines` skips emitting `VLine`s
+  for `RowKind.Fold` unless true, while `Review.rows` projection and
+  cursor/search/comment behavior remain unchanged. README/DESIGN/
+  example-config updated; tests now 146 pass.
 
-### Part 1 — close the quote-relocation guard test gap
+## Next steps
 
-The final review kept one low finding: `relocate_quote`'s multi-line happy-path
-early return is gated on `span > 0` and exact start/end matching
-(`repo.blood`, multi-line branch ~lines 877-900), but no test exercises
-`quote[0] == last` combined with `end_line == start_line` (span 0). Existing
-tests only use distinct first/last quote texts with positive span.
-
-- Add a visible multi-line regression test in `repo_tests.blood`: e.g.
-  `quote: ["a", "a"]`, `start_line: 1`, `end_line: 1`, visible new-side rows
-  `"a"` at lines 1 and 2. `relocate_quote` must return the **after-start** row
-  as the end line (row of line 2, `sl == 1`, `el == 2`), not the start row as
-  its own end.
-- Optionally also cover `quote[0] == last` with positive span exact
-  start/end. No production behavior change is expected.
-- Update the current test count references in `HANDOFF.md` (138 -> 139 or
-  whatever the new total is).
-
-### Part 2 — hunk-expansion follow-ups (agreed scope)
-
-These are the follow-ups previously listed for hunk expansion. Review-progress
-marks / tying expansion to review progress are **moved out** to the future
-review-progress sidebar work (DESIGN §13), not part of this task.
-
-#### 2a. Persist hunk expansion state across reloads
-
-Current state: `DiffHunk.expand_above` / `expand_below` live on the loaded
-`Review`, so `r` (`reload`) rebuilds the review and loses all expansion.
-
-Agreed design for this pass:
-- **Lifetime:** in-memory TUI state only (survives `reload` within the same
-  run/scope, including same-scope background reloads such as grammar
-  completion). Clear on scope/PR switch (`finish_scope_with_pull`/saved-view
-  changes) and `clear-all-state`. Do **not** add `.git/bldiff` persistence or
-  cross-restart storage.
-- **Hunk identity:** content-based key, never hunk index or line coordinates.
-  Key = file path + ordered changed rows (only `Add`/`Del`, including kind and
-  text; ignore context rows) + occurrence ordinal for identical signatures in
-  the same file. A hunk whose lines merely shift after an unrelated edit keeps
-  its expansion; a hunk whose changed content changes (or that splits/merges)
-  defaults to collapsed; duplicate-signature hunks remain distinct by ordinal.
-- **What is persisted:** the hunk's stored `expand_above`/`expand_below`
-  requests (not clamped effective allocations). Clamping/shared-gap
-  reallocation stays in `hunk_allocations`/projection. Zero requests need not
-  be stored. Capture/update after every successful `+`, `-`, `O` (and include
-  the lowered stored request from an occluded collapse); `O` records each
-  expanded hunk's resulting request, so newly appearing hunks on a later
-  reload start collapsed.
-- **Reload behavior:** before `relocate_all`/cursor normalization, match new
-  review hunks by key, write stored requests onto matching hunks, rebuild the
-  row projection once, and retain only records for surviving hunks/files. The
-  existing cursor/comment restoration then sees the expanded rows and keeps
-  comments on expanded context lines visible. Failed reload keeps the current
-  review and expansion state.
-- **Ownership:** put key derivation/capture/apply helpers beside projection
-  ownership in `repo.blood` (pure-testable), store the small record list on
-  `Ui` and wire `app.blood`'s reload/scope/clear-all paths.
-- **Tests:** expanding a hunk then `reload` keeps it expanded when line
-  numbers shift after an unrelated edit; edited-hunk content resets to
-  collapsed; `O` expanded hunks persist and newly added hunks start collapsed;
-  duplicate-signature hunks keep distinct expansion by ordinal; scope switch
-  and clear-all reset expansion; existing fold/cursor/reload tests stay green.
-
-#### 2b. Hide fold markers by default
-
-- Add `[ui] show_fold_markers` boolean config (accept existing bool spellings,
-  malformed -> default) with default **`false`**: fold markers are hidden by
-  default; setting `true` restores the current visible
-  `⋯ N lines hidden — + expand · O all` rows. Wire through `ConfigFile` /
-  `config.blood` parsing / `Ui.show_fold_markers` in `main.blood` like
-  `reply_indent`; document in `README.org`, `DESIGN.org` §14, and
-  `example-config/bldiff.toml` (`[ui]` section).
-- Keep `RowKind.Fold` rows in the `Review.rows` projection unchanged (hunk
-  identity/expansion/cursor/search/comment relocation continue to rely on
-  them). Hide them at render time in `build_lines`: when
-  `ui.show_fold_markers` is false, skip emitting the `VLine` for `Fold` rows.
-  Keep line/row mapping, cursor movement, scrolling, ranges, search, and
-  comment anchors correct. Help/README should make `+`/`-`/`O` discoverable
-  when markers are hidden, and status messages on no-op commands remain.
-- Default `Ui` for tests should use false; tests that assert visible marker
-  text can set `ui.show_fold_markers = true` explicitly.
-- **Tests:** config parse/default/malformed; `build_lines` omits Fold VLines by
-  default while projection still contains Fold rows and navigation/range/
-  comment tests stay intact; enabling shows markers again; example-config drift
-  expectations still pass.
-
-### Out of scope
-- Review-progress sidebar / per-hunk reviewed marks and any expansion/marks
-  integration (future UX work).
-- Disk persistence of expansion state, changing hunk identity/projection, or
-  unrelated performance follow-ups.
-
-### Verification
-- Run `blood check`, `blood test`, `blood build -o bldiff`,
-  `git diff --check`; `blood lint` advisory only.
-- Update `README.org`, `DESIGN.org` (§13/§14 where behavior/config changes),
-  `example-config/bldiff.toml`, and current test counts in `HANDOFF.md`.
-- Review the complete delta with the project's review workflow before
-  delivering; do not stage/commit/push unless asked.
+No pending task section; pick from the remaining backlog below. Review-progress
+sidebar / per-hunk reviewed marks (and tying hunk expansion into them) remains
+future UX work (DESIGN §13).
 
 ## Current state
 
@@ -319,7 +239,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 138 tests, all pass
+blood test           # 146 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -685,11 +605,11 @@ Known behavior / constraints:
   PR in `start_sync` when no PR is selected (`current_pull_request`), and
   deleting your own synced comment (`delete_forge_comment` via `x`). Investigate
   a shared pending-forge-job pattern/type and cancellation/reload behavior.
-- Hunk expansion/fold markers are implemented; the next task above covers the
-  remaining follow-ups (persist expansion across reloads and hide fold
-  markers by default). Tying hunk expansion into review-progress marks belongs
-  to the review-progress sidebar UX work (DESIGN §13), not the expansion
-  follow-up.
+- Hunk expansion/fold markers are implemented, including in-memory expansion
+  persistence across reloads and hidden-by-default fold markers
+  (`[ui] show_fold_markers`). Tying hunk expansion into review-progress marks
+  belongs to the review-progress sidebar UX work (DESIGN §13), not the
+  expansion follow-up.
 
 ## Remaining backlog after PR discussions + sync controls
 

@@ -200,19 +200,23 @@ The loop:
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
 
-Hunks stay separate change blocks: hidden context around/between them renders
-as a display-only `⋯ N lines hidden — + expand · O all` marker skipped by
-`j`/`k`/`[h`/`]h` navigation (and by search). `+`/`-` expand or collapse the hunk under the
-cursor by 10 lines per side; `O` reveals all hidden context in the current
-file while keeping each hunk header. Hunk header ranges update with the
-visible context, and visual `v` ranges are limited to one contiguous hunk
-body and side (no crossing headers or fold markers); while selecting a range
-the cursor is constrained to that hunk/side (j/k, page, and g/G clamp; hunk/file
-jumps cannot leave it), and `+`/`-`/`O` are refused until the range is finished.
-Collapsing context that hides the selected row moves the cursor to that hunk's
-header; reload never leaves the cursor on a fold marker. A comment placed on
-expanded context stays anchored when that context collapses (relocating to the
-nearest visible line) and returns to its exact line when you expand again.
+Hunks stay separate change blocks. Hidden context around/between them is folded
+in the row model and hidden by default; set `[ui] show_fold_markers = true` to
+render the display-only `⋯ N lines hidden — + expand · O all` markers (skipped
+by `j`/`k`/`[h`/`]h` navigation and search either way). `+`/`-` expand or
+collapse the hunk under the cursor by 10 lines per side; `O` reveals all hidden
+context in the current file while keeping each hunk header. Expansion requests
+survive `r` reloads for unchanged hunk content (keyed by the changed lines, not
+line numbers) and reset on scope changes or when a hunk's changed content
+changes. Hunk header ranges update with the visible context, and visual `v`
+ranges are limited to one contiguous hunk body and side (no crossing headers or
+fold markers); while selecting a range the cursor is constrained to that
+hunk/side (j/k, page, and g/G clamp; hunk/file jumps cannot leave it), and
+`+`/`-`/`O` are refused until the range is finished. Collapsing context that
+hides the selected row moves the cursor to that hunk's header; reload never
+leaves the cursor on a fold marker. A comment placed on expanded context stays
+anchored when that context collapses (relocating to the nearest visible line)
+and returns to its exact line when you expand again.
 
 All navigation wraps at the ends (files, hunks, threads/discussions, drafts,
 search matches). Local stale comments (whose quoted line disappeared on
@@ -397,7 +401,8 @@ files blue, hunks magenta) with =comment_bg= at 256-color 237,
 256-color 236.
 
 Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
-(=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=), =[forge]=
+(=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=,
+=show_fold_markers = bool=), =[forge]=
 (=sync_interval = N= seconds, 0 disables periodic sync), =[treesitter]=
 (grammar options), and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
 (=red=, =bright-blue=, =grey= = =bright-black=, …), =default=, or an index
@@ -429,11 +434,14 @@ the =[=/=]= navigation keys to chain movement and =center=:
 Run =List configured keybinds= from the =:= palette to see the active map.
 
 The =[ui]= table has =reply_indent= (default 4), the number of spaces the
-whole reply bulk is indented under a PR discussion's first comment:
+whole reply bulk is indented under a PR discussion's first comment, and
+=show_fold_markers= (default =false=; =true= renders hidden-context fold marker
+rows):
 
 #+begin_src toml
 [ui]
 reply_indent = 4
+show_fold_markers = false
 
 [forge]
 sync_interval = 0   # seconds; 0 disables periodic sync (malformed/negative -> 0)

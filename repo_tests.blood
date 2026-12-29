@@ -529,3 +529,155 @@ test "hidden multi-line quote with absent last line is stale" {
     }
     assert relocate_quote(rv, c) is .None
 }
+
+test "multi-file expansion state retains keys and applies only to matching files" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..51u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let a = Assembler.new()
+    a.add_file("a.txt", "modified", std.bytes.of_str(old_text.clone()), std.bytes.of_str(new_text.clone()))
+    a.add_file("b.txt", "modified", std.bytes.of_str(old_text.clone()), std.bytes.of_str(new_text.clone()))
+    let rv = Review {
+        branch: "main", base: "", head: "", head_short: "", summary: "",
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    assert rv.files[0].hunk_keys.len() == rv.files[0].hunks.len()
+    assert rv.files[1].hunk_keys.len() == rv.files[1].hunks.len()
+    assert expand_hunk(mut rv, 1u64, 0u64, 10u64)
+    let recs: Vec<HunkExpansion> = capture_hunk_expansions(rv)
+    assert recs.len() == 1u64 && recs[0].path == "b.txt"
+
+    let b = Assembler.new()
+    b.add_file("a.txt", "modified", std.bytes.of_str(old_text.clone()), std.bytes.of_str(new_text.clone()))
+    b.add_file("b.txt", "modified", std.bytes.of_str(old_text), std.bytes.of_str(new_text))
+    let fresh = Review {
+        branch: "main", base: "", head: "", head_short: "", summary: "",
+        files: b.files, rows: [], contexts: b.contexts,
+    }
+    rebuild_review_rows(mut fresh)
+    let kept: Vec<HunkExpansion> = apply_hunk_expansions_retain(mut fresh, recs.view_of())
+    assert kept.len() == 1u64 && kept[0].path == "b.txt" && kept[0].key == recs[0].key
+    assert fresh.files[0].hunks[0].expand_above == 0u64 && fresh.files[0].hunks[0].expand_below == 0u64
+    assert fresh.files[1].hunks[0].expand_above == recs[0].expand_above
+    assert fresh.files[1].hunks[0].expand_below == recs[0].expand_below
+}
+
+test "visible multi-line duplicate quote with zero span ends on the after-start row" {
+    // quote[0] == last and end_line == start_line (span 0): the end must be strictly after the
+    // start, so the happy-path early return (guarded by span > 0) must not return the start row
+    // as its own end.
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.Add, text: "a", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "a", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows.len() }],
+        rows,
+    }
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 1u64,
+        kind: Kind.Comment, body: "", quote: ["a", "a"], sealed: false,
+    }
+    let (row, sl, el) = relocate_quote(rv, c.clone()) ?? (NO_ROW, 0u64, 0u64)
+    assert row == 1u64 && sl == 1u64 && el == 2u64
+    // A positive-span duplicate quote can still early-return on its exact start/end pair.
+    let c2 = Comment { end_line: 2u64, ..c }
+    let (row2, sl2, el2) = relocate_quote(rv, c2) ?? (NO_ROW, 0u64, 0u64)
+    assert row2 == 1u64 && sl2 == 1u64 && el2 == 2u64
+}
+
+test "hunk expansion state survives shifted lines and resets on edited content" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else if i == 80u64 {
+            new_text.push("line eighty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text.clone(), new_text.clone())
+    assert expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    let recs: Vec<HunkExpansion> = capture_hunk_expansions(rv)
+    assert recs.len() == 1u64
+    assert recs[0].expand_above == 10u64 && recs[0].expand_below == 10u64
+
+    // Shift every line down by five; the changed rows are unchanged so the hunk keeps expansion.
+    let old_shift = "p1\np2\np3\np4\np5\n${old_text}"
+    let new_shift = "p1\np2\np3\np4\np5\n${new_text}"
+    let shifted = review_from(old_shift, new_shift)
+    apply_hunk_expansions(mut shifted, recs.view_of())
+    assert shifted.files[0].hunks.len() == 2u64
+    assert shifted.files[0].hunks[0].expand_above == 10u64 && shifted.files[0].hunks[0].expand_below == 10u64
+    assert shifted.files[0].hunks[1].expand_above == 0u64 && shifted.files[0].hunks[1].expand_below == 0u64
+    let h0 = hunk_header_row(shifted, 0u64, 0u64) ?? 0u64
+    assert shifted.rows[h0].text == "@@ -12,27 +12,27 @@"
+    let recs2: Vec<HunkExpansion> = capture_hunk_expansions(shifted)
+    assert recs2.len() == 1u64 && recs2[0].key == recs[0].key
+
+    // Editing the hunk's changed text yields a different key, so it resets to collapsed.
+    let new_edited = ""
+    for i in 1..101u64 {
+        if i == 20u64 {
+            new_edited.push("line TWENTY\n")
+        } else if i == 80u64 {
+            new_edited.push("line eighty\n")
+        } else {
+            new_edited.push("line ${i}\n")
+        }
+    }
+    let edited = review_from(old_text, new_edited)
+    apply_hunk_expansions(mut edited, recs.view_of())
+    assert edited.files[0].hunks[0].expand_above == 0u64 && edited.files[0].hunks[0].expand_below == 0u64
+    assert capture_hunk_expansions(edited).len() == 0u64
+}
+
+test "duplicate-signature hunks stay distinct by ordinal; expand-all persists both" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..61u64 {
+        if i == 6u64 || i == 44u64 {
+            old_text.push("shared\n")
+            new_text.push("X\n")
+        } else {
+            old_text.push("u${i}\n")
+            new_text.push("u${i}\n")
+        }
+    }
+    let rv = review_from(old_text.clone(), new_text.clone())
+    assert rv.files[0].hunks.len() == 2u64
+    let keys = file_hunk_keys(rv.files[0])
+    assert keys.len() == 2u64 && keys[0] != keys[1]
+    assert expand_hunk(mut rv, 0u64, 1u64, 10u64)
+    let recs: Vec<HunkExpansion> = capture_hunk_expansions(rv)
+    assert recs.len() == 1u64 && recs[0].key == keys[1]
+
+    let fresh = review_from(old_text.clone(), new_text.clone())
+    apply_hunk_expansions(mut fresh, recs.view_of())
+    assert fresh.files[0].hunks[0].expand_above == 0u64 && fresh.files[0].hunks[1].expand_above > 0u64
+    assert fresh.files[0].hunks[1].expand_above == recs[0].expand_above
+
+    // O stores requests for both hunks; re-applying restores both projections.
+    let all = review_from(old_text.clone(), new_text.clone())
+    assert expand_all_hunks_file(mut all, 0u64)
+    let all_rows: u64 = all.rows.len()
+    for row in all.rows { assert !(row.kind is RowKind.Fold) }
+    let all_recs: Vec<HunkExpansion> = capture_hunk_expansions(all)
+    assert all_recs.len() == 2u64
+    let fresh_all = review_from(old_text, new_text)
+    apply_hunk_expansions(mut fresh_all, all_recs.view_of())
+    assert fresh_all.rows.len() == all_rows
+    for row in fresh_all.rows { assert !(row.kind is RowKind.Fold) }
+}

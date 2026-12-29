@@ -24,6 +24,7 @@ discussion_bg = "#262626"
 
 [ui]
 reply_indent = 4
+show_fold_markers = false
 
 [forge]
 # Periodically sync PR discussions while a PR scope is active (seconds; 0 = off).

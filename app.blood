@@ -196,6 +196,10 @@ pub struct Ui {
     pub kill_ring: KillRing,
     pub keymap: Vec<KeyBinding>,
     pub reply_indent: u64,
+    /// Whether to render display-only fold marker rows (false = hidden; the projection keeps them).
+    pub show_fold_markers: bool = false,
+    /// In-memory hunk-expansion requests keyed by content, preserved across reloads.
+    pub hunk_expansions: Vec<HunkExpansion> = [],
     pub pull: Option<PullRequest>,
     pub pr_choices: Vec<PullRequest>,
     pub forge_pending: ForgePending,
@@ -676,6 +680,7 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
     let loaded: Option<Review> = try load_review_with(ui.root, ui.scope.clone(), ui.grammar.enabled)
     match loaded {
         .Some(rv) => {
+            ui.hunk_expansions = apply_hunk_expansions_retain(mut rv, ui.hunk_expansions.view_of())
             ui.review = rv
             ui.dirty = false
             ui.visual = .None
@@ -1011,23 +1016,26 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
     for r in 0..ui.review.rows.len() {
         let row = ui.review.rows[r]
-        let class: VClass = match row.kind {
-            RowKind.FileHeader => VClass.File,
-            RowKind.HunkHeader => VClass.Hunk,
-            RowKind.Ctx => VClass.Ctx,
-            RowKind.Add => VClass.Add,
-            RowKind.Del => VClass.Del,
-            RowKind.Meta => VClass.Meta,
-            RowKind.Fold => VClass.Meta,
+        let hide_fold: bool = row.kind is RowKind.Fold && !ui.show_fold_markers
+        if !hide_fold {
+            let class: VClass = match row.kind {
+                RowKind.FileHeader => VClass.File,
+                RowKind.HunkHeader => VClass.Hunk,
+                RowKind.Ctx => VClass.Ctx,
+                RowKind.Add => VClass.Add,
+                RowKind.Del => VClass.Del,
+                RowKind.Meta => VClass.Meta,
+                RowKind.Fold => VClass.Meta,
+            }
+            let prefix: str = match row.kind {
+                RowKind.Add => "+ ",
+                RowKind.Del => "- ",
+                RowKind.Ctx => "  ",
+                _ => "",
+            }
+            let text: str = "${prefix}${row.text}"
+            out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64 })
         }
-        let prefix: str = match row.kind {
-            RowKind.Add => "+ ",
-            RowKind.Del => "- ",
-            RowKind.Ctx => "  ",
-            _ => "",
-        }
-        let text: str = "${prefix}${row.text}"
-        out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64 })
         // Comment boxes and discussions anchored to this row.
         for ci in 0..row_comments[r].len() {
             let k: u64 = row_comments[r][ci]
@@ -1717,6 +1725,7 @@ fn expand_hunk_command(mut ui: Ui, step: u64) {
         return
     }
     restore_row_cursor(mut ui, saved)
+    ui.hunk_expansions = capture_hunk_expansions(ui.review)
     set_status(mut ui, "expanded hunk context")
 }
 
@@ -1735,6 +1744,7 @@ fn collapse_hunk_command(mut ui: Ui, step: u64) {
         return
     }
     restore_row_cursor(mut ui, saved)
+    ui.hunk_expansions = capture_hunk_expansions(ui.review)
     set_status(mut ui, "collapsed hunk context")
 }
 
@@ -1754,6 +1764,7 @@ fn expand_all_hunks_command(mut ui: Ui) {
         return
     }
     restore_row_cursor(mut ui, saved)
+    ui.hunk_expansions = capture_hunk_expansions(ui.review)
     set_status(mut ui, "expanded all hunks in ${path}")
 }
 
@@ -2188,6 +2199,7 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.cursor_comment = .None
     ui.scroll = 0u64
     ui.visual = .None
+    ui.hunk_expansions.clear()
     ui.reanchor = .None
     ui.submit_plan = .None
     ui.picker = .None
@@ -3085,6 +3097,7 @@ fn finish_scope_with_pull(mut ui: Ui, move scope: Scope, pull: Option<PullReques
     ui.cursor_comment = .None
     ui.scroll = 0u64
     ui.visual = .None
+    ui.hunk_expansions.clear()
     ui.pending_keys.clear()
     ui.pending_clear = false
     ui.pull = pull.clone()

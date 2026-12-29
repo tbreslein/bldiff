@@ -79,6 +79,8 @@ pub struct FilePatch {
     pub row_end: u64
     pub header_text: str = ""
     pub hunks: Vec<DiffHunk> = []
+    /// Cached expansion keys; valid only while `path` and changed hunk rows are unchanged.
+    pub hunk_keys: Vec<str> = []
     pub old_lines: Vec<str> = []
     pub new_lines: Vec<str> = []
     pub binary: bool = false
@@ -454,6 +456,11 @@ pub fn rebuild_review_rows(mut rv: Review) {
     for fi in 0..nf {
         rv.files[fi].row_start = starts[fi]
         rv.files[fi].row_end = if fi + 1u64 < nf { starts[fi + 1u64] } else { rv.rows.len() }
+        let hn: u64 = rv.files[fi].hunks.len()
+        if hn > 0u64 && rv.files[fi].hunk_keys.len() != hn {
+            let keys: Vec<str> = file_hunk_keys(rv.files[fi])
+            rv.files[fi].hunk_keys = keys
+        }
     }
 }
 
@@ -569,6 +576,129 @@ pub fn expand_all_hunks_file(mut rv: Review, file_idx: u64) -> bool {
     rv.files[file_idx].hunks[0].expand_above = top_cap
     rebuild_review_rows(mut rv)
     true
+}
+
+/// A stored hunk-expansion request, keyed by content (file path + changed rows + ordinal), never
+/// by hunk index or line coordinates, so it survives `r` reloads across unrelated line shifts.
+@derive(std.Eq, std.Show)
+pub struct HunkExpansion {
+    pub key: str
+    pub path: str
+    pub expand_above: u64
+    pub expand_below: u64
+}
+
+/// Content signature of a hunk's changed rows in order: kind (`+`/`-`) then text, one row per
+/// line; context rows are ignored. Changed text cannot contain a newline, so each row is
+/// unambiguous and identical hunks produce identical signatures.
+fn hunk_signature(h: DiffHunk) -> str {
+    let out: str = ""
+    for r in h.rows {
+        match r.kind {
+            RowKind.Add => { out.push("+"); out.push(r.text.clone()); out.push("\n") },
+            RowKind.Del => { out.push("-"); out.push(r.text.clone()); out.push("\n") },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Full content key for one hunk: length-prefixed path + occurrence ordinal among identical
+/// signatures in the same file + the signature, so duplicate-signature hunks stay distinct.
+fn hunk_key(path: str, sig: str, ordinal: u64) -> str {
+    "${path.len()}:${path}${ordinal}:${sig}"
+}
+
+/// Keys for every hunk in a file, ordinal counting identical signatures in order.
+pub fn file_hunk_keys(fp: FilePatch) -> Vec<str> {
+    let keys: Vec<str> = []
+    let seen: Map<str, u64> = Map.new<str, u64>()
+    for h in fp.hunks {
+        let sig: str = hunk_signature(h)
+        let ordinal: u64 = seen.get_cloned(sig.clone()) ?? 0u64
+        seen.insert(sig.clone(), ordinal + 1u64)
+        keys.push(hunk_key(fp.path.clone(), sig, ordinal))
+    }
+    keys
+}
+
+/// Records the current non-zero expansion requests for every hunk in the review, keyed by content.
+/// Files without any expanded hunk skip key derivation entirely; cached keys avoid recomputing
+/// signatures for unchanged hunk content.
+pub fn capture_hunk_expansions(rv: Review) -> Vec<HunkExpansion> {
+    let out: Vec<HunkExpansion> = []
+    for fi in 0..rv.files.len() {
+        let fp = rv.files[fi]
+        let any: bool = false
+        for h in fp.hunks {
+            if h.expand_above != 0u64 || h.expand_below != 0u64 { any = true; break }
+        }
+        if !any { continue }
+        let have_cache: bool = fp.hunk_keys.len() == fp.hunks.len() && fp.hunks.len() > 0u64
+        let keys: Vec<str> = if have_cache { [] } else { file_hunk_keys(fp) }
+        for i in 0..fp.hunks.len() {
+            let h = fp.hunks[i]
+            if h.expand_above == 0u64 && h.expand_below == 0u64 { continue }
+            let key: str = if have_cache { fp.hunk_keys[i].clone() } else { keys[i].clone() }
+            out.push(HunkExpansion {
+                key,
+                expand_above: h.expand_above,
+                expand_below: h.expand_below,
+                path: fp.path.clone(),
+            })
+        }
+    }
+    out
+}
+
+/// Re-applies stored expansion requests onto freshly loaded hunks by content key, rebuilding the
+/// row projection only when at least one request matched, and returns the surviving records.
+/// With no records this is a no-op; the caller's projection must already reflect its hunks (as
+/// `load_review_with` guarantees).
+pub fn apply_hunk_expansions_retain(mut rv: Review, records: [HunkExpansion]) -> Vec<HunkExpansion> {
+    let kept: Vec<HunkExpansion> = []
+    if records.len() == 0u64 { return kept }
+    let by_key: Map<str, u64> = Map.new<str, u64>()
+    let paths: Map<str, bool> = Map.new<str, bool>()
+    for i in 0..records.len() {
+        by_key.insert(records[i].key.clone(), i)
+        paths.insert(records[i].path.clone(), true)
+    }
+    let changed: bool = false
+    let nf: u64 = rv.files.len()
+    for fi in 0..nf {
+        let path: str = rv.files[fi].path.clone()
+        if !paths.contains_str(path.clone()) { continue }
+        let hn: u64 = rv.files[fi].hunks.len()
+        let have_cache: bool = rv.files[fi].hunk_keys.len() == hn && hn > 0u64
+        let keys: Vec<str> = if have_cache { [] } else { file_hunk_keys(rv.files[fi]) }
+        for hi in 0..hn {
+            let key: str = if have_cache { rv.files[fi].hunk_keys[hi].clone() } else { keys[hi].clone() }
+            match by_key.get_cloned(key.clone()) {
+                .Some(ri) => {
+                    let rec = records[ri]
+                    rv.files[fi].hunks[hi].expand_above = rec.expand_above
+                    rv.files[fi].hunks[hi].expand_below = rec.expand_below
+                    changed = true
+                    if rec.expand_above != 0u64 || rec.expand_below != 0u64 {
+                        kept.push(HunkExpansion {
+                            key: key.clone(),
+                            expand_above: rec.expand_above,
+                            expand_below: rec.expand_below,
+                            path: path.clone(),
+                        })
+                    }
+                },
+                .None => (),
+            }
+        }
+    }
+    if changed { rebuild_review_rows(mut rv) }
+    kept
+}
+
+pub fn apply_hunk_expansions(mut rv: Review, records: [HunkExpansion]) {
+    let _ = apply_hunk_expansions_retain(mut rv, records)
 }
 
 // ---------------------------------------------------------------------------------------------

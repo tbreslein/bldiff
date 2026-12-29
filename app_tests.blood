@@ -2452,9 +2452,11 @@ test "TUI clear-all command confirms, wipes state, and resets view/forge" {
             body: tui.TextInputState.multiline(), tab: SubmitTab.Summary,
             scroll: 0u64, comment_scroll: 0u64, warnings: [],
         })
+        ui.hunk_expansions = [HunkExpansion { key: "temp".clone(), path: "a.txt".clone(), expand_above: 10u64, expand_below: 10u64 }]
         let _ = run_command(mut ui, "clear_all_state")
         let _ = choose_picker(mut ui)
         assert ui.picker is .None
+        assert ui.hunk_expansions.len() == 0u64
         assert !state_root_exists(git_dir.clone())
         assert load_forge_choice(git_dir.clone()) is .None
         assert load_saved_view(git_dir.clone(), "main".clone()) is .None
@@ -2955,5 +2957,214 @@ test "folded-line comment stays anchored through collapse and re-expansion" {
         assert ui.comment_rows[0] != NO_ROW
         assert ui.review.rows[ui.comment_rows[0]].kind is RowKind.Ctx
         assert ui.review.rows[ui.comment_rows[0]].text == "line 7"
+    }
+}
+
+test "build_lines hides fold markers by default and shows them when configured" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,1 +1,1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "a", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Fold, text: "⋯ 4 lines hidden — + expand · O all", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "b", old_no: 6u64, new_no: 6u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 5u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    assert !ui.show_fold_markers
+    let hidden: Vec<VLine> = build_lines(ui)
+    let saw_fold: bool = false
+    let saw_after_fold: bool = false
+    for ln in hidden {
+        if ln.text.contains("lines hidden") { saw_fold = true }
+        if ln.row == 4u64 && ln.text == "  b" { saw_after_fold = true }
+    }
+    assert !saw_fold && saw_after_fold
+    // The projection still keeps the Fold row.
+    assert ui.review.rows[3].kind is RowKind.Fold
+
+    // Hiding the marker row must not drop a composer anchored to that row.
+    ui.input = .Some(Composer {
+        kind: Kind.Todo, row: 3u64, file: "a.txt".clone(), side: Side.New,
+        start_line: 1u64, end_line: 1u64, quote: [],
+        text: tui.TextInputState.multiline().with_text("hello"),
+        edit_id: .None, forge_action: .None,
+    })
+    let with_composer: Vec<VLine> = build_lines(ui)
+    let saw_composer: bool = false
+    let saw_fold_with_composer: bool = false
+    for ln in with_composer {
+        if ln.class is VClass.Composer && ln.text.contains("hello") { saw_composer = true }
+        if ln.text.contains("lines hidden") { saw_fold_with_composer = true }
+    }
+    assert saw_composer && !saw_fold_with_composer
+    ui.input = .None
+
+    ui.show_fold_markers = true
+    let shown: Vec<VLine> = build_lines(ui)
+    let saw_visible_fold: bool = false
+    for ln in shown {
+        if ln.row == 3u64 && ln.text.contains("lines hidden") { saw_visible_fold = true }
+    }
+    assert saw_visible_fold
+}
+
+test "hunk expansion state persists across reloads and resets on content or scope change" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-expand-reload")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path.clone(), new_text.clone())? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h0
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded hunk context")
+        assert ui.hunk_expansions.len() == 1u64
+        let saved = ui.hunk_expansions[0].clone()
+
+        // Prepend five lines in the worktree: unchanged hunk content shifts line numbers and keeps
+        // its expansion after reload.
+        let shifted = "p1\np2\np3\np4\np5\n${new_text}"
+        let _ = try { std.sys.write_text(path.clone(), shifted)? } catch { _ => assert false }
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.hunk_expansions.len() == 1u64
+        assert ui.hunk_expansions[0].key == saved.key
+        assert ui.hunk_expansions[0].expand_above == saved.expand_above
+        assert ui.hunk_expansions[0].expand_below == saved.expand_below
+        let saw_expanded_ctx: bool = false
+        for row in ui.review.rows {
+            if row.kind is RowKind.Ctx && row.text == "line 7" { saw_expanded_ctx = true }
+        }
+        assert saw_expanded_ctx
+
+        // Changing the hunk's changed text yields a new key, so it reloads collapsed.
+        let edited = ""
+        for i in 1..101u64 {
+            if i == 20u64 {
+                edited.push("line TWENTY\n")
+            } else if i == 80u64 {
+                edited.push("line eighty\n")
+            } else {
+                edited.push("line ${i}\n")
+            }
+        }
+        let _ = try { std.sys.write_text(path.clone(), edited)? } catch { _ => assert false }
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.hunk_expansions.len() == 0u64
+        for h in ui.review.files[0].hunks {
+            for r in h.rows {
+                if r.kind is RowKind.Add && r.text == "line TWENTY" {
+                    assert h.expand_above == 0u64 && h.expand_below == 0u64
+                }
+            }
+        }
+
+        // Expanding again and switching scope clears the in-memory expansion state.
+        let h_again = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h_again
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        assert ui.hunk_expansions.len() == 1u64
+        assert finish_scope(mut ui, Scope { mode: ScopeMode.Unstaged, a: "", b: "" })
+        assert ui.hunk_expansions.len() == 0u64
+        for h in ui.review.files[0].hunks {
+            assert h.expand_above == 0u64 && h.expand_below == 0u64
+        }
+    }
+}
+
+test "expand-all expansion persists while newly added hunks start collapsed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-expand-all-reload")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path.clone(), new_text)? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h0
+        let _ = on_key(mut ui, 'O', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded all hunks in a.txt")
+        assert ui.hunk_expansions.len() == 2u64
+
+        // Add a third change between the existing hunks; old hunks keep expansion, new is collapsed.
+        let three = ""
+        for i in 1..101u64 {
+            if i == 20u64 {
+                three.push("line twenty\n")
+            } else if i == 50u64 {
+                three.push("line fifty\n")
+            } else if i == 80u64 {
+                three.push("line eighty\n")
+            } else {
+                three.push("line ${i}\n")
+            }
+        }
+        let _ = try { std.sys.write_text(path, three)? } catch { _ => assert false }
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.hunk_expansions.len() == 2u64
+        let got_twenty: bool = false
+        let got_eighty: bool = false
+        let got_fifty: bool = false
+        for h in ui.review.files[0].hunks {
+            let add_text = ""
+            for r in h.rows {
+                if r.kind is RowKind.Add { add_text = r.text.clone() }
+            }
+            if add_text == "line twenty" {
+                got_twenty = true
+                assert h.expand_above > 0u64 || h.expand_below > 0u64
+            } else if add_text == "line eighty" {
+                got_eighty = true
+                assert h.expand_above > 0u64 || h.expand_below > 0u64
+            } else if add_text == "line fifty" {
+                got_fifty = true
+                assert h.expand_above == 0u64 && h.expand_below == 0u64
+            }
+        }
+        assert got_twenty && got_eighty && got_fifty
     }
 }

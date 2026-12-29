@@ -893,7 +893,7 @@ Built in Blood 0.0.25 alongside this document.
 
 - *Clear-all-state follow-up (done)*: `bldiff clear` removes `.git/bldiff` from the CLI; the TUI palette now has `Clear all bldiff state` with a confirmation picker. Clear-all resets comments/discussions, submit/plan and picker/composer state, scope/session (back to uncommitted), saved view, forge choice/indicator, and increments a state epoch so queued/active forge results are ignored/aborted. The main loop also detects external `bldiff clear` and resets gracefully.
 - *PR sync*: reconciles root/reply PR/MR discussions (import/map/update/delete and pending retirement) into persisted session state with `Y`/auto/`[forge] sync_interval`; Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` cover visibility/reply/edit workflows.
-- *Hunk expansion / range boundaries (done)*: files retain full old/new text snapshots plus canonical change hunks; `Review.rows` is a projection with hidden context folded as display-only `Fold` rows (`⋯ N lines hidden — + expand · O all`) skipped by navigation (and by search). `+`/`-` expand/collapse the cursor hunk by 10 lines per side; `O` expands all hunks in the cursor's file; hunk headers recompute visible ranges. Expansion success is decided from clamped effective context allocations, not row counts, so a 1-line hidden gap (fold↔context at equal row count) and shared-gap reallocation stay coherent; expansion is refused while a visual range is active. Range selection/semantic target requires same file, side, and a contiguous visible source-row body with no header/fold gap. Collapsing context that hides the selected row moves the cursor to the owning hunk header (else the nearest non-`Fold` row), and reload never strands the cursor on a fold. Comments still anchor by file/side/line; a comment on a collapsed context line relocates to the nearest visible same-side row with its true line numbers (via the full snapshot) rather than going stale.
+- *Hunk expansion / range boundaries (done)*: files retain full old/new text snapshots plus canonical change hunks; `Review.rows` is a projection with hidden context folded as display-only `Fold` rows (`⋯ N lines hidden — + expand · O all`) skipped by navigation (and by search); fold marker rows are hidden in `build_lines` by default (`[ui] show_fold_markers = false`; `true` shows them) while keeping the projection model unchanged. `+`/`-` expand/collapse the cursor hunk by 10 lines per side; `O` expands all hunks in the cursor's file; hunk headers recompute visible ranges. Expansion success is decided from clamped effective context allocations, not row counts, so a 1-line hidden gap (fold↔context at equal row count) and shared-gap reallocation stay coherent; expansion is refused while a visual range is active. Hunk expansion requests persist in-memory across `r` reloads keyed by file path + changed Add/Del rows + duplicate ordinal (not indices/line numbers), clear on scope/PR switch and clear-all, apply before relocation/rebuild, and drop hunks whose content changed/split/merged; newly appearing hunks start collapsed. Range selection/semantic target requires same file, side, and a contiguous visible source-row body with no header/fold gap. Collapsing context that hides the selected row moves the cursor to the owning hunk header (else the nearest non-`Fold` row), and reload never strands the cursor on a fold. Comments still anchor by file/side/line; a comment on a collapsed context line relocates to the nearest visible same-side row with its true line numbers (via the full snapshot) rather than going stale.
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + parser files (source-only grammar checkouts with =grammar.js= auto-generate via the =tree-sitter= CLI when present in a temp copy, else need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments cannot be edited; deleting one removes it from the active state view while sealed submission files remain immutable (no retraction path for already-posted/sent submissions).
@@ -917,15 +917,13 @@ Built in Blood 0.0.25 alongside this document.
   explore display shapes other than a patch-like file listing.
 - *Hunk expansion/folding*: implemented incrementally (`+`/`-`, 10 lines per
   side) with `O` expanding all hunks in the current file and display-only fold
-  markers skipped by navigation; hunk identity remains canonical.
-- *Hunk expansion follow-ups (planned, next task)*: persist expansion
-  requests in-memory across `r` reloads via a content-based hunk key (file +
-  changed Add/Del rows + duplicate ordinal; not indices/line numbers), clear
-  on scope change/clear-all, apply before relocation/rebuild; hide `Fold`
-  marker rows in rendering by default behind `[ui] show_fold_markers = false`
-  (true restores today's markers) while keeping the projection/row model
-  unchanged. Review-progress marks per hunk are intentionally deferred to the
-  review-progress sidebar design below so marks and expansion share whatever
+  markers skipped by navigation; hunk identity remains canonical. Expansion
+  requests persist in-memory across `r` reloads via a content-based hunk key
+  (file + changed Add/Del rows + duplicate ordinal; not indices/line numbers),
+  clear on scope change/clear-all, and apply before relocation/rebuild; fold
+  markers are hidden in rendering by default behind `[ui] show_fold_markers =
+  false` (true restores them). Review-progress marks per hunk are deferred to
+  the review-progress sidebar design so marks and expansion share whatever
   hunk identity that UX needs.
 - *Clipboard copy (`y`, done)*: lowercase `y` copies the current diff line or
   `v` range as raw source lines (no diff prefixes) to the clipboard; `Y` stays
@@ -963,7 +961,7 @@ Built in Blood 0.0.25 alongside this document.
   cannot drift from the schema.
 - *Format*: a TOML subset today — =[colors]= (=key = "value"=), =[keys]=
   (="sequence" = ["command", ...]=), =[ui]= (=reply_indent = N=,
-  =show_fold_markers = false= planned in the hunk-expansion follow-up), =[forge]=
+  =show_fold_markers = false=), =[forge]=
   (=sync_interval = N=), =[treesitter]= (=enabled=, =auto_install=,
   =auto_update=, =ask_install=, =git=, =tree_sitter=, =cc=, =cxx=), and
   =[grammars.<name>]= (=source=, =path=, =ref=, =types=) tables (=#= comments
@@ -975,9 +973,9 @@ Built in Blood 0.0.25 alongside this document.
   panel_bg panel_border range_bg comment_bg comment_selected_bg
   comment_selected_border cursor_bg discussion discussion_bg=.
 - *UI keys*: =[ui] reply_indent = 4= — spaces the bulk of PR-discussion
-  replies is indented under the root comment. Planned next task:
-  =[ui] show_fold_markers = false= — hide display-only fold marker rows by
-  default; =true= restores them (projection/canonical hunk rows unaffected).
+  replies is indented under the root comment. =[ui] show_fold_markers =
+  false= — hide display-only fold marker rows by default; =true= restores
+  them (projection/canonical hunk rows unaffected).
 - *Forge keys*: =[forge] sync_interval = 0= — seconds between periodic PR
   discussion syncs while an idle PR scope with a configured forge is active
   (0 disables; malformed/negative fall back to 0).
