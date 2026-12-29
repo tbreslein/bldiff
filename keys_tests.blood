@@ -27,6 +27,7 @@ test "keymap applies overrides as command chains and resolves labels" {
         .None => assert false,
     }
     assert bindings_for(km.view_of(), "move_down") == "j, Down"
+    assert bindings_for(km.view_of(), "sync_pr") == "Y"
     assert bindings_for(km.view_of(), "keybind_list") == ""
     assert command_title("center") == "Center selected line"
     let prefix: Vec<KeyChord> = parse_key_sequence("[")

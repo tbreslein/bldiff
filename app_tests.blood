@@ -14,7 +14,7 @@ priv fn make_test_ui(root: str, git_dir: str, rv: Review, state: StateData, rows
         cursor: 0u64, cursor_comment: .None, scroll: 0u64, state: state.clone(),
         comment_rows: rows.clone(), input: .None,
         picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-        pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, forge_threads: [], thread_rows: [], show_threads: false, cursor_thread: .None, pending_clear: false, visual: .None,
+        pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None,
         dirty: false, status: "", help: false, width: 80u64, height: 30u64, work_sig: "",
         pal: default_palette(),
     }
@@ -112,7 +112,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
             root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
             cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
             picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-            pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, forge_threads: [], thread_rows: [], show_threads: false, cursor_thread: .None, pending_clear: false, visual: .None, dirty: false, status: "", help: false,
+            pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None, dirty: false, status: "", help: false,
             width: 60u64, height: 20u64, work_sig: "", pal: default_palette(),
         }
         let add_row: u64 = NO_ROW
@@ -843,7 +843,7 @@ test "relocate clears stale semantic anchors and persist reports failures" {
     }
 }
 
-test "IPC show and next clear thread and range selection state" {
+test "IPC show and next clear comment and range selection state" {
     let rows: Vec<Row> = [
         Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
         Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
@@ -859,17 +859,17 @@ test "IPC show and next clear thread and range selection state" {
         rows,
     }
     let ui = make_test_ui(".", ".", rv, default_state(), [])
-    ui.cursor_thread = .Some(0u64)
+    ui.cursor_comment = .Some(0u64)
     ui.visual = .Some(0u64)
     ui.reanchor = .Some(7u64)
     assert request_show(mut ui, "./b.txt:1".clone()) == "ok"
-    assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
+    assert ui.visual is .None && ui.cursor_comment is .None
     assert ui.reanchor is .None
-    ui.cursor_thread = .Some(0u64)
+    ui.cursor_comment = .Some(0u64)
     ui.visual = .Some(1u64)
     ui.reanchor = .Some(8u64)
     assert request_next(mut ui) == "ok"
-    assert ui.cursor_thread is .None && ui.visual is .None && ui.cursor_comment is .None
+    assert ui.visual is .None && ui.cursor_comment is .None
     assert ui.reanchor is .None
 }
 
@@ -919,7 +919,7 @@ test "comment and composer ranges highlight matching diff rows" {
     assert active_range_highlight(ui) is .None
 }
 
-test "thread relocation anchors by file/side/lines and ranges cannot span files" {
+test "discussion relocation anchors by file/side/lines and ranges cannot span files" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
     let rows: Vec<Row> = [
         Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
@@ -936,19 +936,34 @@ test "thread relocation anchors by file/side/lines and ranges cannot span files"
         ],
         rows,
     }
-    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    let state = StateData {
+        next_id: 4u64,
+        comments: [
+            Comment {
+                id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                kind: Kind.Comment, body: "anchored".clone(), quote: ["new".clone()], sealed: true,
+                remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+            },
+            Comment {
+                id: 2u64, file: "a.txt".clone(), side: Side.Old, start_line: 2u64, end_line: 2u64,
+                kind: Kind.Comment, body: "unanchored side".clone(), quote: ["does not exist".clone()], sealed: true,
+                remote_id: "r2".clone(), remote_thread: "t2".clone(), remote_author: "bob".clone(),
+            },
+            Comment {
+                id: 3u64, file: "missing.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Comment, body: "unanchored file".clone(), quote: [], sealed: true,
+                remote_id: "r3".clone(), remote_thread: "t3".clone(), remote_author: "carol".clone(),
+            },
+        ],
+    }
+    let ui = make_test_ui(".", ".", rv, state, [])
     ui.show_threads = true
-    ui.forge_threads = [
-        ForgeThread { id: "1".clone(), file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64, collapsed: false, comments: [] },
-        ForgeThread { id: "2".clone(), file: "a.txt".clone(), side: Side.Old, start_line: 2u64, end_line: 2u64, collapsed: false, comments: [] },
-        ForgeThread { id: "3".clone(), file: "missing.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64, collapsed: false, comments: [] },
-    ]
-    relocate_threads(mut ui)
-    assert ui.thread_rows.len() == 3u64
-    assert ui.thread_rows[0] == 2u64 && ui.thread_rows[1] == NO_ROW && ui.thread_rows[2] == NO_ROW
+    relocate_all(mut ui)
+    assert ui.comment_rows.len() == 3u64
+    assert ui.comment_rows[0] == 2u64 && ui.comment_rows[1] == NO_ROW && ui.comment_rows[2] == NO_ROW
     let lines: Vec<VLine> = build_lines(ui)
     let saw_unanchored: bool = false
-    for ln in lines { if ln.text == "PR threads (2)" { saw_unanchored = true } }
+    for ln in lines { if ln.text == "PR discussions (2)" { saw_unanchored = true } }
     assert saw_unanchored
 
     // Cross-file visual range is rejected instead of capturing rows from both files.
@@ -960,7 +975,7 @@ test "thread relocation anchors by file/side/lines and ranges cannot span files"
     }
 }
 
-test "PR threads render with authors, reply indentation, collapse, and actions" {
+test "PR discussions render with authors, reply indentation, collapse, and actions" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
         let new: [u8] = std.bytes.of_str("one\nTWO\n")
@@ -970,83 +985,87 @@ test "PR threads render with authors, reply indentation, collapse, and actions" 
             files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
             rows: built.rows,
         }
-        let ui = make_test_ui(".", ".", rv, default_state(), [])
         let add_row: u64 = NO_ROW
-        for i in 0..ui.review.rows.len() {
-            if ui.review.rows[i].kind is .Add { add_row = i }
+        for i in 0..rv.rows.len() {
+            if rv.rows[i].kind is .Add { add_row = i }
         }
         assert add_row != NO_ROW
-        ui.forge_threads = [
-            ForgeThread {
-                id: "t1".clone(), file: "a.txt".clone(), side: Side.New,
-                start_line: 2u64, end_line: 2u64, collapsed: false,
-                comments: [
-                    ForgeComment { id: "c1".clone(), author: "alice".clone(), body: "root comment".clone(), mine: false },
-                    ForgeComment { id: "c2".clone(), author: "me".clone(), body: "reply body".clone(), mine: true },
-                ],
-            },
-        ]
-        ui.thread_rows = [add_row]
+        let state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                    kind: Kind.Comment, body: "root comment".clone(), quote: ["TWO".clone()], sealed: true,
+                    remote_id: "c1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+                    remote_replies: [
+                        RemoteReply { id: "c2".clone(), author: "me".clone(), body: "reply body".clone(), mine: true },
+                    ],
+                },
+            ],
+        }
+        let ui = make_test_ui(".", ".", rv, state, [add_row])
         ui.show_threads = true
         let lines: Vec<VLine> = build_lines(ui)
+        let saw_header: bool = false
         let saw_root: bool = false
         let saw_reply: bool = false
-        let saw_alice: bool = false
         let saw_me: bool = false
         let mut_reply_indent: u64 = 99u64
         for ln in lines {
-            if ln.thread == 0u64 && ln.class is .ThreadComment {
+            if ln.class is .DiscussionHeader && ln.text.contains("@alice · PR discussion · 1 replies") {
+                saw_header = true
+                assert ln.indent == 0u64
+            }
+            if ln.class is .DiscussionBody {
                 if ln.text == "root comment" { saw_root = true; assert ln.indent == 0u64 }
                 if ln.text == "reply body" { saw_reply = true; mut_reply_indent = ln.indent }
             }
-            if ln.thread == 0u64 && ln.class is .ThreadFooter {
-                if ln.text.contains("— alice") { saw_alice = true }
-                if ln.text.contains("— me") { saw_me = true }
-            }
+            if ln.class is .DiscussionFooter && ln.text.contains("— @me (you)") { saw_me = true }
         }
-        assert saw_root && saw_reply && saw_alice && saw_me
+        assert saw_header && saw_root && saw_reply && saw_me
         assert mut_reply_indent == 4u64
-        // Configurable reply indent is applied to the whole reply box.
+        // Configurable reply indent is applied to the whole reply bulk.
         ui.reply_indent = 2u64
         let lines2: Vec<VLine> = build_lines(ui)
         for ln in lines2 {
-            if ln.thread == 0u64 && ln.class is .ThreadComment && ln.text == "reply body" {
+            if ln.class is .DiscussionBody && ln.text == "reply body" {
+                assert ln.indent == 2u64
+            }
+            if ln.class is .DiscussionFooter && ln.text.contains("— @me") {
                 assert ln.indent == 2u64
             }
         }
         ui.reply_indent = 4u64
-        // The cursor reaches the thread after the diff row and Enter collapses/expands it.
+        // The cursor reaches the discussion after the diff row and Enter collapses/expands it.
         ui.cursor = add_row
         let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
-        assert ui.cursor_thread is .Some(0u64)
+        assert ui.cursor_comment is .Some(0u64)
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
-        assert ui.forge_threads[0].collapsed
+        assert ui.state.comments[0].remote_collapsed
         let collapsed_lines: Vec<VLine> = build_lines(ui)
         for ln in collapsed_lines {
-            if ln.thread == 0u64 && ln.class is .ThreadComment { assert ln.text != "reply body" }
-            if ln.thread == 0u64 && ln.class is .ThreadFooter { assert ln.text.contains("1 replies collapsed") }
+            if ln.class is .DiscussionBody { assert ln.text != "reply body" }
+            if ln.class is .DiscussionFooter { assert ln.text.contains("— @alice · 1 replies collapsed") }
         }
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
-        assert !ui.forge_threads[0].collapsed
+        assert !ui.state.comments[0].remote_collapsed
         // R starts a reply composer; Esc cancels.
         let _ = on_key(mut ui, 'R', 0u8, terminal.KEY_PRESS)
         if ui.input is .Some(cp) {
             match cp.forge_action {
-                .Some(ForgeAction.Reply { thread }) => assert thread == 0u64,
+                .Some(ForgeAction.Reply { comment }) => assert comment == 1u64,
                 _ => assert false,
             }
         } else { assert false }
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
         assert ui.input is .None
-        // E edits the last own comment in the selected thread.
-        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
-        // selection moved off the thread above; reselect via thread nav list directly
-        ui.cursor_thread = .Some(0u64)
+        // E edits the last own comment/reply in the selected discussion.
+        ui.cursor_comment = .Some(0u64)
         let _ = on_key(mut ui, 'E', 0u8, terminal.KEY_PRESS)
         if ui.input is .Some(cp) {
             match cp.forge_action {
-                .Some(ForgeAction.Edit { thread, comment }) => {
-                    assert thread == 0u64 && comment == "c2"
+                .Some(ForgeAction.Edit { comment, reply }) => {
+                    assert comment == 1u64 && reply == "c2"
                 },
                 _ => assert false,
             }
@@ -1107,7 +1126,7 @@ test "composer renders in place only, as a green-bordered box" {
         root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
         cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
         picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-        pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, forge_threads: [], thread_rows: [], show_threads: false, cursor_thread: .None, pending_clear: false, visual: .None,
+        pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None,
         dirty: false, status: "", help: false, width: 60u64, height: 20u64, work_sig: "",
         pal: default_palette(),
     }
@@ -1438,6 +1457,9 @@ test "tui submit widget switches tabs, scrolls, edits body, and cancels cleanly"
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
         assert ui.submit_plan is .None
         assert ui.forge_job is .Some(_)
+        if ui.forge_job is .Some(job) {
+            assert job.kind is ForgeJobKind.Send && job.pr_id == "7"
+        } else { assert false }
         assert ui.forge_busy.contains("Submitting review to glab")
         // Esc cancels without posting.
         ui.forge_job = .None
@@ -1774,5 +1796,550 @@ test "sync completion reconciles state and deleting sealed comment retires pendi
         assert ui2.status.contains("retired its pending submission copy")
         let sub = load_submission(git_dir, sub_id) ?? { assert false; Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] } }
         assert sub.retired
+    }
+}
+
+test "periodic sync scheduler gates on PR scope, interval, modals, busy, and manual reset" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-sync-sched")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => assert false }
+        let pr = PullRequest {
+            id: "7".clone(), title: "Fix".clone(), source: "feat".clone(),
+            target: "main".clone(), author: "me".clone(),
+        }
+        let rv = Review {
+            branch: "main".clone(), base: "main".clone(), head: "feat".clone(),
+            head_short: "abc".clone(), summary: "PR".clone(), files: [], rows: [],
+        }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        ui.scope = Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feat".clone() }
+        ui.pull = .Some(pr.clone())
+        ui.now_ns = 1_000_000_000u64
+
+        // 0 disables periodic sync.
+        ui.sync_interval = 0u64
+        assert !maybe_periodic_sync(mut ui)
+        assert ui.forge_job is .None
+
+        // Interval > 0 still requires a PR scope.
+        ui.sync_interval = 30u64
+        ui.scope = Scope.default()
+        ui.pull = .None
+        assert !maybe_periodic_sync(mut ui)
+        assert ui.forge_job is .None
+        ui.scope = Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feat".clone() }
+        ui.pull = .Some(pr.clone())
+
+        // First eligible tick arms the timer; no job before the interval.
+        ui.now_ns = 5_000_000_000u64
+        assert !maybe_periodic_sync(mut ui)
+        assert ui.sync_timer_armed && ui.sync_last_ns == 5_000_000_000u64
+        assert ui.forge_job is .None
+        ui.now_ns = 34_000_000_000u64
+        assert !maybe_periodic_sync(mut ui)
+        assert ui.forge_job is .None
+
+        // Modal and busy states defer a due sync.
+        ui.now_ns = 35_000_000_000u64
+        ui.editor = .Some(EditorJob.Body { text: "".clone() })
+        assert !maybe_periodic_sync(mut ui)
+        ui.editor = .None
+        ui.search = .Some(tui.TextInputState.multiline())
+        assert !maybe_periodic_sync(mut ui)
+        ui.search = .None
+        ui.forge_busy = "Checking".clone()
+        assert !maybe_periodic_sync(mut ui)
+        ui.forge_busy = ""
+        ui.grammar_busy = "Updating".clone()
+        assert !maybe_periodic_sync(mut ui)
+        ui.grammar_busy = ""
+        assert ui.forge_job is .None
+
+        // Deadline reached: queues one periodic sync.
+        assert maybe_periodic_sync(mut ui)
+        let queued = ui.forge_job ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert queued.kind is ForgeJobKind.Sync && queued.periodic && queued.pr_id == "7"
+        assert ui.sync_last_ns == ui.now_ns
+        assert !maybe_periodic_sync(mut ui)
+        let taken = take_forge_job(mut ui) ?? { assert false; queued.clone() }
+        // No-overlap while the child is still active/busy.
+        assert !maybe_periodic_sync(mut ui)
+
+        // Periodic completion with no changes keeps status; completion resets the deadline.
+        ui.status = "keep status".clone()
+        ui.now_ns = 36_000_000_000u64
+        finish_forge_job(mut ui, taken, true, std.json.encode(SyncPayload { threads: [] }), "")
+        assert ui.status == "keep status"
+        assert ui.sync_last_ns == 36_000_000_000u64
+        assert ui.forge_job is .None && ui.forge_busy == ""
+
+        // Manual sync queues immediately and resets the deadline.
+        ui.now_ns = 100_000_000_000u64
+        start_sync(mut ui, Forge.GitHub)
+        let manual = ui.forge_job ?? { assert false; queued.clone() }
+        assert manual.kind is ForgeJobKind.Sync && !manual.periodic && manual.pr_id == "7"
+        assert ui.sync_last_ns == 100_000_000_000u64
+        let manual_taken = take_forge_job(mut ui) ?? { assert false; queued.clone() }
+        finish_forge_job(mut ui, manual_taken, true, std.json.encode(SyncPayload { threads: [] }), "")
+        ui.now_ns = 129_000_000_000u64
+        assert !maybe_periodic_sync(mut ui)
+        ui.now_ns = 130_000_000_000u64
+        assert maybe_periodic_sync(mut ui)
+    }
+}
+
+test "selecting or restoring a PR scope auto-syncs once when a forge is configured" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-autosync")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let path = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), "base\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "base"])
+        run_git_ok(root, ["checkout", "-qb", "feat"])
+        let _ = try { std.sys.write_text(path.clone(), "base\nfeature\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "feature"])
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => assert false }
+        let pr = PullRequest {
+            id: "7".clone(), title: "Fix".clone(), source: "feat".clone(),
+            target: "main".clone(), author: "me".clone(),
+        }
+        let ui = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert ui.forge_job is .None
+        assert finish_scope_with_pull(mut ui, Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feat".clone() }, .Some(pr.clone()))
+        let job = ui.forge_job ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.Sync && job.pr_id == "7" && !job.periodic
+        // Another auto-sync request does not queue an overlapping job.
+        maybe_auto_sync_scope(mut ui)
+        assert take_forge_job(mut ui) is .Some(_)
+        assert take_forge_job(mut ui) is .None
+
+        // Restoring the saved PR scope on startup also queues one auto-sync.
+        let ui2 = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert ui2.pull is .Some(_) && is_pr_scope(ui2)
+        let restored_job = ui2.forge_job ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert restored_job.kind is ForgeJobKind.Sync && restored_job.pr_id == "7"
+        assert take_forge_job(mut ui) is .None
+
+        // Local scopes never auto-sync even with a configured forge.
+        save_saved_view(git_dir.clone(), "feat".clone(), SavedView { mode: "last".clone(), ..SavedView {} })?
+        let ui3 = open(root, git_dir, Scope.default(), default_palette())
+        assert !is_pr_scope(ui3)
+        assert ui3.forge_job is .None
+    }
+}
+
+test "comment families, discussion visibility, and range highlight" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -0 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc".clone(), summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 4u64 }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 8u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                    kind: Kind.Todo, body: "agent todo".clone(), quote: ["one".clone()], sealed: false,
+                },
+                Comment {
+                    id: 2u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                    kind: Kind.Todo, body: "sealed todo".clone(), quote: ["one".clone()], sealed: true,
+                },
+                Comment {
+                    id: 3u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                    kind: Kind.Comment, body: "draft comment".clone(), quote: ["two".clone()], sealed: false,
+                },
+                Comment {
+                    id: 4u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                    kind: Kind.Comment, body: "sealed comment".clone(), quote: ["two".clone()], sealed: true,
+                },
+                Comment {
+                    id: 5u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                    kind: Kind.Comment, body: "synced root".clone(), quote: ["two".clone()], sealed: true,
+                    remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+                    remote_replies: [
+                        RemoteReply { id: "r1b".clone(), author: "bob".clone(), body: "bob reply".clone(), mine: false },
+                    ],
+                },
+                Comment {
+                    id: 6u64, file: "(PR)".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                    kind: Kind.Comment, body: "own unanchored".clone(), quote: [], sealed: true,
+                    remote_id: "r2".clone(), remote_thread: "t2".clone(), remote_author: "me".clone(), remote_mine: true,
+                },
+                Comment {
+                    id: 7u64, file: "a.txt".clone(), side: Side.New, start_line: 9u64, end_line: 9u64,
+                    kind: Kind.Todo, body: "stale local".clone(), quote: ["missing".clone()], sealed: false,
+                },
+            ],
+        }
+        let ui = make_test_ui(".", ".", rv, state, [2u64, 2u64, 3u64, 3u64, 3u64, NO_ROW, NO_ROW])
+        ui.show_threads = true
+        let lines: Vec<VLine> = build_lines(ui)
+        let saw_todo: bool = false
+        let saw_sealed_todo: bool = false
+        let saw_pr: bool = false
+        let saw_pending: bool = false
+        let saw_header: bool = false
+        let saw_reply: bool = false
+        let saw_footer: bool = false
+        let saw_own: bool = false
+        let saw_stale_heading: bool = false
+        let saw_discussions_heading: bool = false
+        for ln in lines {
+            if ln.text == "[todo] agent todo" { saw_todo = true; assert ln.class is .CommentTodo }
+            if ln.text == "[todo] sealed todo" { saw_sealed_todo = true; assert ln.class is .CommentSealed }
+            if ln.text == "[PR comment] draft comment" { saw_pr = true; assert ln.class is .CommentNote }
+            if ln.text == "[PR comment · pending] sealed comment" { saw_pending = true; assert ln.class is .CommentNote }
+            if ln.class is .DiscussionHeader && ln.text.contains("@alice · PR discussion · 1 replies") { saw_header = true }
+            if ln.class is .DiscussionBody && ln.text == "bob reply" { saw_reply = true; assert ln.indent == 4u64 }
+            if ln.class is .DiscussionFooter && ln.text == "— @bob" { saw_footer = true; assert ln.indent == 4u64 }
+            if ln.class is .DiscussionHeader && ln.text.contains("@me (you) · PR discussion · 0 replies") { saw_own = true }
+            if ln.text == "stale comments (1)" { saw_stale_heading = true }
+            if ln.text == "PR discussions (1)" { saw_discussions_heading = true }
+        }
+        assert saw_todo && saw_sealed_todo && saw_pr && saw_pending
+        assert saw_header && saw_reply && saw_footer && saw_own
+        assert saw_stale_heading && saw_discussions_heading
+
+        // Selecting a synced discussion highlights its root file/side/range.
+        ui.cursor_comment = .Some(4u64)
+        let hr = active_range_highlight(ui) ?? { assert false; RangeHighlight { file: "", side: Side.New, start_line: 0u64, end_line: 0u64 } }
+        assert hr.file == "a.txt" && hr.side is Side.New && hr.start_line == 2u64 && hr.end_line == 2u64
+        assert row_in_range_highlight(ui, 3u64, hr) && !row_in_range_highlight(ui, 2u64, hr)
+
+        // T hides the remote discussion layer; local comments and stale notes stay visible.
+        let _ = on_key(mut ui, 'T', 0u8, terminal.KEY_PRESS)
+        assert !ui.show_threads
+        assert ui.cursor_comment is .None
+        let hidden: Vec<VLine> = build_lines(ui)
+        for ln in hidden {
+            assert !(ln.class is .DiscussionHeader) && !(ln.class is .DiscussionBody) && !(ln.class is .DiscussionFooter)
+            assert ln.text != "PR discussions (1)"
+        }
+        let _ = on_key(mut ui, 'T', 0u8, terminal.KEY_PRESS)
+        assert ui.show_threads
+        let shown_again: Vec<VLine> = build_lines(ui)
+        let mut_header_back: bool = false
+        let mut_heading_back: bool = false
+        for ln in shown_again {
+            if ln.class is .DiscussionHeader { mut_header_back = true }
+            if ln.text == "PR discussions (1)" { mut_heading_back = true }
+        }
+        assert mut_header_back && mut_heading_back
+    }
+}
+
+test "remote root deletion retires its pending submission copy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-sync-del")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [],
+        }
+        let synced = Comment {
+            id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+            kind: Kind.Comment, body: "posted".clone(), quote: ["x".clone()], sealed: true,
+            submission_id: 1u64, remote_id: "r1".clone(), remote_thread: "t1".clone(),
+            remote_author: "me".clone(), remote_mine: true,
+        }
+        let state = StateData { next_id: 2u64, comments: [synced.clone()] }
+        let _ = try { save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), state.clone())?; true } catch { _ => false }
+        let sub = Submission {
+            id: 1u64, branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc".clone(), comments: [synced], session: "uncommitted".clone(), retired: false,
+        }
+        let _ = try { save_submission(git_dir.clone(), sub)?; true } catch { _ => false }
+        let ui = make_test_ui(root, git_dir.clone(), rv, state, [NO_ROW])
+        let job = ForgeJob {
+            kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "",
+            branch: "main".clone(), session: "uncommitted".clone(), pr_id: "7".clone(),
+        }
+        finish_forge_job(mut ui, job, true, std.json.encode(SyncPayload { threads: [] }), "")
+        assert ui.status.contains("-1 removed")
+        assert ui.state.comments.len() == 0u64
+        let after = load_submission(git_dir, 1u64) ?? { assert false; Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] } }
+        assert after.retired
+    }
+}
+
+test "sync clears pending label and adopts incoming discussion location" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-sync-merge")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1,3 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Ctx, text: "two", old_no: 1u64, new_no: 2u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "three", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+            summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 5u64 }],
+            rows,
+        }
+        let pending = Comment {
+            id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+            kind: Kind.Comment, body: "posted".clone(), quote: ["two".clone()], sealed: true, submission_id: 1u64,
+        }
+        let state = StateData { next_id: 2u64, comments: [pending.clone()] }
+        let _ = try { save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), state.clone())?; true } catch { _ => false }
+        let sub = Submission {
+            id: 1u64, branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc1234".clone(), comments: [pending], session: "uncommitted".clone(), retired: false,
+        }
+        let _ = try { save_submission(git_dir.clone(), sub)?; true } catch { _ => false }
+        let ui = make_test_ui(root, git_dir.clone(), rv, state, [3u64])
+        let threads: Vec<ForgeThread> = [
+            ForgeThread {
+                id: "t1".clone(), file: "a.txt".clone(), side: Side.New, start_line: 3u64, end_line: 3u64,
+                collapsed: false,
+                comments: [ForgeComment { id: "r1".clone(), author: "tommy".clone(), body: "posted".clone(), mine: false }],
+            },
+        ]
+        let job = ForgeJob {
+            kind: ForgeJobKind.Sync, forge: Forge.GitLab, state: ReviewState.Comment, body: "",
+            branch: "main".clone(), session: "uncommitted".clone(), pr_id: "7".clone(),
+        }
+        finish_forge_job(mut ui, job, true, std.json.encode(SyncPayload { threads }), "")
+        assert ui.state.comments.len() == 1u64
+        assert ui.state.comments[0].remote_id == "r1" && ui.state.comments[0].remote_thread == "t1"
+        assert ui.state.comments[0].start_line == 3u64 && ui.state.comments[0].end_line == 3u64
+        assert ui.state.comments[0].quote == ["three".clone()]
+        assert ui.comment_rows[0] == 4u64
+        let rendered: Vec<VLine> = build_lines(ui)
+        let saw_pending: bool = false
+        let saw_discussion: bool = false
+        for ln in rendered {
+            if ln.text.contains("pending") { saw_pending = true }
+            if ln.class is .DiscussionHeader && ln.text.contains("@tommy · PR discussion") { saw_discussion = true }
+        }
+        assert !saw_pending && saw_discussion
+        let after = load_submission(git_dir, 1u64) ?? { assert false; Submission { id: 0u64, branch: "", base: "", head: "", head_short: "", comments: [] } }
+        assert after.retired
+    }
+}
+
+test "range comments and discussions render underneath the range end row" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -0 +1,3 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "three", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc".clone(), summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 5u64 }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 3u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 3u64,
+                    kind: Kind.Todo, body: "local range".clone(), quote: ["two".clone(), "three".clone()],
+                    sealed: false,
+                },
+                Comment {
+                    id: 2u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 3u64,
+                    kind: Kind.Comment, body: "remote range".clone(), quote: ["two".clone(), "three".clone()],
+                    sealed: true, remote_id: "r1".clone(), remote_thread: "t1".clone(),
+                    remote_author: "alice".clone(),
+                },
+            ],
+        }
+        let ui = make_test_ui(".", ".", rv, state, [])
+        relocate_all(mut ui)
+        assert ui.comment_rows[0] == 4u64 && ui.comment_rows[1] == 4u64
+        let lines: Vec<VLine> = build_lines(ui)
+        let line_three: u64 = NO_ROW
+        let local_after_three: bool = false
+        let discussion_after_three: bool = false
+        for i in 0..lines.len() {
+            if lines[i].text == "+ three" { line_three = i }
+        }
+        assert line_three != NO_ROW
+        let mut_i = line_three + 1u64
+        while mut_i < lines.len() && lines[mut_i].comment != NO_ROW {
+            if lines[mut_i].text.contains("[todo] local range") { local_after_three = true }
+            if lines[mut_i].class is .DiscussionHeader { discussion_after_three = true }
+            mut_i += 1u64
+        }
+        assert local_after_three && discussion_after_three
+    }
+}
+
+test "successful forge submission immediately queues a PR sync" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let rv = Review {
+            branch: "main".clone(), base: "main".clone(), head: "feat".clone(),
+            head_short: "abc".clone(), summary: "PR".clone(), files: [], rows: [],
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.now_ns = 42_000_000_000u64
+        ui.forge_busy = "Submitting review to glab".clone()
+        let send = ForgeJob {
+            kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment,
+            body: "", pr_id: "7".clone(),
+        }
+        finish_forge_job(mut ui, send, true, "bldiff: submitted submission #3 to glab (1 comment(s))\n", "")
+        assert ui.status.contains("submitted submission #3 to glab")
+        let queued = ui.forge_job ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert queued.kind is ForgeJobKind.Sync && queued.forge is Forge.GitLab
+        assert queued.pr_id == "7" && !queued.periodic
+        assert ui.forge_busy.contains("Syncing PR comments from glab")
+        assert ui.sync_last_ns == 42_000_000_000u64 && ui.sync_timer_armed
+
+        // Failed submission does not queue a sync.
+        let ui2 = make_test_ui(".", ".", Review {
+            branch: "main".clone(), base: "main".clone(), head: "feat".clone(),
+            head_short: "abc".clone(), summary: "PR".clone(), files: [], rows: [],
+        }, default_state(), [])
+        ui2.forge_busy = "Submitting review to glab".clone()
+        let failed = ForgeJob {
+            kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment,
+            body: "", pr_id: "7".clone(),
+        }
+        finish_forge_job(mut ui2, failed, false, "", "bldiff: glab failed\n")
+        assert ui2.status.contains("submit failed")
+        assert ui2.forge_job is .None
+    }
+}
+
+test "discussion replies are separated by a bar-only blank row" {
+    provide { std.sys.SystemFs } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc".clone(), summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 2u64 }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                    kind: Kind.Comment, body: "root".clone(), quote: ["one".clone()], sealed: true,
+                    remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+                    remote_replies: [
+                        RemoteReply { id: "r2".clone(), author: "bob".clone(), body: "first reply".clone(), mine: false },
+                        RemoteReply { id: "r3".clone(), author: "carol".clone(), body: "second reply".clone(), mine: false },
+                    ],
+                },
+            ],
+        }
+        let ui = make_test_ui(".", ".", rv, state, [1u64])
+        let lines: Vec<VLine> = build_lines(ui)
+        let first_footer: u64 = NO_ROW
+        let second_body: u64 = NO_ROW
+        for i in 0..lines.len() {
+            if lines[i].text == "— @bob" { first_footer = i }
+            if lines[i].text == "second reply" { second_body = i }
+        }
+        assert first_footer != NO_ROW && second_body == first_footer + 2u64
+        let gap = lines[first_footer + 1u64]
+        assert gap.text == "" && gap.comment == 0u64 && gap.indent == 4u64
+        assert gap.class is .DiscussionBody
+    }
+}
+
+test "submitting a PR reply or edit runs in the background with spinner feedback" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-reply-job")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { save_forge_choice(git_dir.clone(), "glab".clone())?; true } catch { _ => assert false }
+        let rv = Review {
+            branch: "main".clone(), base: "main".clone(), head: "feat".clone(),
+            head_short: "abc".clone(), summary: "PR".clone(), files: [], rows: [],
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                    kind: Kind.Comment, body: "root".clone(), quote: ["x".clone()], sealed: true,
+                    remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+                    remote_replies: [
+                        RemoteReply { id: "r2".clone(), author: "me".clone(), body: "old reply".clone(), mine: true },
+                    ],
+                },
+            ],
+        }
+        let pr = PullRequest {
+            id: "7".clone(), title: "Fix".clone(), source: "feat".clone(),
+            target: "main".clone(), author: "me".clone(),
+        }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv.clone(), state.clone(), [NO_ROW])
+        ui.pull = .Some(pr.clone())
+        ui.input = .Some(Composer {
+            kind: Kind.Comment, row: 0u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 1u64, end_line: 1u64, quote: [], text: tui.TextInputState.multiline().with_text("my reply"),
+            edit_id: .None, forge_action: .Some(ForgeAction.Reply { comment: 1u64 }),
+        })
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.input is .None
+        let reply_job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitLab, state: ReviewState.Comment, body: "" } }
+        assert reply_job.kind is ForgeJobKind.Reply && reply_job.forge is Forge.GitLab
+        assert reply_job.pr_id == "7" && reply_job.thread_id == "t1" && reply_job.root_id == "r1"
+        assert reply_job.body == "my reply" && !reply_job.periodic
+        assert ui.forge_busy.contains("Replying to PR discussion on glab")
+        assert forge_busy_status(ui).contains("Replying to PR discussion")
+        // Completion shows status and immediately queues a sync to persist the new reply.
+        finish_forge_job(mut ui, reply_job, true, "", "")
+        assert ui.status.contains("replied to PR discussion")
+        let syncing = ui.forge_job ?? { assert false; ForgeJob { kind: ForgeJobKind.Reply, forge: Forge.GitLab, state: ReviewState.Comment, body: "" } }
+        assert syncing.kind is ForgeJobKind.Sync && syncing.pr_id == "7" && !syncing.periodic
+        assert ui.forge_busy.contains("Syncing PR comments from glab")
+
+        // Edit uses the same background path and reports failures without syncing.
+        let ui2 = make_test_ui(root, git_dir, rv, state, [NO_ROW])
+        ui2.pull = .Some(pr)
+        ui2.input = .Some(Composer {
+            kind: Kind.Comment, row: 0u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 1u64, end_line: 1u64, quote: [], text: tui.TextInputState.multiline().with_text("edited reply"),
+            edit_id: .None, forge_action: .Some(ForgeAction.Edit { comment: 1u64, reply: "r2".clone() }),
+        })
+        let _ = on_key(mut ui2, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        let edit_job = take_forge_job(mut ui2) ?? { assert false; ForgeJob { kind: ForgeJobKind.Reply, forge: Forge.GitLab, state: ReviewState.Comment, body: "" } }
+        assert edit_job.kind is ForgeJobKind.Edit && edit_job.comment_id == "r2"
+        assert edit_job.pr_id == "7" && edit_job.body == "edited reply"
+        assert forge_busy_status(ui2).contains("Updating PR comment on glab")
+        finish_forge_job(mut ui2, edit_job, false, "", "bldiff: glab note update failed\n")
+        assert ui2.status.contains("edit failed: glab note update failed")
+        assert ui2.forge_job is .None && ui2.forge_busy == ""
     }
 }

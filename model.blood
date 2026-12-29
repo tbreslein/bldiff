@@ -29,6 +29,15 @@ pub struct SemanticAnchor {
     pub end_offset: u64 = 0u64
 }
 
+/// One reply inside a synced PR discussion.
+@derive(std.Json, std.Eq, std.Show)
+pub struct RemoteReply {
+    pub id: str = ""
+    pub author: str = ""
+    pub body: str = ""
+    pub mine: bool = false
+}
+
 /// One review comment anchored to a line or line range of one file.
 @derive(std.Json, std.Eq, std.Show)
 pub struct Comment {
@@ -58,6 +67,11 @@ pub struct Comment {
     @std.Json(omit_empty: true)
     pub remote_author: str = ""
     pub remote_mine: bool = false
+    /// Replies persisted with a synced PR discussion root.
+    @std.Json(omit_empty: true)
+    pub remote_replies: Vec<RemoteReply> = []
+    /// Persisted collapse state for a synced PR discussion.
+    pub remote_collapsed: bool = false
 }
 
 /// The per-branch draft store.

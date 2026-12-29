@@ -1,4 +1,4 @@
-# bldiff handoff — approved next task: PR discussions + sync controls
+# bldiff handoff — PR discussions + sync controls implemented
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
@@ -7,22 +7,25 @@ agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
 plugins/background grammar jobs, manual stale-draft re-anchoring, semantic
 anchors, scoped/PR sessions restored across restarts, the master-stack forge
 submit widget with background preflight/posting, forge/origin header
-indicator + `Switch forge`, and only-PR-comment forge posting. Local commits
-are not pushed; tag `v0.2.1` predates this work; `package.blood` version is
-still `0.2.1`.
+indicator + `Switch forge`, only-PR-comment forge posting, and persisted PR
+discussions with replies + sync controls (`Y`, auto-sync, `[forge]
+sync_interval`). Local commits are not pushed; tag `v0.2.1` predates this
+work; `package.blood` version is still `0.2.1`.
 
 Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
-quotes + C semantic anchors + tree-sitter grammar plugins), §8 (TUI), §9
-(roadmap/next task), §11 (schema/open questions), §12 (status/gaps), §14
-(config).
+quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
+discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
+(status/gaps), §14 (config).
 
 ## Current state
 
 Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 
 - `model.blood` + `model_tests.blood` — `Kind` (`Todo`, `Question`, `Comment`),
-  `Side`, `SemanticAnchor`, `Comment` (additive optional
-  `anchor: Option<SemanticAnchor> = .None` with `@std.Json(omit_empty: true)`),
+  `Side`, `SemanticAnchor`, `RemoteReply` (`id`/`author`/`body`/`mine`),
+  `Comment` (additive optional `anchor: Option<SemanticAnchor> = .None` with
+  `@std.Json(omit_empty: true)`, plus synced PR metadata and persisted
+  `remote_replies: Vec<RemoteReply> = []` / `remote_collapsed: bool = false`),
   `StateData`, `Submission`, `render_markdown`.
 - `anchor.blood` + `anchor_tests.blood` — pure semantic-anchor module:
   `Definition`, `FileContext` (old/new snapshots + cached defs), heuristic
@@ -103,8 +106,10 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   state is adopted by the first non-default session selected before a saved
   view exists.
 - `ipc.blood` — per-repo Unix socket (`show`, `next`, `ping`).
-- `config.blood` + `config_tests.blood` — TOML-subset config: `[colors]`,
-  `[keys]`, `[ui]`, `[treesitter]` (`enabled` default true, `auto_install`,
+- `config.blood` + `config_tests.blood` — TOML-subset config: `[colors]`
+  (including `discussion`/`discussion_bg`), `[keys]`, `[ui]`, `[forge]`
+  (`sync_interval = 0` seconds; malformed/negative -> 0), `[treesitter]`
+  (`enabled` default true, `auto_install`,
   `auto_update` default `[]` off / `"all_installed"` / list,
   `ask_install` default false, `git`/`tree_sitter`/`cc`/`cxx` paths), and
   `[grammars.<name>]` (`source` repo URL/local path, `path`, `ref`, `types`).
@@ -119,21 +124,37 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   `SubmitPlanPayload`/`build_submit_plan` (branch/session-filtered),
   `post_prepared_submission` / `post_submission`,
   `forge_flag`/`review_state_arg` for background child calls,
-  `SyncPayload`/`reconcile_forge_threads` (root-comment import/mapping/update/
-  deletion), and `delete_forge_argv`/`delete_forge_comment`.
+  `SyncPayload`/`reconcile_forge_threads` (root + reply import/mapping/update/
+  deletion persisted into comments), and `delete_forge_argv`/
+  `delete_forge_comment`.
 - `skill.blood` + `skill_tests.blood` — `bldiff skill` markdown.
 - `app.blood` + `app_tests.blood` — `Ui` (grammar job fields plus
-  `forge_job: Option<ForgeJob>`, `forge_busy`, `forge_frame`,
-  `submit_plan: Option<SubmitPlan>`, `forge_name`, `origin`), key dispatch,
+  `forge_job: Option<ForgeJob>` with additive `periodic`, `forge_busy`,
+  `forge_frame`, `submit_plan: Option<SubmitPlan>`, `forge_name`, `origin`,
+  sync scheduler fields `sync_interval`/`now_ns`/`sync_last_ns`/
+  `sync_timer_armed`/`sync_auto_pending`), key dispatch,
   palette/pickers, drafts/stale comments, semantic anchor capture/refresh,
   session restore (`views`/session keys), shared `FloatWindow` chrome
   (full-border pickers + master-stack submit widget: Summary left, Review
   state radio top right, Review comment composer bottom right; Tab order
   Summary -> Review state -> Review comment; Ctrl-s confirm popup; Enter
-  newline in composer; background forge jobs; `Switch forge`; `sync_pr`
-  command reconciling fetched root PR comments into the active session;
-  `x` deletes own synced comments on the forge and retires unposted submission
-  copies for local sealed comments; `C C` retires pending session submissions). `open(..., grammar = default,
+  newline in composer; background forge jobs; `Switch forge`; `Y`/`sync_pr`
+  reconciling fetched PR roots + replies into persisted session state;
+  `maybe_auto_sync_scope` on PR selection/restore; `maybe_periodic_sync`
+  scheduler; `x` deletes own synced comments on the forge and retires unposted
+  submission copies for local sealed comments; `C C` retires pending session
+  submissions). Persisted synced comments are the sole discussion model
+  (`forge_threads`/`thread_rows`/`cursor_thread` removed); `T` toggles the
+  remote discussion layer, `R`/`E` use persisted comment/replies and rebuild a
+  transient `ForgeThread` projection for forge CLI calls; comment families
+  render agent notes, yellow local `[PR comment]`/`[PR comment · pending]`, and
+  cyan-accent `discussion`/`discussion_bg` discussion boxes (author header
+  `@author · PR discussion · N replies`, `(you)` for mine, bulk-indented reply
+  bodies + `— @author` footers separated by a bar-only blank row, collapsed
+  footer, unanchored bottom `PR discussions`). `R`/`E` queue background
+  `ForgeJobKind.Reply`/`Edit` jobs (internal child verbs `forge-reply` /
+  `forge-edit`) shown with the footer spinner; completion queues an immediate
+  sync to reconcile persisted replies/edits. `open(..., grammar = default,
   defer_auto = false)` runs configured `auto_update` then `auto_install` once
   before reload when not deferred; `run_tui` passes `defer_auto = true` so
   startup auto becomes a queued `GrammarJob { action: "auto" }` with busy
@@ -165,7 +186,8 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   `submit-plan <forge>`, `skill`, `grammar install|update|list|remove|doctor`
   plus internal `grammar auto`, `submit-plan`, `sync-plan`, `--config`), TUI
   host loop with background grammar child and background forge child
-  (`ForgeChild`: plan/send/sync). Internal `submit-plan`/`submit` accept
+  (`ForgeChild`: plan/send/sync), config `sync_interval` applied to `Ui`, loop
+  updates `ui.now_ns` and calls `maybe_periodic_sync`. Internal `submit-plan`/`submit` accept
   branch/session selectors; manual `submit` resolves current branch + saved
   view session. `main()` provides
   `TsPluginSys`; `run_tui` needs it and passes `loaded.grammar` to
@@ -179,15 +201,16 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
   configured tools/sources; `doctor` shows resolved configured
   git/tree-sitter/compiler paths. `grammar` commands work outside a git repo
   and never need the TUI.
-- `example-config/bldiff.toml` — palette + reply_indent + `[treesitter]`
-  defaults + all builtin `[grammars.<name>]` sources + full default keymap.
+- `example-config/bldiff.toml` — palette (incl. `discussion`/`discussion_bg`)
+  + reply_indent + `[forge] sync_interval` + `[treesitter]` defaults + all
+  builtin `[grammars.<name>]` sources + full default keymap (incl. `Y`).
 
 Build and verify:
 
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 94 tests, all pass
+blood test           # 110 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -230,6 +253,14 @@ Known behavior / constraints:
   install is explicit, never auto-fetched on file open. Documented in README
   and DESIGN §4/§11/§12. `package.blood`/`package.lock` deps are unchanged
   (`tui`, `fuzzy`, `git`); `pkg/tree_sitter`/`pkg/grammar` are still not used.
+- PR discussion sync tests cover root + reply reconciliation (add/edit/delete,
+  root deletion), pending submission retirement on remote deletion, persisted
+  JSON round-trip and legacy decode, sync scheduler gating (interval 0, PR
+  scope only, modal/busy defer, no overlap, periodic no-change status,
+  manual reset), auto-sync once on PR selection/restore (none for local), and
+  rendering/keys for all three comment families, authors/(you), collapse,
+  reply/edit, `T` visibility, and range highlight. The hidden local notes
+  stay visible across `T`; discussions default visible.
 - Test suite compiles the fixture plugin with the host C compiler (`cc`/`$CC`);
   tests also exercise manifest legacy/null file-types normalization, missing
   source, missing `parser.c`, invalid C compile failure, missing/corrupt plugin
@@ -351,8 +382,9 @@ Known behavior / constraints:
   retires unposted session submissions, consumed submissions stay immutable;
   `sync_pr`/background `sync-plan` reconciles root PR comments (import, remote
   id mapping, remote edits/deletions, pending copy retirement); own synced
-  comment `x` deletes on forge. PR sync limits: replies remain threads,
-  Tangled comments have no file/line positions, no polling. 94 tests pass.
+  comment `x` deletes on forge. (Replies became persisted discussions and
+  polling/auto-sync landed in the follow-up below; Tangled still has no
+  file/line positions.)
 
 ## Performance follow-ups (noted, not blocking correctness)
 
@@ -370,100 +402,76 @@ Known behavior / constraints:
 - `run_wait` still re-enumerates/sorts all submission ids every 100 ms; a
   cached max-id or timestamp could make long-lived waits cheaper.
 
-## Next task (approved design, not implemented): PR discussions + sync controls
+## Completed: PR discussions + sync controls (implemented)
 
-The user approved this design; implement it before the hunk/copy features
-below. Existing thread outline in DESIGN §8 must be preserved (author footer,
-replies bulk-indented by `[ui] reply_indent` non-cumulatively, Enter collapse,
-R reply, E edit own last comment). Related existing root-only sync lives in
-`forge.blood` (`reconcile_forge_threads`, `SyncPayload`, `SyncJob`), `app.blood`
-(`sync_pr`, `finish_forge_job` Sync), `config.blood`, `keys.blood`.
+- `Y` is bound to `sync_pr` by default (mirrored in example config; lowercase
+  `y` remains reserved for clipboard copy). `[forge] sync_interval = 0`
+  (non-negative seconds; malformed/negative -> 0) drives the periodic sync
+  scheduler in `app.blood`/`main.blood`. Sync also auto-queues once after PR
+  picker selection and saved-PR restore when a forge is configured (idle
+  requests queue; busy ones set `sync_auto_pending` and run when idle), and
+  immediately after a successful TUI forge submission/review (`Send` job
+  carries the PR id and queues a non-periodic sync on completion).
+  Periodic sync requires PR scope + configured forge + interval > 0 + no
+  forge/grammar job running/queued + no modal; deadline is measured from last
+  completion, manual `Y` resets it, periodic no-change syncs leave status
+  untouched, errors report.
+- `Comment.remote_replies: Vec<RemoteReply>` (default `[]`,
+  `@std.Json(omit_empty: true)`) and `remote_collapsed: bool = false` persist
+  discussions as the single source of truth; volatile `forge_threads`/
+  `thread_rows`/`cursor_thread` were removed. `reconcile_forge_threads`
+  updates roots and replies (add/edit/delete/root deletion); `finish_forge_job`
+  fills quotes/anchors, persists, and retires pending copies for matched and
+  deleted synced comments. Pending local PR comments merge with incoming
+  threads (including already-synced duplicate roots) by trimmed body + file,
+  with incoming location/body/root overriding local, stale quote/anchor
+  cleared for refill, duplicate pending copies dropped, and submission ids
+  transferred; same-file merges work even if `mine` detection was unavailable.
+  GitLab `line_range` is parsed into start/end ranges (new- or old-side;
+  nullable `type` and extra fields are ignored), and
+  `current_login` parses `glab api user` JSON (fallback for glab without
+  `--jq`; gh also falls back to raw JSON). Range relocation (semantic or
+  quote) returns the end row so local range comments and synced discussions
+  render underneath the range end line. `R`/`E` operate on persisted
+  comments (transient `ForgeThread` projection) through background child jobs
+  with spinner feedback, then queue an immediate sync to refresh persisted
+  state. Unanchored synced discussions render in bottom `PR
+  discussions`, never stale comments; local stale notes remain separate.
+- Visual states: agent notes keep todo/ask boxes (sealed notes muted grey);
+  local PR comments are yellow `CommentNote` with `[PR comment]`/`[PR comment
+  · pending]`; synced discussions use `discussion`/`discussion_bg` palette
+  keys (default ANSI cyan 6 / 256-color 236), author header
+  `@author · PR discussion · N replies` (`@me (you)`/`@author (you)` for
+  mine), bulk reply indentation by `reply_indent`, `— @author` footers,
+  collapse footer, and root range highlight/selection. `T` toggles the remote
+  discussion layer; local comments always visible; discussions default visible
+  and hiding persists for the TUI session.
+- Tests: config `[forge] sync_interval` + example drift + palette keys + `Y`
+  keybind; model reply JSON round-trip/legacy decode; forge reply reconcile
+  add/edit/delete/root deletion; scheduler tests (0 off, PR scope only, modal/
+  busy defer, no overlap, no-change status, manual reset); auto-sync once on
+  selection/restore (none for local); rendering/key tests for all families,
+  authors/(you), indentation, collapse, reply/edit, `T` visibility, and range
+  highlight; remote root deletion retires pending submission copy; plus
+  pending/incoming merge with location drift and duplicate pending drop,
+  GitLab `line_range` parsing (including nullable line_range type), range-end
+  anchoring for local and synced comments, immediate post-submit sync queue,
+  reply separator row, background reply/edit spinner jobs, GitLab
+  null-position replies, and login JSON fallback tests. 110 tests pass.
 
-### 1. Sync controls
+## Recorded future ideas / bugs (next)
 
-- Add default normal-mode key `Y` -> `sync_pr` (Sync PR comments). Lowercase
-  `y` is reserved for the future clipboard copy command below. Mirror in
-  `example-config/bldiff.toml`; command palette shows key.
-- Add `[forge] sync_interval = 0` config (seconds; 0 default = periodic sync
-  disabled). Parse non-negative integer; malformed/negative -> 0. Add parser,
-  config tests, example config/docs. (Repo-local config is fine; unlike native
-  grammars this is just network polling.)
-- Auto-sync immediately after a PR scope is selected via the PR picker (after
-  `finish_scope_with_pull` succeeds), and also once when restoring a saved PR
-  scope on startup. Only PR scopes with a configured forge; no auto-sync for
-  local scopes.
-- Periodic auto-sync only when: PR scope active, forge configured,
-  `sync_interval > 0`, no forge/grammar job running/queued, and no modal
-  (picker/composer/search/submit widget/editor) open; defer until idle.
-  Deadline measured from previous sync completion; manual `Y` resets timer.
-  Skip status churn if periodic sync finds no changes; report errors.
-  Reuse existing background `ForgeJobKind.Sync` child + footer spinner.
-- Need a scheduler timestamp in Ui/main host loop; existing 500 ms loop tick is
-  coarse enough for whole-second intervals, or wake at min(500ms, deadline).
-
-### 2. Persisted discussions + replies (single source of truth)
-
-- Additive `Comment.remote_replies: Vec<RemoteReply> = []` (default `[]`;
-  reply fields `id`, `author`, `body`, `mine`) or equivalent persisted thread
-  data. Extend sync reconciliation to update root + replies (new/edited/
-  deleted replies), including reply author/mine metadata; legacy state decodes
-  unchanged.
-- Make persisted state the single source of truth for synced discussions from
-  PRs; eliminate/replace the volatile `ui.forge_threads` parallel model (or
-  make it a derived projection) so replies survive restart and do not drift.
-  `R`/`E`/reply-fetch should operate from persisted comment/thread data.
-- Keep root `Comment` mapping by `remote_id`/`remote_thread`; replies do not
-  need to become local comments. Unanchored PR discussions go to a bottom
-  `PR discussions` section (rename from `PR threads`), not stale comments.
-- Existing deletion rules stay: own synced root `x` deletes remote; another
-  author's synced root refused; remote deletions remove local synced data.
-
-### 3. Comment/discussion visual states
-
-- Agent notes (`[todo]`/`[ask]`): keep current local boxes/tags/colors; sealed
-  agent notes remain muted grey.
-- Local PR comments (kind `Comment`, no `remote_id`): yellow `comment` accent,
-  `[PR comment]` tag; sealed-but-not-synced shows `[PR comment · pending]`.
-- Synced PR discussions (`Comment` with `remote_id`): new distinct discussion
-  box styling that pops out:
-  - Add palette keys `discussion` (border/author accent; default ANSI cyan 6)
-    and `discussion_bg` (default 256-color 236) to `Palette`, `default_palette`,
-    `color_keys`, `example-config`, docs, tests. Keep selection using existing
-    `comment_selected_bg`/`comment_selected_border` (or document if a dedicated
-    selected token is added).
-  - Root box header line shows author: `▌ @alice · PR discussion · N replies`
-    with accent author; own comments show `@me (you)`; body wrapped below.
-  - Replies rendered inside same discussion box as one bulk indented by
-    `[ui] reply_indent` (default 4, non-cumulative), each with author footer
-    `— @bob` and body; collapsed root footer `— @alice · N replies collapsed`.
-  - `Enter` toggles collapse; `R` replies in place using the existing thread
-    composer; `E` edits own last comment; selection selects whole box and range
-    highlight still uses root file/side/range.
-  - A local pending PR comment that syncs to a remote root switches from yellow
-    pending box to discussion style with author.
-- `T` keeps role as show/hide toggle for the remote discussion layer (synced
-  roots+replies+unanchored discussions). Local agent notes / local PR comments
-  always visible. After selecting/restoring a PR scope with sync, discussions
-  should default visible unless user hid them with `T` in this session.
-- Keep `[ui] reply_indent` behavior and existing thread interaction semantics.
-
-### 4. Tests / verification
-
-- Config parse/default tests for `[forge] sync_interval`; example config mirror;
-  default keybind `Y` drift test.
-- Scheduler tests: 0 disabled, interval triggers only in PR scope, no overlap,
-  modal/busy defer, manual sync resets deadline; selection/restore auto-sync
-  queues one job.
-- Reconciliation tests for replies: add/edit/delete reply, root deletion, pending
-  copy retirement, persistence round-trip/legacy decode.
-- Rendering/key tests: three comment families, author header/(you), reply
-  indentation/collapse/reply/edit, `T` visibility, range highlight/selection.
-- Keep `blood check`, `blood test`, `blood build -o bldiff` green; update
-  README/DESIGN/HANDOFF and example config.
-
-## Recorded future ideas / bugs (after the next task)
-
-- **Clipboard copy (`y`)**: after the PR/forge work is done, add lowercase `y`
+- **Async remote actions audit (stretch goal)**: already background/spinner:
+  forge preflight/send (`submit-plan`/`submit`), sync (`sync-plan`), reply/edit
+  (`forge-reply`/`forge-edit`), post-submit auto-sync, grammar installs/updates,
+  and editor hand-offs. Still synchronous on the TUI thread and candidates to
+  convert to background child jobs: PR listing in `open_pr_picker` /
+  `list_pull_requests` (including Tangled `current_login`), resolving the current
+  PR in `start_sync` when no PR is selected (`current_pull_request`), and
+  deleting your own synced comment (`delete_forge_comment` via `x`). Investigate
+  a shared pending-forge-job pattern/type and cancellation/reload behavior.
+- **Clipboard copy (`y`)**: PR discussion UI is done, so this is the likely
+  next task. Add lowercase `y`
   on a line or `v` range to copy the selected contents to the clipboard
   (cmd `copy_selection`? distinguish from uppercase `Y` sync). Preserve raw
   source lines vs diff prefix decision; use platform clipboard mechanism and
@@ -478,10 +486,11 @@ R reply, E edit own last comment). Related existing root-only sync lives in
   traditional git diff hunk boundaries. Record design before implementing.
 - **TUI clear-all-state command**: `bldiff clear` is CLI-only. Add palette
   command with confirmation and make a running TUI handle full `.git/bldiff`
-  deletion gracefully (reset/reload comments, threads, submit/plan state, saved
-  view/session state, forge/origin indicator; external clear while TUI runs).
+  deletion gracefully (reset/reload comments, discussions, submit/plan state,
+  saved view/session state, forge/origin indicator; external clear while TUI
+  runs).
 
-## Remaining backlog after the next task
+## Remaining backlog after PR discussions + sync controls
 
 Rough priority (details in DESIGN §9, §11, §12, §13):
 

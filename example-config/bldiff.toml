@@ -19,9 +19,15 @@ comment_bg = "#2e2e2e"
 comment_selected_bg = "#363636"
 comment_selected_border = "#d4be98"
 cursor_bg = "#3c3836"
+discussion = "#7daea3"
+discussion_bg = "#262626"
 
 [ui]
 reply_indent = 4
+
+[forge]
+# Periodically sync PR discussions while a PR scope is active (seconds; 0 = off).
+sync_interval = 0
 
 # Tree-sitter grammar plugins (optional; bldiff falls back to built-in structural
 # anchors and quote matching when disabled, missing, or broken).
@@ -194,6 +200,7 @@ ref = "v0.5.0"
 "R" = ["reply_thread"]
 "E" = ["edit_forge_comment"]
 "S" = ["submit_pr"]
+"Y" = ["sync_pr"]
 "?" = ["help"]
 "Esc" = ["cancel"]
 "q" = ["quit"]

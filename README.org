@@ -16,7 +16,8 @@ never committed or pushed.
 * Status — post-v0.2.1 working tree
 
 The current tree includes the v0.2.1 tag plus the agent skill, forge review
-flow, PR scopes, and PR thread support (committed on main, not yet tagged).
+flow, PR scopes, and persisted PR discussions with sync controls (committed on
+main, not yet tagged).
 
 Works today:
 
@@ -49,10 +50,14 @@ Works today:
   the last selected scope/PR is remembered per branch and restored on
   startup, so quitting during a PR review brings back the PR context and its
   drafts.
-- PR threads: toggle loading the current branch PR/MR's comment threads
-  (=T=), collapse/expand with =Enter=, reply with =R=, edit own comments
-  with =E=. Author appears in each box footer; replies are indented by the
-  configurable =[ui] reply_indent= (default 4).
+- PR discussions: synced root comments and their replies are persisted with
+  the session and rendered as distinct discussion boxes (cyan accent, author
+  header, replies bulk-indented by =[ui] reply_indent=). =Y= syncs PR
+  comments; syncing also runs on PR scope selection/restore and optionally
+  periodically (=[forge] sync_interval=). =T= toggles the remote discussion
+  layer, =Enter= collapses/expands, =R= replies, and =E= edits your own last
+  comment. Local comments are always visible; unanchored discussions appear
+  in a bottom =PR discussions= section.
 - Eleven review scopes through a fuzzy picker: the original eight diff
   scopes plus My pull requests, My pull request reviews, and Any pull request
   (choosing a forge first if none is configured, then a fuzzy PR picker and
@@ -76,11 +81,9 @@ top-level lines, renamed/removed symbols, and ranges that span nodes fall back
 to quote relocation (see DESIGN §4).
 
 Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments cannot
-be edited (but can be deleted and retired if still unposted), nested PR reply
-threads are not imported as local comments (replies stay in the =T= thread
-view / =R= /=E=), Tangled CLI comments are top-level (no inline/threaded PR
-comments yet), and GitLab draft posting is not retry-idempotent after a midway
-failure.
+be edited (but can be deleted and retired if still unposted), Tangled CLI
+comments are top-level (no inline/threaded PR comments yet), and GitLab draft
+posting is not retry-idempotent after a midway failure.
 
 * Requirements
 
@@ -176,15 +179,16 @@ The loop:
 | =:= | open the command palette (fuzzy list of commands with configured keys) |
 | =/= | search the diff (case-insensitive) |
 | =n= / =N= | next / previous search match |
-| =Enter= | edit the selected draft; on a PR thread toggle collapse/expand; confirm a pending re-anchor |
+| =Enter= | edit the selected draft; on a PR discussion toggle collapse/expand; confirm a pending re-anchor |
 | =A= | re-anchor the selected stale draft to the current live row or range (=v= selects a range, =Enter= confirms, =Esc= cancels) |
 | =x= | delete the selected draft, or remove a sealed comment from the current view |
-| =T= | toggle loading/visibility of the PR/MR comment threads |
-| =R= | reply to the selected PR thread |
-| =E= | edit your own comment in the selected PR thread |
+| =T= | toggle visibility of the remote PR discussion layer (local comments stay visible) |
+| =R= | reply to the selected PR discussion |
+| =E= | edit your own last comment in the selected PR discussion |
 | =S= | submit pending PR comments to the configured PR/MR (floating summary/action/comment widget; background spinner) |
+| =Y= | sync PR comments (=sync_pr=; background spinner; resets the periodic timer) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
-| =:= then =Sync PR comments= | fetch/reconcile existing PR/MR comments with the active session (background spinner) |
+| =:= then =Sync PR comments= | same as =Y= |
 | =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
 | =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review state → Review comment (all three tiles stay visible) |
 | =Ctrl-s= in the submit widget | open the small send-confirmation popup (=Enter= confirms, =Esc= goes back) |
@@ -192,13 +196,14 @@ The loop:
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
 
-All navigation wraps at the ends (files, hunks, threads, drafts, search
-matches). Stale comments (whose quoted line disappeared on reload) are shown
-in a bottom =stale comments= section with their original location and quote;
-they are selectable, drafts among them can be edited/deleted or re-anchored
-with =A= to a live line/range (updating file, side, lines, quote, and semantic
-anchor), and =s= skips them (leaving them as drafts) while reporting how many
-were skipped. Selecting a live comment box or composing a comment highlights
+All navigation wraps at the ends (files, hunks, threads/discussions, drafts,
+search matches). Local stale comments (whose quoted line disappeared on
+reload) are shown in a bottom =stale comments= section with their original
+location and quote; they are selectable, drafts among them can be edited/
+deleted or re-anchored with =A= to a live line/range (updating file, side,
+lines, quote, and semantic anchor), and =s= skips them (leaving them as drafts)
+while reporting how many were skipped. Unanchored synced PR discussions appear
+in a separate bottom =PR discussions= section instead of stale comments. Selecting a live comment box or composing a comment highlights
 its target line/range in =range_bg=. While composing, the viewport scrolls
 to keep the input box (or its caret line when taller than the viewport)
 visible even when anchored on the bottom row or a range ending there; an
@@ -369,20 +374,22 @@ First existing file wins. =bldiff --config FILE= (also =-c FILE=,
 unreadable file exits 2. Without a config file the default palette uses the
 terminal's 16-color ANSI palette (muted text ANSI 8, adds green, deletes red,
 files blue, hunks magenta) with =comment_bg= at 256-color 237,
-=comment_selected_bg= at 238, =comment_selected_border= at ANSI 7, and
-=cursor_bg= at 238.
+=comment_selected_bg= at 238, =comment_selected_border= at ANSI 7,
+=cursor_bg= at 238, =discussion= at ANSI cyan 6, and =discussion_bg= at
+256-color 236.
 
 Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
-(=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=),
-=[treesitter]= (grammar options), and =[grammars.<name>]= (grammar fetch
-overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
+(=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=), =[forge]=
+(=sync_interval = N= seconds, 0 disables periodic sync), =[treesitter]=
+(grammar options), and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
 (=red=, =bright-blue=, =grey= = =bright-black=, …), =default=, or an index
 string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
 sections and keys are ignored. Color keys:
 
 =fg=, =muted=, =file=, =hunk=, =add=, =del=, =todo=, =ask=, =comment=,
 =editing=, =sent=, =panel_bg=, =panel_border=, =range_bg=, =comment_bg=,
-=comment_selected_bg=, =comment_selected_border=, =cursor_bg=.
+=comment_selected_bg=, =comment_selected_border=, =cursor_bg=, =discussion=,
+=discussion_bg=.
 
 Keybinds live in a =[keys]= table, mapping a space-separated key sequence to
 a list of commands run in order. Key names are single characters or
@@ -404,12 +411,22 @@ the =[=/=]= navigation keys to chain movement and =center=:
 Run =List configured keybinds= from the =:= palette to see the active map.
 
 The =[ui]= table has =reply_indent= (default 4), the number of spaces the
-whole reply bulk is indented under a PR thread's first comment:
+whole reply bulk is indented under a PR discussion's first comment:
 
 #+begin_src toml
 [ui]
 reply_indent = 4
+
+[forge]
+sync_interval = 0   # seconds; 0 disables periodic sync (malformed/negative -> 0)
 #+end_src
+
+The =[forge]= table's =sync_interval= enables periodic background syncing of
+PR discussions while a PR scope with a configured forge is active. Periodic
+sync is skipped while a forge/grammar job is running or a picker/composer/
+search/submit/editor modal is open, and only reports status when something
+changed (errors are always reported). Manual =Y= resets the timer. Syncing
+also starts automatically when a PR scope is selected or restored.
 
 The =[treesitter]= table configures optional grammar plugins:
 
@@ -468,8 +485,9 @@ The TUI header shows the configured forge and origin (for example
 change the saved forge. In the TUI, =S= (=submit_pr=; it uses the configured
 forge or opens the forge picker) and the command palette's =Submit PR
 comments to GitHub / GitLab / Tangled= commands run the same flow without
-leaving the review. =:= → =Sync PR comments= (=sync_pr=) reconciles existing
-forge comments with the active session in the background. Preflight (auth, PR lookup, filtering) and posting both
+leaving the review. =Y= or =:= → =Sync PR comments= (=sync_pr=) reconciles
+existing forge comments with the active session in the background. Preflight
+(auth, PR lookup, filtering) and posting both
 run as background commands with a footer spinner/status. One master-stack
 floating window shows =Summary= on the left (full height), =Review state= as
 radio buttons (=Comment=, =Approve=, =Request changes=) on the top right,
@@ -491,26 +509,32 @@ branch/session; deleting a sealed comment removes it from an unposted
 submission (retiring the submission if empty), =C C= retires unposted
 submissions for that session, and consumed/posted submissions stay immutable.
 
-=:= → =Sync PR comments= fetches existing PR/MR comments in the background
-and reconciles root comments with the active session: matching local sealed
-comments get remote ids, new remote root comments are imported as sealed PR
-comments, remote edits update local bodies, remote deletions remove local
-synced comments, and pending copies of synced comments are retired. Deleting
+=Y= (=sync_pr=) fetches existing PR/MR comments in the background and
+reconciles roots plus replies with the active session: matching local sealed
+comments get remote ids, pending local PR comments merge with their incoming
+thread even if the line/range drifted (incoming remote location/body overrides
+the local pending copy, and stale duplicate pending copies are removed), new
+remote root comments are imported as sealed PR comments, remote edits update
+local bodies, remote reply additions/edits/deletions update persisted
+=remote_replies=, remote deletions remove local synced discussions, and
+pending copies of synced comments are retired. GitLab =line_range= metadata
+is parsed so multi-line discussions keep their range, and login detection
+parses the GitLab API JSON (works without glab's optional =--jq=). Deleting
 your own synced comment with =x= deletes it on the forge; another author's
-synced comment is refused. Nested replies stay in the =T= thread view.
+synced comment is refused. Sync also runs automatically after
+selecting a PR scope, when restoring a saved PR scope on startup, and
+immediately after a successful forge submission/review from the TUI, and
+periodically when =[forge] sync_interval > 0= (idle PR scopes only; no status
+churn when nothing changed).
 
 *Known limitations:* =bldiff clear= removes all local state from the CLI, but
 there is no TUI palette command for a full reset yet, and a running TUI does
-not react to external full-state deletion until restarted. PR sync reconciles
-root comments only (replies remain threads), Tangled comments have no
-file/line positions, and GitLab retry after a midway failure can still
-duplicate draft notes. Range selection currently checks only the file, so a
-visual range can cross hunk boundaries; fixing that is planned with hunk
-expansion/unfolding. Planned next UX: a default `Y` sync keybind, auto-sync on
-PR scope selection + `[forge] sync_interval` (seconds, 0 default off), distinct
-discussion styling/thread display with visible authors/persisted replies, and
-later lowercase `y` to copy a line/range to the clipboard. See DESIGN §9/§13
-and HANDOFF.md.
+not react to external full-state deletion until restarted. Tangled comments
+have no file/line positions, and GitLab retry after a midway failure can
+still duplicate draft notes. Range selection currently checks only the file,
+so a visual range can cross hunk boundaries; fixing that is planned with hunk
+expansion/unfolding. Lowercase `y` is reserved for a future clipboard copy
+command. See DESIGN §9/§13 and HANDOFF.md.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
@@ -528,18 +552,25 @@ and HANDOFF.md.
   one combined markdown comment with file, side, line, body, and quote via
   =tangled comment create <id> --body=...=.
 
-Press =T= in the TUI to load and show PR/MR comment threads (and =T= again to
-hide them). Without a selected PR it resolves the current branch's PR/MR;
-with a PR picker scope selected it uses that PR. Threads anchor inline under
-their file/line when possible, otherwise they appear in a bottom =PR threads=
-section. Each comment box has an author footer (=— author=); replies are
-indented as one bulk by =[ui] reply_indent= (not cumulatively), the first
-comment looks like a normal box, and =Enter= collapses/expands a thread
-(showing the collapsed reply count in its footer). =R= replies to the selected
-thread and =E= edits your own (last authored) comment; both run the forge CLI
-and refresh the thread list. Tangled PR comments are not threadable in its
-CLI, so =R= posts another top-level comment and at most one comment appears
-per Tangled thread.
+Synced PR discussions are persisted with the session (root comment plus
+=remote_replies=) and shown by default after a PR scope sync; =T= toggles the
+remote discussion layer (local agent notes and local PR comments always stay
+visible). Discussions anchor inline under their file/line when possible,
+otherwise they appear in a bottom =PR discussions= section (not stale
+comments). Agent notes keep their boxes/tags/colors (sealed agent notes stay
+muted grey); local PR comments use the yellow =comment= accent with
+=[PR comment]= / =[PR comment · pending]= tags; synced discussions use the
+distinct =discussion=/=discussion_bg= box style with a root header
+=@author · PR discussion · N replies= (=@author (you)= for your own), reply
+bulk indentation by =[ui] reply_indent= (non-cumulative), =— @author=
+footers, and a bar-only blank separator row between replies. =Enter= collapses/expands (=— @author · N replies collapsed=),
+=R= replies to the selected discussion, and =E= edits your own last comment
+in it; both run as background forge jobs with footer spinner feedback and
+immediately sync afterward to refresh persisted state. Multi-line
+comment boxes (local or synced discussions) render underneath the range end
+line, the same row the range composer anchors on. Tangled PR
+comments are not threadable in its CLI, so =R= posts another top-level
+comment.
 
 Each sink requires its CLI to be installed and authenticated/logged in. A
 GitLab midway failure leaves the cursor unadvanced and can duplicate draft
@@ -557,8 +588,9 @@ Everything is local to the checkout, inside the worktree's git dir
 
 - =branches/<branch-key>.json= — drafts + sealed comments for the branch's
   default uncommitted scope (comments carry optional =anchor=, =submission_id=,
-  and synced PR metadata =remote_id=/=remote_thread=/=remote_author=/=remote_mine=;
-  older files without them decode and relocate by quote);
+  and synced PR metadata =remote_id=/=remote_thread=/=remote_author=/=remote_mine=/
+  =remote_replies=/=remote_collapsed=; older files without them decode and
+  relocate by quote);
 - =sessions/<branch-key>/<session-key>.json= — per-scope/per-PR comment
   state; =C C= clears only the active session. Legacy branch state is adopted
   by the first non-default session selected before a saved view exists;
@@ -605,8 +637,9 @@ kill ring, editor selection/argv and the fake-editor temp-file roundtrip,
 the config parser (including that =example-config/bldiff.toml= lists every
 color key and default keybind), the agent skill text, forge
 payload/argv/review-state mapping, PR and thread JSON parsers, Tangled
-ticket parsing, thread rendering/collapse/indent, and the TUI key flow
-headlessly through =Ui=.
+ticket parsing, persisted discussion rendering/collapse/reply-edit/indent
+visibility, sync reconciliation of roots and replies, the periodic/auto sync
+scheduler and config, and the TUI key flow headlessly through =Ui=.
 
 | File | Role |
 |------+------|

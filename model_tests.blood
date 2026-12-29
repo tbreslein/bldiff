@@ -91,12 +91,35 @@ test "old state and submission json without anchor decode as quote-only" {
     assert st.next_id == 2u64
     assert st.comments.len() == 1u64
     assert st.comments[0].anchor is .None
+    assert st.comments[0].remote_replies.len() == 0u64 && !st.comments[0].remote_collapsed
     let raw_sub = "{\"id\":1,\"branch\":\"main\",\"base\":\"HEAD\",\"head\":\"abc\",\"head_short\":\"abc\",\"comments\":[{\"id\":1,\"file\":\"src/a.ts\",\"side\":\"Old\",\"start_line\":2,\"end_line\":2,\"kind\":\"Question\",\"body\":\"old sealed\",\"quote\":[\"return x\"],\"sealed\":true}]}"
     let sub = std.json.decode<Submission>(raw_sub)?
     assert sub.comments.len() == 1u64
     assert sub.comments[0].side == Side.Old
     assert sub.comments[0].sealed
     assert sub.comments[0].anchor is .None
+    assert sub.comments[0].remote_replies.len() == 0u64
+}
+
+test "discussion replies persist in comment json and legacy comments decode unchanged" {
+    let c = Comment {
+        id: 9u64, file: "src/a.ts", side: Side.New, start_line: 3u64, end_line: 3u64,
+        kind: Kind.Comment, body: "root", quote: ["x"], sealed: true,
+        remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+        remote_replies: [
+            RemoteReply { id: "r2".clone(), author: "bob".clone(), body: "reply one".clone(), mine: false },
+            RemoteReply { id: "r3".clone(), author: "me".clone(), body: "reply two".clone(), mine: true },
+        ],
+        remote_collapsed: true,
+    }
+    let text = std.json.encode(c)
+    let back = std.json.decode<Comment>(text)?
+    assert back.remote_replies.len() == 2u64
+    assert back.remote_replies[0].id == "r2" && back.remote_replies[0].author == "bob" && !back.remote_replies[0].mine
+    assert back.remote_replies[1].id == "r3" && back.remote_replies[1].body == "reply two" && back.remote_replies[1].mine
+    assert back.remote_collapsed
+    let plain_text = std.json.encode(c_todo())
+    assert !plain_text.contains("remote_replies")
 }
 
 test "semantic anchor json roundtrips and plain comments omit the field" {

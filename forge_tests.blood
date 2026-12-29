@@ -178,6 +178,27 @@ test "thread parsers group replies and map positions" {
     assert tng.len() == 2u64
     assert tng[0].id == "c1" && tng[0].comments[0].mine && tng[0].comments[0].body == "hello"
     assert tng[1].comments[0].author == "bob" && !tng[1].comments[0].mine
+
+    // GitLab line_range: a single context line, a multi-line new range, and an old-side line.
+    let gl_single = "[{\"id\":\"d1\",\"notes\":[{\"id\":1,\"body\":\"root\",\"author\":{\"username\":\"alice\"},\"position\":{\"new_path\":\"x.go\",\"old_path\":\"x.go\",\"old_line\":257,\"new_line\":258,\"line_range\":{\"start\":{\"type\":null,\"old_line\":257,\"new_line\":258,\"line_code\":\"x_257_258\"},\"end\":{\"type\":null,\"old_line\":257,\"new_line\":258,\"line_code\":\"x_257_258\"}}}}]}]"
+    let gs = parse_gl_threads(gl_single, "alice") ?? { assert false; Vec.new<ForgeThread>() }
+    assert gs.len() == 1u64 && gs[0].side is Side.New
+    assert gs[0].start_line == 258u64 && gs[0].end_line == 258u64
+    let gl_multi = "[{\"id\":\"d2\",\"notes\":[{\"id\":2,\"body\":\"root\",\"author\":{\"username\":\"alice\"},\"position\":{\"new_path\":\"x.go\",\"old_path\":\"x.go\",\"old_line\":258,\"new_line\":259,\"line_range\":{\"start\":{\"type\":\"new\",\"old_line\":257,\"new_line\":258},\"end\":{\"type\":\"new\",\"old_line\":258,\"new_line\":259}}}}]}]"
+    let gm = parse_gl_threads(gl_multi, "alice") ?? { assert false; Vec.new<ForgeThread>() }
+    assert gm.len() == 1u64 && gm[0].side is Side.New
+    assert gm[0].start_line == 258u64 && gm[0].end_line == 259u64
+    let gl_old = "[{\"id\":\"d3\",\"notes\":[{\"id\":3,\"body\":\"root\",\"author\":{\"username\":\"alice\"},\"position\":{\"new_path\":\"x.go\",\"old_path\":\"x.go\",\"old_line\":7,\"line_range\":{\"start\":{\"type\":\"old\",\"old_line\":7},\"end\":{\"type\":\"old\",\"old_line\":7}}}}]}]"
+    let go = parse_gl_threads(gl_old, "alice") ?? { assert false; Vec.new<ForgeThread>() }
+    assert go.len() == 1u64 && go[0].side is Side.Old
+    assert go[0].start_line == 7u64 && go[0].end_line == 7u64
+}
+
+test "login json parsers handle api output without jq" {
+    assert parse_gl_login_json("{\"id\":7,\"username\":\"tommy\",\"name\":\"Tommy\"}\n") == "tommy"
+    assert parse_gl_login_json("not json") == ""
+    assert parse_gh_login_json("{\"login\":\"octo\"}\n") == "octo"
+    assert parse_gh_login_json("{}") == ""
 }
 
 test "comments outside the PR/MR changed files are discarded with warnings" {
@@ -311,9 +332,131 @@ test "sync reconciles local and remote comments, mapping and deletions" {
     assert !c5.remote_mine && c5.remote_author == "alice" && c5.kind is Kind.Comment && c5.sealed
 }
 
+test "sync reconciles discussion replies and root deletion" {
+    let state = StateData {
+        next_id: 2u64,
+        comments: [
+            Comment {
+                id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 5u64, end_line: 5u64,
+                kind: Kind.Comment, body: "root".clone(), quote: ["x".clone()], sealed: true,
+                remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+                remote_replies: [
+                    RemoteReply { id: "r2".clone(), author: "bob".clone(), body: "old reply".clone(), mine: false },
+                    RemoteReply { id: "r3".clone(), author: "bob".clone(), body: "deleted reply".clone(), mine: false },
+                ],
+            },
+        ],
+    }
+    let threads: Vec<ForgeThread> = [
+        ForgeThread {
+            id: "t1".clone(), file: "src/a.ts".clone(), side: Side.New, start_line: 5u64, end_line: 5u64,
+            collapsed: false,
+            comments: [
+                ForgeComment { id: "r1".clone(), author: "alice".clone(), body: "root".clone(), mine: false },
+                ForgeComment { id: "r2".clone(), author: "bob".clone(), body: "edited reply".clone(), mine: false },
+                ForgeComment { id: "r4".clone(), author: "me".clone(), body: "new reply".clone(), mine: true },
+            ],
+        },
+    ]
+    let res = reconcile_forge_threads(Forge.GitHub, state, threads)
+    assert res.updated == 1u64 && res.added == 0u64 && res.removed == 0u64
+    assert res.state.comments.len() == 1u64
+    let c = res.state.comments[0]
+    assert c.remote_replies.len() == 2u64
+    assert c.remote_replies[0].id == "r2" && c.remote_replies[0].body == "edited reply"
+    assert c.remote_replies[1].id == "r4" && c.remote_replies[1].author == "me" && c.remote_replies[1].mine
+    // Root deletion removes the synced comment (and its persisted replies) locally.
+    let gone = reconcile_forge_threads(Forge.GitHub, res.state, [])
+    assert gone.removed == 1u64 && gone.state.comments.len() == 0u64
+    // Replies round-trip through persisted state json.
+    let encoded = std.json.encode(res.state)
+    let decoded = std.json.decode<StateData>(encoded)?
+    assert decoded.comments[0].remote_replies.len() == 2u64
+    assert decoded.comments[0].remote_replies[1].mine
+}
+
+test "sync merges pending comments despite location drift and drops pending duplicates" {
+    let state = StateData {
+        next_id: 5u64,
+        comments: [
+            // Pending local PR comment whose line differs from the incoming thread; mine is
+            // false to prove merging works even when login detection missed.
+            Comment {
+                id: 1u64, file: "src/a.ts".clone(), side: Side.New, start_line: 258u64, end_line: 258u64,
+                kind: Kind.Comment, body: "should i really be called context?".clone(),
+                quote: ["pub struct Context {".clone()], sealed: true, submission_id: 5u64,
+                anchor: .Some(SemanticAnchor { lang: "rs".clone(), node_kind: "struct".clone(), name: "Context".clone(), node_start_line: 258u64, node_end_line: 270u64, start_offset: 0u64, end_offset: 0u64 }),
+            },
+            // Pending duplicate of an already-synced root (from an earlier sync with bad mine).
+            Comment {
+                id: 2u64, file: "src/b.ts".clone(), side: Side.New, start_line: 10u64, end_line: 10u64,
+                kind: Kind.Comment, body: "updated root".clone(), quote: ["old line".clone()],
+                sealed: true, submission_id: 7u64,
+            },
+            Comment {
+                id: 3u64, file: "src/b.ts".clone(), side: Side.New, start_line: 10u64, end_line: 10u64,
+                kind: Kind.Comment, body: "old root".clone(), quote: ["old line".clone()],
+                sealed: true, remote_id: "r9".clone(), remote_thread: "t9".clone(),
+                remote_author: "me".clone(), remote_mine: false,
+            },
+            // Same body in another file must stay pending when the thread is not ours.
+            Comment {
+                id: 4u64, file: "src/c.ts".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Comment, body: "should i really be called context?".clone(),
+                quote: ["other".clone()], sealed: true,
+            },
+        ],
+    }
+    let threads: Vec<ForgeThread> = [
+        ForgeThread {
+            id: "t1".clone(), file: "src/a.ts".clone(), side: Side.New, start_line: 260u64, end_line: 260u64,
+            collapsed: false,
+            comments: [
+                ForgeComment { id: "r1".clone(), author: "tommy".clone(), body: "should i really be called context?".clone(), mine: false },
+                ForgeComment { id: "r1b".clone(), author: "bob".clone(), body: "yes".clone(), mine: false },
+            ],
+        },
+        ForgeThread {
+            id: "t9".clone(), file: "src/b.ts".clone(), side: Side.New, start_line: 10u64, end_line: 10u64,
+            collapsed: false,
+            comments: [
+                ForgeComment { id: "r9".clone(), author: "me".clone(), body: "updated root".clone(), mine: true },
+            ],
+        },
+    ]
+    let res = reconcile_forge_threads(Forge.GitLab, state, threads)
+    assert res.added == 0u64 && res.updated == 2u64 && res.removed == 0u64
+    assert res.state.comments.len() == 3u64
+    let merged = res.state.comments[0]
+    assert merged.id == 1u64 && merged.remote_id == "r1" && merged.remote_thread == "t1"
+    // Incoming location/body override the pending local comment; stale quote/anchor cleared.
+    assert merged.file == "src/a.ts" && merged.start_line == 260u64 && merged.end_line == 260u64
+    assert merged.remote_author == "tommy" && !merged.remote_mine
+    assert merged.remote_replies.len() == 1u64 && merged.remote_replies[0].id == "r1b"
+    assert merged.quote.len() == 0u64 && merged.anchor is .None
+    assert merged.submission_id == 5u64
+    // Duplicate pending copy is dropped; its submission id transfers to the synced root.
+    let kept_root = res.state.comments[1]
+    assert kept_root.id == 3u64 && kept_root.remote_id == "r9"
+    assert kept_root.body == "updated root" && kept_root.remote_mine
+    assert kept_root.submission_id == 7u64
+    // Unrelated pending comment in another file remains untouched.
+    let untouched = res.state.comments[2]
+    assert untouched.id == 4u64 && untouched.remote_id == "" && untouched.sealed
+}
+
 test "delete PR comment argv for all forges" {
     let pr = PullRequest { id: "12".clone(), title: "T".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() }
     assert std.text.join(delete_forge_argv(Forge.GitHub, pr.clone(), "5"), " ") == "gh api repos/{owner}/{repo}/pulls/comments/5 --method DELETE"
     assert std.text.join(delete_forge_argv(Forge.GitLab, pr.clone(), "77"), " ") == "glab api projects/:fullpath/merge_requests/12/notes/77 --method DELETE"
     assert std.text.join(delete_forge_argv(Forge.Tangled, pr, "c9"), " ") == "tangled comment delete c9"
+}
+
+test "gitlab discussions parse with replies whose position is null" {
+    let text = "[{\"id\":\"disc\",\"notes\":[{\"id\":11,\"body\":\"root\",\"author\":{\"username\":\"alice\"},\"system\":false,\"position\":{\"new_path\":\"a.blood\",\"old_path\":\"a.blood\",\"old_line\":250,\"new_line\":251,\"line_range\":{\"start\":{\"type\":null,\"old_line\":250,\"new_line\":251},\"end\":{\"type\":null,\"old_line\":250,\"new_line\":251}}}},{\"id\":12,\"body\":\"reply\",\"author\":{\"username\":\"bob\"},\"system\":false,\"position\":null}]}]"
+    let parsed = parse_gl_threads(text, "alice") ?? { assert false; Vec.new<ForgeThread>() }
+    assert parsed.len() == 1u64
+    assert parsed[0].start_line == 251u64 && parsed[0].end_line == 251u64
+    assert parsed[0].comments.len() == 2u64
+    assert parsed[0].comments[1].id == "12" && parsed[0].comments[1].body == "reply"
 }

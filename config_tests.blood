@@ -166,6 +166,7 @@ test "example config lists all builtin grammar sources and loads treesitter defa
         let loaded = load_config_at("example-config/bldiff.toml")
         let cfg = loaded ?? default_config()
         assert cfg.grammar.enabled && !cfg.grammar.ask_install
+        assert cfg.sync_interval == 0u64
         assert !cfg.grammar.auto_update_all && cfg.grammar.auto_update.len() == 0u64
         assert cfg.grammar.sources.len() >= names.len()
         let py = cfg.grammar.source_for("python".clone())
@@ -180,4 +181,24 @@ test "ui reply_indent parses with default 4" {
     assert parse_reply_indent("[ui]\nreply_indent = 0\n") == 0u64
     assert parse_reply_indent("[ui]\nreply_indent = nope\n") == 4u64
     assert parse_reply_indent("[colors]\nreply_indent = 9\n") == 4u64
+}
+
+test "forge sync_interval parses with default 0 and negative/malformed fallback" {
+    assert default_config().sync_interval == 0u64
+    assert parse_sync_interval("[forge]\nsync_interval = 30\n") == 30u64
+    assert parse_sync_interval("[forge]\nsync_interval = 0\n") == 0u64
+    assert parse_sync_interval("[forge]\nsync_interval = -5\n") == 0u64
+    assert parse_sync_interval("[forge]\nsync_interval = nope\n") == 0u64
+    assert parse_sync_interval("[ui]\nsync_interval = 9\n") == 0u64
+    assert parse_sync_interval("[forge]\n# sync_interval = 99\n") == 0u64
+}
+
+test "palette defaults include discussion colors" {
+    let pal = default_palette()
+    assert pal.discussion == terminal.Color.Ansi { idx: 6u8 }
+    assert pal.discussion_bg == terminal.Color.Palette { idx: 236u8 }
+    let text = "[colors]\ndiscussion = \"magenta\"\ndiscussion_bg = \"#101010\"\n"
+    let overridden: Palette = apply_palette_text(default_palette(), text)
+    assert overridden.discussion == terminal.Color.Ansi { idx: 5u8 }
+    assert overridden.discussion_bg == terminal.hex_color(0x101010u32)
 }

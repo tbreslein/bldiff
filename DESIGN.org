@@ -287,6 +287,10 @@ in v1). JSON is the source of truth; markdown is a rendering of it.
 - =Comment=: =id=, =file=, =side= ("New" | "Old"), =start_line=, =end_line=,
   =kind= ("Todo" | "Question" | "Comment"), =body=, =quote= (=Vec<str>=), =sealed=,
   and additive optional =anchor= (=SemanticAnchor=, omitted when absent).
+  Synced PR comments also carry additive =remote_id=/=remote_thread=/
+  =remote_author=/=remote_mine= plus persisted =remote_replies= (reply id,
+  author, body, mine) and =remote_collapsed=; older state/submissions decode
+  with empty replies and expanded.
 - The snapshot lives on the submission, not on each comment. On disk:
   =<git-dir>/bldiff/submissions/<6-digit id>.json= and per-session state at
   =<git-dir>/bldiff/branches/<branch-key>.json= (default uncommitted scope)
@@ -338,21 +342,41 @@ to the agent and later to each forge.
   empty); `C C` retires unposted submissions for the active session; already
   consumed/posted submissions stay immutable. This fixes the old-comment-sent
   bug after deleting/clearing comments and adding a new one.
-- `:= -> Sync PR comments` (background `sync-plan` child + spinner) fetches
-  existing forge threads and reconciles root comments with local state:
-  matching sealed local comments are mapped to `remote_id`/`remote_thread`/
-  `remote_author`/`remote_mine` (location + end line + body; own comments),
-  new remote root comments are imported as sealed PR comments with quote/anchor
-  from the current review, remote body edits update local synced bodies, and
-  remote deletions remove local synced comments. Mapped pending submission
-  copies are retired. Deleting your own synced comment via `x` deletes it on
-  the forge; another author's synced comment is refused. Nested replies stay
-  in the `T` thread view (`R`/`E`), and file-level forge filtering still drops
-  comments outside the PR diff with warnings.
-- Remaining PR-sync limits: root comments only (replies not imported as local
-  comments), Tangled top-level comments lack file/line positions, remote
-  sync is on demand (no background polling), and GitLab midway retry can still
-  duplicate draft notes.
+- `Y` (`sync_pr`) / `:= -> Sync PR comments` (background `sync-plan` child +
+  spinner) fetches existing forge discussions and reconciles roots and replies
+  with local state: matching sealed local comments are mapped to
+  `remote_id`/`remote_thread`/`remote_author`/`remote_mine` (location + end
+  line + body; own comments), new remote root comments are imported as sealed
+  PR comments with quote/anchor from the current review, root body edits and
+  reply additions/edits/deletions update persisted `remote_replies`, and
+  remote root deletions remove local synced discussions. Pending local PR
+  comments merge with incoming threads by trimmed body + file even when
+  line/range or side drifted; incoming location/body/root overrides the local
+  pending copy, duplicate pending copies are dropped (their submission id
+  transfers to the synced root), and same-file merges work even if own-login
+  detection was unavailable. GitLab `line_range` positions are parsed into
+  start/end ranges, and login detection parses API JSON rather than requiring
+  glab's `--jq`. Mapped pending
+  submission copies are retired (including copies whose remote root was
+  deleted). Deleting your own synced comment via `x` deletes it on the forge;
+  another author's synced comment is refused. File-level forge filtering still
+  drops comments outside the PR diff with warnings.
+- Sync controls (implemented): `Y` is the default `sync_pr` key (lowercase `y`
+  stays reserved for clipboard copy). Sync starts automatically after selecting
+  a PR scope via the PR picker, once when restoring a saved PR scope on
+  startup (only PR scopes with a configured forge), and immediately after a
+  successful TUI forge submission/review (`Send` job completion queues a
+  non-periodic sync for that PR). `[forge] sync_interval = 0`
+  enables periodic background sync (seconds; 0 default off, malformed/negative
+  -> 0) only in active PR scopes with a configured forge when no forge/grammar
+  job is running/queued and no modal is open; deadline is measured from the
+  previous sync completion, manual `Y` resets it, a busy auto request defers
+  until idle, periodic sync without changes keeps status unchanged, and errors
+  are reported. Persistent `Comment.remote_replies` is the single source of
+  truth for synced discussions (no volatile thread list), replies survive
+  restart and reconcile from persisted comment/thread data.
+- Remaining PR-sync limits: Tangled top-level comments lack file/line
+  positions, and GitLab midway retry can still duplicate draft notes.
 
 ** Forge config, auth, and review publishing
 
@@ -441,7 +465,8 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   backdrop while a picker is open), 2 green adds, 1 red deletes, 4 blue
   files, 5 magenta hunk headers. =panel_bg= and =range_bg= default to ANSI
   8; =comment_bg= defaults to 256-color gray 237, =comment_selected_bg= to
-  238, =comment_selected_border= to ANSI 7, and =cursor_bg= to 238. The
+  238, =comment_selected_border= to ANSI 7, =cursor_bg= to 238,
+  =discussion= to ANSI cyan 6, and =discussion_bg= to 256-color 236. The
   selected cursor row uses its line foreground on =cursor_bg= (in the
   example config =#3c3836=, a brighter cursorline); range select gives
   the other selected rows the line's own foreground on =range_bg=.
@@ -468,10 +493,20 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 - *Comment boxes* render in place under their anchor line as overlay boxes,
   opencode-style: the whole row takes =comment_bg=, a left border =▌= takes
   the state color (green while editing, red for a drafted todo, blue for a
-  drafted question, yellow for a general/forge comment, grey for sent), then
-  the text, wrapped by cells; the first line carries the =[todo]= /
-  =[question]= / =[comment]= tag. There is no separate footer input: the
-  composer is the same box in place, with the caret drawn as a reversed cell.
+  drafted ask, yellow for a local PR comment, grey for a sealed agent note),
+  then the text, wrapped by cells. Agent notes keep =[todo]= / =[ask]= tags
+  (sealed notes muted grey). Local PR comments (kind =Comment=, no remote id)
+  use the yellow =comment= accent with =[PR comment]= or
+  =[PR comment · pending]= when sealed/not yet synced. Synced PR discussions
+  use the distinct =discussion= border/author accent and =discussion_bg=
+  background: the root header shows =@author · PR discussion · N replies=
+  (=@author (you)= for your own), root body wraps below, replies are one bulk
+  indented by =reply_indent= (non-cumulative) with =— @author= footers, and
+  =Enter= toggles collapse (collapsed root footer =— @author · N replies
+  collapsed=). Selection/range highlight still uses
+  =comment_selected_bg=/=comment_selected_border= and the root file/side/range.
+  There is no separate footer input: the composer is the same box in place,
+  with the caret drawn as a reversed cell.
   The cursor traverses diff rows and whole comment boxes (never individual
   wrapped lines of a box); when a comment box is selected, its background
   switches to =comment_selected_bg= and its border to
@@ -481,17 +516,19 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   (opencode prompt box), the selected border is =#d4be98= (=fg=), the
   general-comment border is =#d8a657= (yellow), and the cursor line
   background is =#3c3836= (a brighter cursorline).
-- *Forge threads*: =T= toggles loading PR/MR comment threads (current branch
-  PR or the PR picked by a PR scope) from the configured forge. Threads whose
-  file/side/line match the review anchor inline under that row; others appear
-  in a bottom =PR threads= section. Each comment box carries a
-  =— author= footer. The first comment looks like a normal box; all replies
-  as one bulk are indented right by =[ui] reply_indent= (default 4, not
-  cumulative per reply). =Enter= on a thread toggles collapse (collapsed
-  root footer shows the reply count), =R= opens the composer to reply to the
-  thread, and =E= edits the last comment authored by you in that thread.
-  Replies/edits run the forge CLI and refresh the thread list; Tangled CLI
-  cannot thread PR comments, so a Tangled reply is another top-level comment.
+- *PR discussions*: synced root comments and replies live in persisted
+  session state (=Comment.remote_replies=/=remote_collapsed=); there is no
+  volatile parallel thread model. Discussions whose file/side/line match the
+  review anchor inline under that row; others appear in a bottom =PR
+  discussions= section (never stale comments). =T= toggles visibility of the
+  remote discussion layer; local agent notes and local PR comments always stay
+  visible. After selecting/restoring a PR scope with sync, discussions default
+  visible unless the user hid them with =T= in that session. =Enter= toggles
+  collapse, =R= opens the composer to reply to the selected discussion, and
+  =E= edits your own last comment/reply. Replies/edits run as background
+  forge child jobs with footer spinner feedback and immediately queue a sync
+  to refresh persisted state; Tangled CLI cannot thread PR comments, so a
+  Tangled reply is another top-level comment.
 - *The picker is a reusable floating widget* (=Picker=, =open_picker=,
   =paint_picker=): centred box with a full single-line border on all four
   sides, the title in the top edge, the fuzzy filter query directly inside,
@@ -571,7 +608,7 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 
 | Key | Action | Status |
 |-----+--------+--------|
-| =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move (rows, comment boxes, PR threads) | done |
+| =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move (rows, comment boxes, PR discussions) | done |
 | =[= then =f/h/t/d=, =]= then =f/h/t/d= | previous/next file, hunk, thread, draft | done |
 | =z= | center selected line in viewport (selection stays) | done |
 | =v= then =t= / =a= | range comment (todo / ask) | done |
@@ -582,13 +619,14 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =Enter= on a selected PR thread | collapse / expand replies | done |
 | =A= on a stale draft | re-anchor to a live row/range (=v= range, =Enter= confirms, =Esc= cancels) | done |
 | =x= on a selected comment | delete draft / remove sealed comment from view | done |
-| =R= on a selected PR thread | reply to the thread | done |
-| =E= on a selected PR thread | edit your own last comment | done |
+| =R= on a selected PR discussion | reply to the discussion | done |
+| =E= on a selected PR discussion | edit your own last comment | done |
 | =S= | submit PR comments to the configured PR/MR (master-stack summary/state/comment widget, background spinner) | done |
+| =Y= | sync PR comments (=sync_pr=, manual timer reset) | done |
 | =:= then =Switch forge= | change the saved forge; header shows forge/origin | done |
 | =Tab= / =Shift-Tab= in submit widget | focus Summary / Review comment / Review state tiles | done |
 | =Ctrl-s= in submit widget | confirmation popup before sending the review | done |
-| =T= | toggle loading PR/MR threads | done |
+| =T= | toggle visibility of the remote PR discussion layer (local notes/comments always visible) | done |
 | =C= then =C= | clear comment state for the active scope/session (=Esc= cancels) | done |
 | =s= | send (seal) all drafts as one submission | done |
 | =r= | reload; relocate comments; stale comments stay visible in the bottom section | done |
@@ -726,29 +764,29 @@ updates/removes root PR comments against the active session, retires pending
 copies of synced comments, and deleting own synced comments deletes them on
 the forge. See §5 for details and remaining root-only/reply limitations.
 
-** Next — PR discussion UI + sync controls (approved, not implemented)
+** v0.2.x — PR discussion UI + sync controls (done)
 
-- Sync controls: default normal-mode `Y` -> `sync_pr` (lowercase `y` reserved
-  for future clipboard copy); auto-sync right after selecting a PR scope and on
-  startup restore of a saved PR scope; `[forge] sync_interval = 0` seconds
-  (default 0 disables periodic sync; malformed -> 0). Periodic sync only in PR
-  scopes with configured forge, no active forge/grammar job, and no modal open;
-  deadline measured from last completion; manual sync resets it; skip status
-  churn when nothing changed.
-- Data/rendering: persist replies on synced roots (`Comment.remote_replies`
-  additive default `[]`, or equivalent persisted thread data) so state is the
-  single source of truth (retire/deprecate volatile `ui.forge_threads` or make
-  it a projection); unanchored discussions go to bottom `PR discussions`.
-  Visual states: existing agent notes (`[todo]`/`[ask]`), yellow local
+- Sync controls: default normal-mode `Y` -> `sync_pr` (lowercase `y` remains
+  reserved for future clipboard copy); auto-sync right after selecting a PR
+  scope and on startup restore of a saved PR scope; `[forge] sync_interval = 0`
+  seconds (default 0 disables periodic sync; malformed/negative -> 0).
+  Periodic sync only in PR scopes with a configured forge, no forge/grammar job
+  running/queued, and no modal open; deferred until idle; deadline measured
+  from the last completion, manual `Y` resets it, busy auto requests defer,
+  and periodic sync without changes skips status churn while errors are shown.
+- Data/rendering: synced replies persist on roots (`Comment.remote_replies`
+  additive default `[]`, `remote_collapsed`) so state is the single source of
+  truth (volatile `ui.forge_threads` removed); unanchored discussions go to
+  bottom `PR discussions`. Visual states: existing agent notes
+  (`[todo]`/`[ask]`; sealed agent notes grey), yellow local
   `[PR comment]`/`[PR comment · pending]`, and distinct synced discussion
-  boxes with new palette keys `discussion` (accent, default cyan ANSI 6) and
+  boxes with palette keys `discussion` (accent, default cyan ANSI 6) and
   `discussion_bg` (default 256-color 236). Root header shows author
-  (`▌ @alice · PR discussion · N replies`, `(you)` for mine); replies remain
+  (`@alice · PR discussion · N replies`, `(you)` for mine); replies are
   bulk-indented by `[ui] reply_indent` non-cumulatively with `— @bob` author
-  footers, Enter collapse, R reply, E edit own last. `T` toggles remote
-  discussion layer; local comments always visible. Keep existing thread
-  interaction/author-footer behavior.
-- See HANDOFF.md "Next task" for detailed implementation/test checklist.
+  footers, Enter collapse, R reply, E edit own last. `T` toggles the remote
+  discussion layer; local comments always visible. `R`/`E` refresh persisted
+  discussion state from the forge.
 
 ** Later — forge refinements and polish (stretch)
 
@@ -783,11 +821,12 @@ the forge. See §5 for details and remaining root-only/reply limitations.
   editable/deletable as drafts, skipped by =s= and counted in the status;
   manual re-anchoring landed with =A= (stale drafts only; sealed comments
   stay immutable).
-- *PR threads and forge comments*: Tangled CLI 0.1.0 has no inline or
+- *PR discussions and forge comments*: Tangled CLI 0.1.0 has no inline or
   threaded PR comments, no reviewer filter, and no review states; bldiff
   falls back to top-level comments/all open PRs. GitLab draft creation can
   leave unsubmitted drafts or duplicate notes on retry after a midway
-  failure.
+  failure. Synced roots/replies are persisted per session and reconciled by
+  `Y`/auto/periodic sync.
 - *Editing/deleting saved comments*: drafts edit with =Enter= and delete
   with =x=; sealed comments refuse edits but deleting one removes it from the
   active view and retires/removes it from an unposted submission; =C C= clears
@@ -802,9 +841,10 @@ the forge. See §5 for details and remaining root-only/reply limitations.
   optional =SemanticAnchor= defaulting to =.None= (omitted when empty),
   =Submission.session= / =Submission.retired=, and
   =Comment.submission_id= / =remote_id= / =remote_thread= / =remote_author= /
-  =remote_mine= all default to empty/zero/false so old branch state and
-  sealed submissions decode unchanged and remain quote-only. Future fields
-  should follow the same rule until a versioned migration is actually needed.
+  =remote_mine= / =remote_replies= / =remote_collapsed= all default to
+  empty/zero/false so old branch state and sealed submissions decode unchanged
+  and remain quote-only. Future fields should follow the same rule until a
+  versioned migration is actually needed.
 - *Grammar plugins*: native grammar plugins are optional and trusted-code;
   known names are pinned to tags in =grammar.blood= (blood pins branch main
   until it tags), local dirs need =tree-sitter.json= + parser files (missing
@@ -838,22 +878,21 @@ Built in Blood 0.0.25 alongside this document.
 
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab unless overridden, posts the next pending submission, advances that forge's cursor), =bldiff clear= (removes the whole =.git/bldiff= state tree, idempotent), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
-- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft, =A= re-anchor stale draft, =x= delete draft, =C C= clear scope state, =s= send, =S= submit to PR/MR, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
+- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =t= todo, =a= ask, =c= comment, =Enter= edit draft/toggle discussion, =A= re-anchor stale draft, =x= delete draft, =T= toggle PR discussions, =R= reply, =E= edit own PR comment, =C C= clear scope state, =s= send, =S= submit to PR/MR, =Y= sync PR comments, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then remote tracking branches; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. Picker and submit overlays share =FloatWindow= / =paint_float_window= (full four-sided border, title, bottom hints); every picker (scope, commit, branch, commands, keybinds, grammar install, forge) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit drafts / delete drafts, remove sealed comments from view (retiring unposted submission copies), and delete own synced PR comments on the forge, =A= re-anchors a stale draft to a live row/range, sealed edits are refused while consumed submissions stay immutable, and =C C= clears the active scope/session state (retiring its unposted submissions; other sessions/consumed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row; upward ranges place the composer at the bottom row.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
 - *Grammar plugins / CLI*: =bldiff grammar install <name|dir>=, =update [name...]=, =list=, =remove <name>=, =doctor=. =update= rebuilds installed grammars from current config source/path/ref, else current builtin pin, else recorded =meta.json= origin/repo/path/ref; local paths recompile working tree, branch refs pull latest, pinned tags rebuild same tag; failed compile keeps old plugin/meta. Known names: typescript (typescript+tsx), javascript, python, rust, go, c, cpp, blood, yaml, toml, json, jsonc, makefile (make), html, css, markdown, org, bash, zsh, fish, lua; local dirs need =tree-sitter.json= or legacy =package.json= metadata + parser files, and source-only dirs with =grammar.js= auto-run =tree-sitter generate= in a temp copy when the CLI is available. Configured =[treesitter]= (=enabled= default true, =auto_install=, =auto_update= default =[]= off / ="all_installed"= / list, =ask_install= default false, =git=/=tree_sitter=/=cc=/=cxx= paths) and =[grammars.<name>]= (=source= repo URL or local path, =path= inside source, =ref=, =types=). Installed under =$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= / =~/.local/share/bldiff/grammars= with =plugin.so|dylib= + =meta.json=. A vendored tree-sitter v0.27.1 runtime + =ffi/ts_shim.c= is linked into bldiff; plugins are only parser/scanner shared libs, and loaded plugin handles are cached by path/symbol + file stamp so repeated parses avoid =dlopen= while updated plugins reload. =load_review_with= enriches =FileContext= definitions from matching extension/file-type; =enabled=false= skips it. Missing cache/plugin/symbol/ABI/parse error or unsupported extension silently falls back to the built-in scanner/quote path. Code grammars (including cpp/bash/zsh/fish/lua) contribute function/class definitions; config/markup grammars parse successfully but currently mostly yield no definitions (quote-only anchors) until section/key mappings are added. Auto-update (configured installed names or all installed) runs before auto-install in a background startup job shown with the TUI spinner; ask-install shows a yes/no picker for configured missing grammars when a review file needs them (suppressed while a grammar job is running). Install/compile failures return readable CLI errors and =doctor= reports missing configured =cc=/=git=/=tree-sitter=; TUI needs none of them at runtime.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
 - *Forge sinks*: =bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab, unless =--state= given), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=. Only =[comment]= entries are posted; =[todo]=/=[ask]= are filtered with warnings. Comments whose file is not in the PR/MR changed-file list (fetched best-effort via =gh pr view --json files= / =glab api .../diffs=) are dropped with warnings; if only discarded comments remain for a plain comment review, posting is skipped while the cursor still advances. The TUI =S= / submit commands run preflight (=bldiff submit-plan=) and posting (=bldiff submit --state ... [--body]=) as background children with footer spinners; the JSON plan opens the master-stack floating widget (Summary left, Review state radio top right, Review comment composer bottom right; Tab focus Summary -> Review state -> Review comment; Ctrl-s confirmation popup) and then uses =post_prepared_submission=.
-- *PR scopes and threads*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. The chosen scope (and PR metadata) is saved per branch in =views/<branch-key>.json= and restored on startup, including the PR header/status; state is per scope/PR session under =sessions/<branch-key>/<session-key>.json= (default uncommitted remains =branches/<branch-key>.json=), with legacy branch state adopted by the first non-default session before a view exists. =T= loads the selected/current PR's threads for GitHub/GitLab/Tangled (thread boxes show author footers and =[ui] reply_indent= bulk-indented replies; =Enter= collapses; =R= replies; =E= edits own last comment).
-- *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette, =[ui]=, =[treesitter]= options, all builtin =[grammars.<name>]= sources, and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()=, every binding in =default_keybind_specs()=, and every builtin grammar name.
+- *PR scopes and discussions*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. The chosen scope (and PR metadata) is saved per branch in =views/<branch-key>.json= and restored on startup, including the PR header/status; state is per scope/PR session under =sessions/<branch-key>/<session-key>.json= (default uncommitted remains =branches/<branch-key>.json=), with legacy branch state adopted by the first non-default session before a view exists. Synced PR discussions persist roots + =remote_replies= in session state (no volatile thread list); =Y= syncs (`sync_pr`, also auto after selecting/restoring a PR scope with a configured forge and periodically per =[forge] sync_interval= when idle), =T= toggles the remote discussion layer while local comments stay visible (discussions default visible unless hidden with =T= in this session), =Enter= collapses, =R= replies, =E= edits own last comment, and unanchored discussions live in a bottom =PR discussions= section.
+- *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette (including =discussion=/=discussion_bg=), =[ui]=, =[forge] sync_interval=, =[treesitter]= options, all builtin =[grammars.<name>]= sources, and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()=, every binding in =default_keybind_specs()=, and every builtin grammar name.
 
 ** Known gaps (not yet done)
 
-- *Clear-all-state follow-up*: `bldiff clear` removes `.git/bldiff` from the CLI; add a TUI palette command (with confirmation) and make a running TUI handle full-state deletion gracefully (reset/reload comments, threads, submit flow, saved view/session, forge/origin indicator, including external clears).
-- *PR sync*: reconciles root PR/MR comments (import/map/update/delete and pending retirement); replies stay in the T= thread view, Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` still cover reply/edit workflows.
+- *Clear-all-state follow-up*: `bldiff clear` removes `.git/bldiff` from the CLI; add a TUI palette command (with confirmation) and make a running TUI handle full-state deletion gracefully (reset/reload comments, discussions, submit flow, saved view/session, forge/origin indicator, including external clears).
+- *PR sync*: reconciles root/reply PR/MR discussions (import/map/update/delete and pending retirement) into persisted session state with `Y`/auto/`[forge] sync_interval`; Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` cover visibility/reply/edit workflows. Future lowercase `y` clipboard copy on line/range remains open.
 - *Range selection across hunk boundaries (bug)*: `selection_target` currently checks same file only, so visual ranges can cross hunks/headers; fix with upcoming hunk expansion/unfolding design (must decouple `]h`/`[h` navigation if needed). See §13.
-- *Planned next UX*: `Y` sync keybind + auto-sync/`[forge] sync_interval`, distinct discussion/author styling with persisted replies/thread display (`T` toggle); future lowercase `y` clipboard copy on line/range. See §9/§13 and HANDOFF.md.
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + parser files (source-only grammar checkouts with =grammar.js= auto-generate via the =tree-sitter= CLI when present in a temp copy, else need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
 - Sealed comments cannot be edited; deleting one removes it from the active state view while sealed submission files remain immutable (no retraction path for already-posted/sent submissions).
@@ -886,6 +925,13 @@ Built in Blood 0.0.25 alongside this document.
   partially scrolled out of view at the top; with treesitter, breadcrumbs or
   a sticky context line (nvim-treesitter-context style). Make the header pop
   out more (how is open).
+- *Async remote actions audit*: most forge operations already run as
+  background `bldiff` child jobs (preflight/send, sync, reply/edit, grammar
+  work), but PR listing (`list_pull_requests`, Tangled login lookup),
+  current-PR resolution when manual sync has no selected PR
+  (`current_pull_request`), and deleting an own synced comment
+  (`delete_forge_comment`) still block the TUI thread. Explore one shared
+  pending-forge-action pattern with spinner/status and reload after refresh.
 - *LSP, read-only*: goto-definition and displaying docs; one of the last
   things to explore.
 
@@ -903,19 +949,22 @@ Built in Blood 0.0.25 alongside this document.
   configurable color key or default keybind is missing, so the example
   cannot drift from the schema.
 - *Format*: a TOML subset today — =[colors]= (=key = "value"=), =[keys]=
-  (="sequence" = ["command", ...]=), =[ui]= (=reply_indent = N=),
-  =[treesitter]= (=enabled=, =auto_install=, =auto_update=, =ask_install=,
-  =git=, =tree_sitter=, =cc=, =cxx=), and =[grammars.<name>]= (=source=,
-  =path=, =ref=, =types=) tables (=#= comments allowed). Unknown sections
-  and keys are ignored so the file can grow.
+  (="sequence" = ["command", ...]=), =[ui]= (=reply_indent = N=), =[forge]=
+  (=sync_interval = N=), =[treesitter]= (=enabled=, =auto_install=,
+  =auto_update=, =ask_install=, =git=, =tree_sitter=, =cc=, =cxx=), and
+  =[grammars.<name>]= (=source=, =path=, =ref=, =types=) tables (=#= comments
+  allowed). Unknown sections and keys are ignored so the file can grow.
 - *Values*: hex ="#RRGGBB"=, ANSI names =black red green yellow blue magenta
   cyan white= and =bright-*= variants (=grey=/=gray= = =bright-black=),
   ="default"=, or an index string ("0"–"15" ANSI, "16"–"255" palette).
 - *Color keys*: =fg muted file hunk add del todo ask comment editing sent
   panel_bg panel_border range_bg comment_bg comment_selected_bg
-  comment_selected_border cursor_bg=.
-- *UI keys*: =[ui] reply_indent = 4= — spaces the bulk of PR-thread replies
-  is indented under the first comment.
+  comment_selected_border cursor_bg discussion discussion_bg=.
+- *UI keys*: =[ui] reply_indent = 4= — spaces the bulk of PR-discussion
+  replies is indented under the root comment.
+- *Forge keys*: =[forge] sync_interval = 0= — seconds between periodic PR
+  discussion syncs while an idle PR scope with a configured forge is active
+  (0 disables; malformed/negative fall back to 0).
 - *Treesitter keys*: =[treesitter]= — =enabled= (bool, default =true=),
   =auto_install= (array of grammar names, default =[]=), =auto_update=
   (=[]= default off, or ="all_installed"= string, or array of grammar names),
@@ -938,15 +987,21 @@ cursor_bg = "#3c3836"
 add = "#a9b665"
 todo = "#ea6962"
 comment = "#d8a657"
+discussion = "#7daea3"
+discussion_bg = "#262626"
 
 [ui]
 reply_indent = 4
+
+[forge]
+sync_interval = 0
 
 [keys]
 "z" = ["center"]
 "] f" = ["next_file", "center"]
 "c" = ["new_comment"]
 "T" = ["toggle_threads"]
+"Y" = ["sync_pr"]
 #+end_src
 
 The complete file is =example-config/bldiff.toml=.

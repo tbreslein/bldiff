@@ -703,12 +703,42 @@ pub struct SyncResult {
     pub removed: u64,
 }
 
-/// Reconciles local comments with fetched forge threads: maps matching sealed comments by
-/// location/body, imports new PR comments, updates edited remote bodies, and removes local
-/// synced comments whose remote counterpart disappeared.
+fn norm_forge_body(s: str) -> str { s.trim().clone() }
+
+/// A pending local PR comment can be reconciled with a remote thread even when
+/// the line/range differs (e.g. a context line reported by GitLab). Prefer a
+/// same-file match; cross-file matches require the thread to be ours.
+fn pending_matches_thread(c: Comment, th: ForgeThread, root_body: str, root_mine: bool) -> bool {
+    if c.remote_id.len() > 0u64 || !(c.kind is Kind.Comment) || !c.sealed { return false }
+    if norm_forge_body(c.body.clone()) != norm_forge_body(root_body) { return false }
+    if th.file.len() == 0u64 || c.file == th.file { return true }
+    root_mine
+}
+
+fn pending_thread_rank(c: Comment, th: ForgeThread) -> u64 {
+    let score: u64 = 0u64
+    if th.file.len() > 0u64 && c.file != th.file {
+        score += 1_000_000u64
+    } else if th.file.len() > 0u64 {
+        if c.side != th.side { score += 100_000u64 }
+        let line: u64 = if th.end_line > 0u64 { th.end_line } else { th.start_line }
+        let d_end: u64 = if c.end_line >= line { c.end_line - line } else { line - c.end_line }
+        let t_start: u64 = if th.start_line > 0u64 { th.start_line } else { line }
+        let d_start: u64 = if c.start_line >= t_start { c.start_line - t_start } else { t_start - c.start_line }
+        score += d_end * 10u64 + d_start
+    }
+    score
+}
+
+/// Reconciles local comments with fetched forge threads: maps synced roots by remote id,
+/// merges pending local PR comments into their incoming threads (incoming location/body/root
+/// overrides local, including removing duplicate pending copies), imports new PR comments,
+/// updates edited remote bodies/replies, and removes local synced comments whose remote
+/// counterpart disappeared.
 pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<ForgeThread>) -> SyncResult {
     let _ = forge
     let local: Vec<Comment> = state.comments.clone()
+    let dropped: Map<u64, bool> = Map.new<u64, bool>()
     let remote_ids: Map<str, bool> = Map.new<str, bool>()
     for th in threads.clone() {
         if th.comments.len() > 0u64 { remote_ids.insert(th.comments[0].id.clone(), true) }
@@ -720,42 +750,103 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
         if th.comments.len() == 0u64 { continue }
         let root = th.comments[0].clone()
         if root.id.len() == 0u64 { continue }
+        let replies: Vec<RemoteReply> = []
+        for ci in 1..th.comments.len() {
+            let rc = th.comments[ci]
+            replies.push(RemoteReply {
+                id: rc.id.clone(),
+                author: rc.author.clone(),
+                body: rc.body.clone(),
+                mine: rc.mine,
+            })
+        }
         let found: u64 = NO_ROW
         for j in 0..local.len() {
             if local[j].remote_id.len() > 0u64 && local[j].remote_id == root.id { found = j; break }
         }
-        if found == NO_ROW && root.mine {
+        if found == NO_ROW {
+            let best_idx: u64 = NO_ROW
+            let best_score: u64 = std.u64.MAX
             for j in 0..local.len() {
-                let c = local[j]
-                if c.remote_id.len() == 0u64 && c.kind is Kind.Comment && c.sealed
-                    && c.file == th.file && c.side == th.side
-                    && c.end_line == th.end_line
-                    && (th.start_line == th.end_line || c.start_line == th.start_line)
-                    && c.body == root.body {
-                    found = j
-                    break
+                if dropped.contains(j) { continue }
+                if pending_matches_thread(local[j], th.clone(), root.body.clone(), root.mine) {
+                    let score = pending_thread_rank(local[j], th.clone())
+                    if best_idx == NO_ROW || score < best_score {
+                        best_idx = j
+                        best_score = score
+                    }
                 }
             }
+            found = best_idx
         }
         if found != NO_ROW {
             let old = local[found].clone()
+            let new_file: str = if th.file.len() > 0u64 {
+                th.file.clone()
+            } else if old.file.len() > 0u64 {
+                old.file.clone()
+            } else {
+                "(PR)".clone()
+            }
+            let has_lines: bool = th.file.len() > 0u64 && (th.start_line > 0u64 || th.end_line > 0u64)
+            let new_side: Side = if has_lines { th.side } else { old.side }
+            let new_end: u64 = if has_lines {
+                if th.end_line > 0u64 { th.end_line } else { th.start_line }
+            } else if old.end_line > 0u64 {
+                old.end_line
+            } else {
+                1u64
+            }
+            let new_start: u64 = if has_lines {
+                if th.start_line > 0u64 { th.start_line } else { new_end }
+            } else if old.start_line > 0u64 {
+                old.start_line
+            } else {
+                new_end
+            }
+            let loc_changed: bool = old.file != new_file || old.side != new_side
+                || old.start_line != new_start || old.end_line != new_end
             let changed: bool = old.body != root.body || old.remote_id != root.id
                 || old.remote_thread != th.id || old.remote_author != root.author
-                || old.remote_mine != root.mine
+                || old.remote_mine != root.mine || old.remote_replies != replies || loc_changed
             if changed {
+                let quote: Vec<str> = if loc_changed { [] } else { old.quote.clone() }
+                let anchor: Option<SemanticAnchor> = if loc_changed { .None } else { old.anchor.clone() }
                 local[found] = Comment {
+                    file: new_file,
+                    side: new_side,
+                    start_line: new_start,
+                    end_line: new_end,
                     body: root.body.clone(),
+                    quote,
+                    anchor,
                     remote_id: root.id.clone(),
                     remote_thread: th.id.clone(),
                     remote_author: root.author.clone(),
                     remote_mine: root.mine,
+                    remote_replies: replies.clone(),
                     ..old
                 }
-                updated += 1u64
             }
+            // Merge/drop any remaining pending copies (e.g. from an older sync that imported
+            // the remote root separately before mine/login metadata was available).
+            let absorbed: bool = false
+            for j in 0..local.len() {
+                if j == found || dropped.contains(j) { continue }
+                let c = local[j]
+                if pending_matches_thread(c.clone(), th.clone(), root.body.clone(), root.mine) {
+                    dropped.insert(j, true)
+                    absorbed = true
+                    let kept = local[found].clone()
+                    if kept.submission_id == 0u64 && c.submission_id > 0u64 {
+                        local[found] = Comment { submission_id: c.submission_id, ..kept }
+                    }
+                }
+            }
+            if changed || absorbed { updated += 1u64 }
         } else {
             let file: str = if th.file.len() > 0u64 { th.file.clone() } else { "(PR)".clone() }
-            let line: u64 = if th.end_line > 0u64 { th.end_line } else { 1u64 }
+            let line: u64 = if th.end_line > 0u64 { th.end_line } else if th.start_line > 0u64 { th.start_line } else { 1u64 }
             let start: u64 = if th.start_line > 0u64 { th.start_line } else { line }
             local.push(Comment {
                 id: next_id,
@@ -773,6 +864,8 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
                 remote_thread: th.id.clone(),
                 remote_author: root.author.clone(),
                 remote_mine: root.mine,
+                remote_replies: replies,
+                remote_collapsed: false,
             })
             next_id += 1u64
             added += 1u64
@@ -780,7 +873,9 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
     }
     let kept: Vec<Comment> = []
     let removed: u64 = 0u64
-    for c in local {
+    for i in 0..local.len() {
+        if dropped.contains(i) { continue }
+        let c = local[i]
         if c.remote_id.len() > 0u64 && !remote_ids.contains(c.remote_id.clone()) {
             removed += 1u64
         } else {
@@ -843,11 +938,24 @@ struct GhCommentJson {
 }
 
 @derive(std.Json)
+struct GlLinePosJson {
+    old_line: Option<u64> = .None
+    new_line: Option<u64> = .None
+}
+
+@derive(std.Json)
+struct GlLineRangeJson {
+    start: Option<GlLinePosJson> = .None
+    end: Option<GlLinePosJson> = .None
+}
+
+@derive(std.Json)
 struct GlPosJson {
     new_path: str = ""
     old_path: str = ""
-    new_line: Option<u64>
-    old_line: Option<u64>
+    new_line: Option<u64> = .None
+    old_line: Option<u64> = .None
+    line_range: Option<GlLineRangeJson> = .None
 }
 
 @derive(std.Json)
@@ -1015,6 +1123,58 @@ pub fn parse_gh_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
     .Some(out)
 }
 
+fn line_pos_new(p: GlLinePosJson) -> u64 {
+    match p.new_line { .Some(n) => n, .None => 0u64 }
+}
+
+fn line_pos_old(p: GlLinePosJson) -> u64 {
+    match p.old_line { .Some(n) => n, .None => 0u64 }
+}
+
+fn gl_line_range_span(lr: GlLineRangeJson) -> (Side, u64, u64) {
+    let .Some(s) = lr.start else { return (Side.New, 0u64, 0u64) }
+    let .Some(e) = lr.end else { return (Side.New, 0u64, 0u64) }
+    let sn: u64 = line_pos_new(s.clone())
+    let en: u64 = line_pos_new(e.clone())
+    if sn > 0u64 && en > 0u64 {
+        let lo: u64 = if sn <= en { sn } else { en }
+        let hi: u64 = if sn <= en { en } else { sn }
+        return (Side.New, lo, hi)
+    }
+    let so: u64 = line_pos_old(s.clone())
+    let eo: u64 = line_pos_old(e.clone())
+    if so > 0u64 && eo > 0u64 {
+        let lo: u64 = if so <= eo { so } else { eo }
+        let hi: u64 = if so <= eo { eo } else { so }
+        return (Side.Old, lo, hi)
+    }
+    if sn > 0u64 { return (Side.New, sn, sn) }
+    if so > 0u64 { return (Side.Old, so, so) }
+    if en > 0u64 { return (Side.New, en, en) }
+    if eo > 0u64 { return (Side.Old, eo, eo) }
+    (Side.New, 0u64, 0u64)
+}
+
+fn gl_note_location(pos: GlPosJson) -> (str, Side, u64, u64) {
+    let file: str = if pos.new_path.len() > 0u64 { pos.new_path.clone() } else { pos.old_path.clone() }
+    match pos.line_range {
+        .Some(lr) => {
+            let (side, start_line, end_line) = gl_line_range_span(lr)
+            if end_line > 0u64 { return (file, side, start_line, end_line) }
+        },
+        .None => (),
+    }
+    match pos.new_line {
+        .Some(ln) => if ln > 0u64 { return (file, Side.New, ln, ln) },
+        .None => (),
+    }
+    match pos.old_line {
+        .Some(ln) => if ln > 0u64 { return (file, Side.Old, ln, ln) },
+        .None => (),
+    }
+    (file, Side.New, 0u64, 0u64)
+}
+
 pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
     let rows: Vec<GlDiscussionJson> = decode_json_one_or_many<GlDiscussionJson>(text) ?? return .None
     let out: Vec<ForgeThread> = []
@@ -1022,7 +1182,8 @@ pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
         let comments: Vec<ForgeComment> = []
         let file = ""
         let side: Side = Side.New
-        let line: u64 = 0u64
+        let start_line: u64 = 0u64
+        let end_line: u64 = 0u64
         for n in d.notes {
             if n.system { continue }
             let author: str = match n.author { .Some(u) => u.username.clone(), .None => "".clone() }
@@ -1030,16 +1191,9 @@ pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
             if comments.len() == 0u64 {
                 match n.position {
                     .Some(pos) => {
-                        if pos.new_path.len() > 0u64 || pos.old_path.len() > 0u64 {
-                            file = if pos.new_path.len() > 0u64 { pos.new_path.clone() } else { pos.old_path.clone() }
-                        }
-                        match pos.new_line {
-                            .Some(ln) => { side = Side.New; line = ln },
-                            .None => match pos.old_line {
-                                .Some(ln) => { side = Side.Old; line = ln },
-                                .None => (),
-                            },
-                        }
+                        let (f, sd, sl, el) = gl_note_location(pos)
+                        if f.len() > 0u64 { file = f }
+                        if el > 0u64 { side = sd; start_line = sl; end_line = el }
                     },
                     .None => (),
                 }
@@ -1049,7 +1203,7 @@ pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
         if comments.len() == 0u64 { continue }
         let tid: str = if d.id.len() > 0u64 { d.id.clone() } else { comments[0].id.clone() }
         out.push(ForgeThread {
-            id: tid, file: file.clone(), side, start_line: line, end_line: line,
+            id: tid, file: file.clone(), side, start_line, end_line,
             collapsed: false, comments,
         })
     }
@@ -1132,15 +1286,37 @@ fn decode_json_one_or_many<T: std.Json>(text: str) -> Option<Vec<T>> {
     .Some(out)
 }
 
+fn parse_gh_login_json(text: str) -> str {
+    let u: GhLoginJson = try { std.json.decode<GhLoginJson>(text)? } catch { _ => return "".clone() }
+    u.login.trim().clone()
+}
+
+fn parse_gl_login_json(text: str) -> str {
+    let u: GlUserJson = try { std.json.decode<GlUserJson>(text)? } catch { _ => return "".clone() }
+    u.username.trim().clone()
+}
+
 fn current_login(forge: Forge, root: str) -> str needs { std.sys.Process } {
     match forge {
         Forge.GitHub => {
             let r = run_tool(root, ["gh", "api", "user", "--jq", ".login"])
-            if r.ok { r.stdout.trim().clone() } else { "".clone() }
+            if r.ok {
+                let login: str = r.stdout.trim().clone()
+                if login.len() > 0u64 { return login }
+            }
+            let r2 = run_tool(root, ["gh", "api", "user"])
+            if r2.ok { return parse_gh_login_json(r2.stdout) }
+            "".clone()
         },
         Forge.GitLab => {
-            let r = run_tool(root, ["glab", "api", "user", "--jq", ".username"])
-            if r.ok { r.stdout.trim().clone() } else { "".clone() }
+            // glab api has no --jq flag in older releases; parse the JSON ourselves.
+            let r = run_tool(root, ["glab", "api", "user"])
+            if r.ok {
+                let login: str = parse_gl_login_json(r.stdout.clone())
+                if login.len() > 0u64 { return login }
+            }
+            let r2 = run_tool(root, ["glab", "api", "user", "--jq", ".username"])
+            if r2.ok { r2.stdout.trim().clone() } else { "".clone() }
         },
         Forge.Tangled => {
             let r = run_tool(root, ["tangled", "auth", "status", "--template", "json"])

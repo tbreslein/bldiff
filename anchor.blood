@@ -724,19 +724,26 @@ pub fn relocate_semantic(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
         .None => return .None,
     }
     let fp = rv.files[fi]
+    let start_row: Option<u64> = .None
+    let end_row: Option<u64> = .None
     let i = fp.row_start
     while i < fp.row_end {
         match rv.rows[i].anchor() {
             .Some((s, ln)) => {
-                if s == c.side && ln == new_start {
-                    return .Some((i, new_start, new_end))
-                }
+                if s == c.side && ln == new_start { start_row = .Some(i) }
+                if s == c.side && ln == new_end { end_row = .Some(i) }
             },
             .None => (),
         }
         i += 1u64
     }
-    .None
+    match start_row {
+        .Some(sr) => match end_row {
+            .Some(er) => .Some((er, new_start, new_end)),
+            .None => .Some((sr, new_start, new_end)),
+        },
+        .None => .None,
+    }
 }
 
 /// Index of the file patch for `file` in `rv`, if present.

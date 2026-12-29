@@ -516,9 +516,10 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
                 }
                 let end_ln: u64 = start_ln + span
                 let end_ok: bool = c.quote.len() == 1u64
+                let end_row: u64 = i
                 if c.quote.len() > 1u64 {
                     let expected: u64 = start_ln + span
-                    let best_end: Option<(u64, u64)> = .None // distance, line
+                    let best_end: Option<(u64, u64, u64)> = .None // distance, row, line
                     let j = i + 1u64
                     while j < fp.row_end {
                         let rj = rv.rows[j]
@@ -527,11 +528,11 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
                                 if ln > start_ln && rj.text == last {
                                     let dist: u64 = if ln >= expected { ln - expected } else { expected - ln }
                                     let better: bool = match best_end {
-                                        .Some((bd, _)) => dist < bd,
+                                        .Some((bd, _, _)) => dist < bd,
                                         .None => true,
                                     }
                                     if better {
-                                        best_end = .Some((dist, ln))
+                                        best_end = .Some((dist, j, ln))
                                         if dist == 0u64 { break }
                                     }
                                 }
@@ -541,16 +542,17 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
                         j += 1u64
                     }
                     match best_end {
-                        .Some((_, found)) => {
+                        .Some((_, found_row, found)) => {
                             end_ln = found
+                            end_row = found_row
                             end_ok = true
                         },
                         .None => (),
                     }
                 }
                 if end_ok {
-                    if start_dist == 0u64 { return .Some((i, start_ln, end_ln)) }
-                    best = .Some((start_dist, i, start_ln, end_ln))
+                    if start_dist == 0u64 { return .Some((end_row, start_ln, end_ln)) }
+                    best = .Some((start_dist, end_row, start_ln, end_ln))
                 }
             },
             _ => (),

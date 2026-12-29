@@ -8,10 +8,14 @@ pub struct ConfigFile {
     pub keybinds: Vec<KeyBindSpec>
     pub reply_indent: u64
     pub grammar: GrammarSettings
+    pub sync_interval: u64 = 0u64
 }
 
 pub fn default_config() -> ConfigFile {
-    ConfigFile { palette: default_palette(), keybinds: [], reply_indent: 4u64, grammar: default_grammar_settings() }
+    ConfigFile {
+        palette: default_palette(), keybinds: [], reply_indent: 4u64,
+        grammar: default_grammar_settings(), sync_interval: 0u64,
+    }
 }
 
 /// Repo-local `bldiff.toml`, else `$XDG_CONFIG_HOME/bldiff/config.toml`, else
@@ -42,6 +46,7 @@ pub fn color_keys() -> Vec<str> {
         "fg", "muted", "file", "hunk", "add", "del", "todo", "ask", "comment", "editing", "sent",
         "panel_bg", "panel_border", "range_bg", "comment_bg",
         "comment_selected_bg", "comment_selected_border", "cursor_bg",
+        "discussion", "discussion_bg",
     ]
 }
 
@@ -52,7 +57,8 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
         palette: apply_palette_text(default_palette(), text.clone()),
         keybinds: parse_keybind_specs(text.clone()),
         reply_indent: parse_reply_indent(text.clone()),
-        grammar: parse_grammar_settings(text),
+        grammar: parse_grammar_settings(text.clone()),
+        sync_interval: parse_sync_interval(text),
     })
 }
 
@@ -186,6 +192,8 @@ pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette
         "comment_selected_bg" => pal.comment_selected_bg = color,
         "comment_selected_border" => pal.comment_selected_border = color,
         "cursor_bg" => pal.cursor_bg = color,
+        "discussion" => pal.discussion = color,
+        "discussion_bg" => pal.discussion_bg = color,
         _ => (),
     }
     pal
@@ -244,6 +252,18 @@ pub fn parse_reply_indent(text: str) -> u64 {
         }
     }
     4u64
+}
+
+/// Reads `[forge] sync_interval = N` seconds; 0 when absent, malformed, or negative.
+pub fn parse_sync_interval(text: str) -> u64 {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "forge" { continue }
+        if unquote(line.key.clone()) != "sync_interval" { continue }
+        let val: str = unquote(line.value.trim().clone())
+        let parsed: Option<u64> = try { .Some(std.num.parse_u64(val)?) } catch { _ => .None }
+        return parsed ?? 0u64
+    }
+    0u64
 }
 
 fn parse_bool_value(raw: str) -> Option<bool> {

@@ -277,7 +277,6 @@ fn request_show(mut ui: Ui, arg: str) -> str {
         .Some(r) => {
             ui.cursor = r
             ui.cursor_comment = .None
-            ui.cursor_thread = .None
             ui.visual = .None
             ui.reanchor = .None
             ui.pending_keys.clear()
@@ -298,7 +297,6 @@ fn request_next(mut ui: Ui) -> str {
         if ui.review.rows[i].kind is .FileHeader {
             ui.cursor = i
             ui.cursor_comment = .None
-            ui.cursor_thread = .None
             ui.visual = .None
             ui.reanchor = .None
             ui.pending_keys.clear()
@@ -313,7 +311,6 @@ fn request_next(mut ui: Ui) -> str {
         if ui.review.rows[j].kind is .FileHeader {
             ui.cursor = j
             ui.cursor_comment = .None
-            ui.cursor_thread = .None
             ui.visual = .None
             ui.reanchor = .None
             ui.pending_keys.clear()
@@ -511,6 +508,104 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         }
         write_out("${std.json.encode(SyncPayload { threads: res.items })}\n")
         return 0
+    }
+    if verb == "forge-reply" || verb == "forge-edit" {
+        let is_reply: bool = verb == "forge-reply"
+        let chosen_opt: Option<Forge> = .None
+        let pr_id: str = "".clone()
+        let thread_id: str = "".clone()
+        let root_id: str = "".clone()
+        let comment_id: str = "".clone()
+        let body: str = "".clone()
+        let i = 1u64
+        while i < args.len() {
+            let a: str = args[i].clone()
+            match a.clone() {
+                "--gh" => { chosen_opt = .Some(Forge.GitHub); i += 1u64 },
+                "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
+                "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
+                "--pr-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --pr-id needs a value"); return 2 }
+                    pr_id = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                "--thread-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --thread-id needs a value"); return 2 }
+                    thread_id = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                "--root-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --root-id needs a value"); return 2 }
+                    root_id = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                "--comment-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --comment-id needs a value"); return 2 }
+                    comment_id = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                "--body" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --body needs a value"); return 2 }
+                    body = args[i + 1u64].clone()
+                    i += 2u64
+                },
+                _ => {
+                    eprint("bldiff: forge-reply/forge-edit got an unknown argument")
+                    return 2
+                },
+            }
+        }
+        let .Some(f) = chosen_opt else {
+            eprint("bldiff: forge-reply/forge-edit needs --gh, --glab, or --tangled")
+            return 2
+        }
+        if pr_id.len() == 0u64 {
+            eprint("bldiff: forge-reply/forge-edit needs --pr-id")
+            return 2
+        }
+        let pr = PullRequest {
+            id: pr_id,
+            title: "".clone(),
+            source: "".clone(),
+            target: "".clone(),
+            author: "".clone(),
+        }
+        let err: Option<str> = if is_reply {
+            let thread = ForgeThread {
+                id: thread_id,
+                file: "".clone(),
+                side: Side.New,
+                start_line: 0u64,
+                end_line: 0u64,
+                collapsed: false,
+                comments: [ForgeComment {
+                    id: root_id,
+                    author: "".clone(),
+                    body: "".clone(),
+                    mine: false,
+                }],
+            }
+            reply_forge_thread(f, root.clone(), pr, thread, body)
+        } else {
+            if comment_id.len() == 0u64 {
+                eprint("bldiff: forge-edit needs --comment-id")
+                return 2
+            }
+            let target = ForgeComment {
+                id: comment_id,
+                author: "".clone(),
+                body: "".clone(),
+                mine: false,
+            }
+            edit_forge_comment(f, root, pr, target, body)
+        }
+        match err {
+            .Some(e) => {
+                eprint("bldiff: ${e}")
+                return 1
+            },
+            .None => return 0,
+        }
     }
     if verb == "submit" {
         let chosen: Option<Forge> = .None
@@ -754,6 +849,28 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
             std.sys.arg(mut cmd, "--pr-id".clone())
             std.sys.arg(mut cmd, job.pr_id.clone())
         },
+        ForgeJobKind.Reply => {
+            std.sys.arg(mut cmd, "forge-reply".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--pr-id".clone())
+            std.sys.arg(mut cmd, job.pr_id.clone())
+            std.sys.arg(mut cmd, "--thread-id".clone())
+            std.sys.arg(mut cmd, job.thread_id.clone())
+            std.sys.arg(mut cmd, "--root-id".clone())
+            std.sys.arg(mut cmd, job.root_id.clone())
+            std.sys.arg(mut cmd, "--body".clone())
+            std.sys.arg(mut cmd, job.body.clone())
+        },
+        ForgeJobKind.Edit => {
+            std.sys.arg(mut cmd, "forge-edit".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--pr-id".clone())
+            std.sys.arg(mut cmd, job.pr_id.clone())
+            std.sys.arg(mut cmd, "--comment-id".clone())
+            std.sys.arg(mut cmd, job.comment_id.clone())
+            std.sys.arg(mut cmd, "--body".clone())
+            std.sys.arg(mut cmd, job.body.clone())
+        },
     }
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null,
@@ -827,10 +944,12 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let binds: Vec<KeyBindSpec> = loaded.keybinds
     let reply_indent: u64 = loaded.reply_indent
     let grammar: GrammarSettings = loaded.grammar
+    let sync_interval: u64 = loaded.sync_interval
     let cfg: tui.RunConfig = tui_config()
     let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar, true)
     ui.keymap = keymap_with(binds)
     ui.reply_indent = reply_indent
+    ui.sync_interval = sync_interval
     let listener: Option<std.os.Fd> = listen(git_dir)
     let buf: [u8; 512] = [0u8; 512]
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(16u64)
@@ -889,6 +1008,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                     }
                 }
             }
+            ui.now_ns = host.now()
             if ui.editor is .Some(_) {
                 suspend = true
                 break
@@ -929,6 +1049,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             }
             active_forge = poll_forge_child(mut ui, move next_forge)
             if had_forge || active_forge is .Some(_) || ui.forge_busy.len() > 0u64 { redraw = true }
+            if maybe_periodic_sync(mut ui) { redraw = true }
             // 2. Serve socket requests from the bldiff CLI.
             let served: bool = false
             if listener is .Some(lfd) {
