@@ -2508,3 +2508,452 @@ test "external clear-all is detected and resets the running TUI" {
         assert !check_external_clear(mut ui)
     }
 }
+
+test "visual ranges cannot cross hunk headers or fold markers" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,2 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "a", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "b", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Fold, text: "⋯ 4 lines hidden — + expand · O all", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -8,2 +8,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "c", old_no: 8u64, new_no: 8u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 7u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.visual = .Some(2u64)
+    ui.cursor = 3u64
+    let ok = selection_target(ui) ?? { assert false; AnchorTarget { row: 0u64, file: "".clone(), side: Side.New, start_line: 0u64, end_line: 0u64, quote: [] } }
+    assert ok.start_line == 1u64 && ok.end_line == 2u64 && ok.quote == ["a".clone(), "b".clone()]
+    // Crossing a fold marker, a hunk header, or starting on a header is rejected.
+    ui.cursor = 6u64
+    assert selection_target(ui) is .None
+    ui.cursor = 5u64
+    assert selection_target(ui) is .None
+    ui.visual = .Some(1u64)
+    ui.cursor = 3u64
+    assert selection_target(ui) is .None
+}
+
+test "hunk expand/collapse/expand-all commands and fold-skipping navigation" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-hunk-ui")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path, new_text)? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        assert ui.review.rows.len() == 22u64
+        let stops: Vec<Stop> = all_stops(ui)
+        for s in stops {
+            match s {
+                Stop.Row(r) => assert !(ui.review.rows[r].kind is RowKind.Fold),
+                _ => (),
+            }
+        }
+        // j from the last row of hunk 0 skips the fold marker and lands on hunk 1's header.
+        ui.cursor = 10u64
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 12u64 && ui.review.rows[ui.cursor].kind is RowKind.HunkHeader
+
+        // + expands hunk 0; cursor remains on the same hunk header.
+        let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h0
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded hunk context")
+        assert ui.review.rows.len() == 42u64
+        assert ui.review.rows[ui.cursor].kind is RowKind.HunkHeader
+        assert ui.review.rows[ui.cursor].text == "@@ -7,27 +7,27 @@"
+        // Cursor on a change line is preserved across collapse.
+        ui.cursor = 0u64
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is RowKind.Add && ui.review.rows[i].text == "line twenty" { ui.cursor = i }
+        }
+        let change_row: u64 = ui.cursor
+        assert ui.review.rows[change_row].kind is RowKind.Add
+        let _ = on_key(mut ui, '-', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("collapsed hunk context")
+        assert ui.review.rows.len() == 22u64
+        assert ui.review.rows[ui.cursor].kind is RowKind.Add && ui.review.rows[ui.cursor].text == "line twenty"
+        let _ = on_key(mut ui, '-', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("already at base context")
+
+        // O expands all hunks in the current file and removes fold markers.
+        let _ = on_key(mut ui, 'O', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded all hunks in a.txt")
+        for row in ui.review.rows { assert !(row.kind is RowKind.Fold) }
+        assert ui.review.rows.len() == 105u64
+
+        // File headers/outside-hunk rows refuse expansion with a status hint.
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("move to a hunk")
+    }
+}
+
+test "range selection constrains the cursor to its hunk and side" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,3 +1,3 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "a", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "old", old_no: 2u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "new", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "b", old_no: 3u64, new_no: 3u64, file_index: 0u64 },
+        Row { kind: RowKind.Fold, text: "⋯ 4 lines hidden — + expand · O all", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -8,1 +8,1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "c", old_no: 8u64, new_no: 8u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 9u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.cursor = 2u64
+    let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
+    assert ui.visual == .Some(2u64)
+    // New-side stops only (skip Del row 3), all within hunk 0.
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 4u64
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 5u64
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 5u64
+    // Prefix hunk jump cannot escape the selected hunk.
+    let _ = on_key(mut ui, ']', 0u8, terminal.KEY_PRESS)
+    let _ = on_key(mut ui, 'h', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 5u64
+    assert ui.status.contains("range selection stays within one hunk")
+    // top/bottom clamp to the hunk bounds.
+    let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 2u64
+    let _ = on_key(mut ui, 'G', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 5u64
+    // Exiting range mode restores normal navigation across the fold/hunks.
+    let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
+    assert ui.visual is .None
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 7u64
+    // A hunk header cannot start a range.
+    let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
+    assert ui.visual is .None
+    assert ui.status.contains("move to a diff line")
+    }
+}
+
+test "expand/collapse/expand-all are refused during an active visual range" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,2 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "a", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "b", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 4u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.visual = .Some(2u64)
+    ui.cursor = 3u64
+    expand_hunk_command(mut ui, HUNK_EXPAND_STEP)
+    assert ui.status.contains("finish range selection")
+    assert ui.visual is .Some(_)
+    collapse_hunk_command(mut ui, HUNK_EXPAND_STEP)
+    assert ui.status.contains("finish range selection")
+    expand_all_hunks_command(mut ui)
+    assert ui.status.contains("finish range selection")
+}
+
+test "collapse moves the cursor to the owning hunk header when context folds away" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-collapse-cursor")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path, new_text)? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+
+        // Expand hunk 0 and park the cursor on the first expanded context line above the change.
+        let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h0
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        let h0_expanded = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h0_expanded + 1u64
+        assert ui.review.rows[ui.cursor].kind is RowKind.Ctx
+
+        // Collapsing folds that context away; the cursor lands on the owning hunk header.
+        let _ = on_key(mut ui, '-', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("collapsed hunk context")
+        assert ui.review.rows[ui.cursor].kind is RowKind.HunkHeader
+        assert ui.cursor == (hunk_header_row(ui.review, 0u64, 0u64) ?? NO_ROW)
+
+        // j/k still navigate normally from the header (never onto a fold).
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor != (hunk_header_row(ui.review, 0u64, 0u64) ?? NO_ROW)
+        assert !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+    }
+}
+
+test "search never matches fold markers" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Fold, text: "⋯ 16 lines hidden — + expand · O all", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "alpha", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 3u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    // "hidden" and "expand" only appear in the fold marker text, which search must skip.
+    assert !row_matches(ui, 1u64, "hidden")
+    assert find_match_row(ui, "hidden", 0u64, true) is .None
+    assert find_match_row(ui, "expand", 0u64, true) is .None
+    assert find_match_row(ui, "lines", 0u64, true) is .None
+    // A real source line still matches.
+    assert find_match_row(ui, "alpha", 0u64, true) == .Some(2u64)
+}
+
+test "reload normalizes the cursor off a fold marker" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-reload-fold")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path, new_text)? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+
+        let fold_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is RowKind.Fold { fold_row = i }
+        }
+        assert fold_row != NO_ROW
+        ui.cursor = fold_row
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+    }
+}
+
+test "reloading with a stale selected comment never strands the cursor on a fold" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-stale-reload")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path, new_text)? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir.clone(), Scope.default(), default_palette())
+
+        // Persist a stale comment (its quote does not exist in the file), then park the cursor on
+        // the bottom fold with that stale comment selected.
+        let stale_state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment { id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 999u64, end_line: 999u64, kind: Kind.Todo, body: "stale".clone(), quote: ["gone line".clone()], sealed: false },
+            ],
+        }
+        let _ = try { save_state(git_dir.clone(), "main".clone(), stale_state)? } catch { _ => assert false }
+        let fold_row: u64 = NO_ROW
+        for i in 0..ui.review.rows.len() {
+            if ui.review.rows[i].kind is RowKind.Fold { fold_row = i }
+        }
+        assert fold_row != NO_ROW
+        ui.cursor = fold_row
+        ui.cursor_comment = .Some(0u64)
+        ui.comment_rows = [NO_ROW]
+
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.comment_rows.len() == 1u64 && ui.comment_rows[0] == NO_ROW
+        assert ui.cursor < ui.review.rows.len()
+        assert !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+    }
+}
+
+test "stale comment selection and edit/cancel never strand the cursor on a fold" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "a", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Fold, text: "⋯ 1 line hidden — + expand · O all", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows.len() }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment { id: 1u64, file: "a.txt", side: Side.New, start_line: 99u64, end_line: 99u64, kind: Kind.Todo, body: "stale draft", quote: ["gone"], sealed: false },
+            ],
+        }
+        let ui = make_test_ui(".", ".", rv, state, [NO_ROW])
+
+        // Selecting the stale comment keeps the cursor off the bottom fold row.
+        select_comment(mut ui, 0)
+        assert ui.cursor_comment is .Some(0u64)
+        assert ui.cursor < ui.review.rows.len() && !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+
+        // Editing the stale draft opens the composer and stays off the fold.
+        edit_selected_comment(mut ui)
+        assert ui.input is .Some(_)
+        assert ui.cursor < ui.review.rows.len() && !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+
+        // Esc cancels the edit without stranding the cursor on the fold.
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.input is .None
+        assert ui.cursor < ui.review.rows.len() && !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+
+        // j/k still navigate normally and never land on a fold.
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor < ui.review.rows.len() && !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor < ui.review.rows.len() && !(ui.review.rows[ui.cursor].kind is RowKind.Fold)
+    }
+}
+
+test "folded-line comment stays anchored through collapse and re-expansion" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-fold-comment")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 {
+                new_text.push("line twenty\n")
+            } else if i == 80u64 {
+                new_text.push("line eighty\n")
+            } else {
+                new_text.push("line ${i}\n")
+            }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path, new_text)? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+
+        // Expand hunk 0 and comment on the first expanded context line above the change.
+        let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        ui.cursor = h0
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        let h0x = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+        let ctx_row: u64 = h0x + 1u64
+        assert ui.review.rows[ctx_row].kind is RowKind.Ctx
+        ui.cursor = ctx_row
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        for c in "note".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
+        let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
+        assert ui.state.comments.len() == 1u64
+        assert ui.comment_rows[0] == ctx_row
+
+        // Collapsing folds the commented line, but the comment must not go stale/sendable-skip.
+        let _ = on_key(mut ui, '-', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("collapsed hunk context")
+        assert ui.comment_rows[0] != NO_ROW
+        assert ui.comment_rows[0] < ui.review.rows.len()
+        assert !(ui.review.rows[ui.comment_rows[0]].kind is RowKind.Fold)
+        assert !is_stale_comment(ui, 0u64)
+
+        // Re-expanding relocates the comment to the actual "line 7" row.
+        let _ = on_key(mut ui, '+', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded hunk context")
+        assert ui.comment_rows[0] != NO_ROW
+        assert ui.review.rows[ui.comment_rows[0]].kind is RowKind.Ctx
+        assert ui.review.rows[ui.comment_rows[0]].text == "line 7"
+    }
+}

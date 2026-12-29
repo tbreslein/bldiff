@@ -34,7 +34,10 @@ pub enum RowKind {
     Add
     Del
     Meta
+    Fold
 }
+
+pub const HUNK_EXPAND_STEP: u64 = 10u64;
 
 /// One display line of the diff, with the line numbers and file it belongs to.
 @derive(std.Eq, std.Show)
@@ -55,12 +58,30 @@ pub fn Row.anchor(c: Row) -> Option<(Side, u64)> {
     }
 }
 
+@derive(std.Eq, std.Show)
+pub struct DiffHunk {
+    pub old_start: u64 = 0u64
+    pub old_count: u64 = 0u64
+    pub new_start: u64 = 0u64
+    pub new_count: u64 = 0u64
+    /// Baseline context=3 rows (without a HunkHeader).
+    pub rows: Vec<Row> = []
+    /// Extra visible equal lines requested beyond baseline context on each side.
+    pub expand_above: u64 = 0u64
+    pub expand_below: u64 = 0u64
+}
+
 @derive(std.Show)
 pub struct FilePatch {
     pub path: str
     /// Half-open range of `Review.rows` owned by this file.
     pub row_start: u64
     pub row_end: u64
+    pub header_text: str = ""
+    pub hunks: Vec<DiffHunk> = []
+    pub old_lines: Vec<str> = []
+    pub new_lines: Vec<str> = []
+    pub binary: bool = false
 }
 
 pub struct Review {
@@ -103,10 +124,12 @@ pub struct BuiltPatch {
     pub changed: bool,
     pub old_lines: Vec<str> = [],
     pub new_lines: Vec<str> = [],
+    pub hunks: Vec<DiffHunk> = [],
 }
 
-/// Diffs two blobs into display rows (no file header). Pure: tests drive it without a repo.
-pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64) -> BuiltPatch {
+/// Diffs two blobs into hunks, snapshots and stats (no flat row projection). The production
+/// load path uses this and projects visible rows once in `rebuild_review_rows`.
+priv fn diff_file(old_data: [u8], new_data: [u8], file_index: u64, context: u64) -> BuiltPatch {
     let bd = git.diff.diff_blobs(old_data, new_data, context)
     if bd.is_binary {
         return BuiltPatch { rows: [], added: 0u64, deleted: 0u64, binary: true, changed: true }
@@ -116,22 +139,16 @@ pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64
     }
     let old_lines = split_lines(old_data)
     let new_lines = split_lines(new_data)
-    let rows: Vec<Row> = []
+    let hunks: Vec<DiffHunk> = []
     for h in bd.hunks {
-        rows.push(Row {
-            kind: RowKind.HunkHeader,
-            text: "@@ -${h.a_start},${h.a_count} +${h.b_start},${h.b_count} @@",
-            old_no: 0u64,
-            new_no: 0u64,
-            file_index,
-        })
+        let hunk_rows: Vec<Row> = []
         for e in h.edits {
             match e.op {
                 diff.EditOp.Equal => {
                     for k in 0..e.a_len {
                         let idx: u64 = e.b_start + k
                         if idx < new_lines.len() {
-                            rows.push(Row {
+                            hunk_rows.push(Row {
                                 kind: RowKind.Ctx,
                                 text: new_lines[idx].clone(),
                                 old_no: e.a_start + k + 1u64,
@@ -145,7 +162,7 @@ pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64
                     for k in 0..e.a_len {
                         let idx: u64 = e.a_start + k
                         if idx < old_lines.len() {
-                            rows.push(Row {
+                            hunk_rows.push(Row {
                                 kind: RowKind.Del,
                                 text: old_lines[idx].clone(),
                                 old_no: idx + 1u64,
@@ -159,7 +176,7 @@ pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64
                     for k in 0..e.b_len {
                         let idx: u64 = e.b_start + k
                         if idx < new_lines.len() {
-                            rows.push(Row {
+                            hunk_rows.push(Row {
                                 kind: RowKind.Add,
                                 text: new_lines[idx].clone(),
                                 old_no: 0u64,
@@ -171,58 +188,387 @@ pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64
                 },
             }
         }
+        hunks.push(DiffHunk {
+            old_start: h.a_start,
+            old_count: h.a_count,
+            new_start: h.b_start,
+            new_count: h.b_count,
+            rows: hunk_rows,
+            expand_above: 0u64,
+            expand_below: 0u64,
+        })
     }
     BuiltPatch {
-        rows,
+        rows: [],
         added: bd.stats.added,
         deleted: bd.stats.deleted,
         binary: false,
         changed: true,
         old_lines,
         new_lines,
+        hunks,
     }
 }
 
-/// Accumulates files and their rows in order.
+/// Diffs two blobs into display rows (no file header). Pure: tests drive it without a repo.
+pub fn build_patch(old_data: [u8], new_data: [u8], file_index: u64, context: u64) -> BuiltPatch {
+    let BuiltPatch { rows: _, added, deleted, binary, changed, old_lines, new_lines, hunks } = diff_file(old_data, new_data, file_index, context)
+    let rows: Vec<Row> = []
+    for h in hunks {
+        rows.push(Row {
+            kind: RowKind.HunkHeader,
+            text: hunk_header_text(h.old_start, h.old_count, h.new_start, h.new_count),
+            old_no: 0u64,
+            new_no: 0u64,
+            file_index,
+        })
+        for r in h.rows { rows.push(r.clone()) }
+    }
+    BuiltPatch {
+        rows,
+        added,
+        deleted,
+        binary,
+        changed,
+        old_lines,
+        new_lines,
+        hunks,
+    }
+}
+
+/// Accumulates files and their contexts in order. The visible `Review.rows` projection is
+/// produced once later by `rebuild_review_rows`; no throwaway rows are built here.
 pub struct Assembler {
     pub files: Vec<FilePatch>
-    pub rows: Vec<Row>
     pub contexts: Vec<FileContext>
 }
 
-pub fn Assembler.new() -> Assembler { Assembler { files: [], rows: [], contexts: [] } }
+pub fn Assembler.new() -> Assembler { Assembler { files: [], contexts: [] } }
 
 /// Adds one changed file. Unchanged files (no hunks) are skipped.
 pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u8], new_data: [u8]) {
     let fi: u64 = a.files.len()
-    let built = build_patch(old_data, new_data, fi, 3u64)
-    if !built.changed { return }
-    let BuiltPatch { rows, added, deleted, binary, changed: _, old_lines, new_lines } = built
+    let BuiltPatch { rows: _, added, deleted, binary, changed, old_lines, new_lines, hunks } = diff_file(old_data, new_data, fi, 3u64)
+    if !changed { return }
     if !binary {
-        let ctx = build_file_context(path.clone(), move old_lines, move new_lines)
-        if ctx.lang.len() > 0u64 { a.contexts.push(ctx) }
+        if lang_for_path(path.clone()).len() > 0u64 {
+            let ctx = build_file_context(path.clone(), old_lines.clone(), new_lines.clone())
+            a.contexts.push(ctx)
+        }
     }
-    let start: u64 = a.rows.len()
-    a.rows.push(Row {
-        kind: RowKind.FileHeader,
-        text: "${status}  ${path}  +${added} -${deleted}",
-        old_no: 0u64,
-        new_no: 0u64,
-        file_index: fi,
+    let header_text: str = "${status}  ${path}  +${added} -${deleted}"
+    a.files.push(FilePatch {
+        path: path.clone(),
+        row_start: 0u64,
+        row_end: 0u64,
+        header_text,
+        hunks,
+        old_lines,
+        new_lines,
+        binary,
     })
-    if binary {
-        a.rows.push(Row {
-            kind: RowKind.Meta,
-            text: "binary file differs",
-            old_no: 0u64,
-            new_no: 0u64,
-            file_index: fi,
-        })
+}
+
+fn fold_row(file_index: u64, hidden: u64) -> Row {
+    let text: str = if hidden == 1u64 {
+        "⋯ 1 line hidden — + expand · O all".clone()
     } else {
-        for r in rows { a.rows.push(r.clone()) }
+        "⋯ ${hidden} lines hidden — + expand · O all".clone()
     }
-    let end: u64 = a.rows.len()
-    a.files.push(FilePatch { path: path.clone(), row_start: start, row_end: end })
+    Row { kind: RowKind.Fold, text, old_no: 0u64, new_no: 0u64, file_index }
+}
+
+fn hunk_header_text(old_start: u64, old_count: u64, new_start: u64, new_count: u64) -> str {
+    "@@ -${old_start},${old_count} +${new_start},${new_count} @@"
+}
+
+fn hunk_top_gap(h: DiffHunk) -> u64 {
+    if h.old_count == 0u64 || h.new_count == 0u64 { return 0u64 }
+    let a: u64 = if h.old_start > 1u64 { h.old_start - 1u64 } else { 0u64 }
+    let b: u64 = if h.new_start > 1u64 { h.new_start - 1u64 } else { 0u64 }
+    std.num.min<u64>(a, b)
+}
+
+fn hunk_between_gap(prev: DiffHunk, next: DiffHunk) -> u64 {
+    if prev.old_count == 0u64 || prev.new_count == 0u64 || next.old_count == 0u64 || next.new_count == 0u64 {
+        return 0u64
+    }
+    let old_end: u64 = prev.old_start + prev.old_count
+    let new_end: u64 = prev.new_start + prev.new_count
+    if next.old_start > old_end && next.new_start > new_end {
+        let a: u64 = next.old_start - old_end
+        let b: u64 = next.new_start - new_end
+        return std.num.min<u64>(a, b)
+    }
+    0u64
+}
+
+fn hunk_bottom_gap(old_len: u64, new_len: u64, h: DiffHunk) -> u64 {
+    if h.old_count == 0u64 || h.new_count == 0u64 { return 0u64 }
+    let old_end: u64 = h.old_start + h.old_count - 1u64
+    let new_end: u64 = h.new_start + h.new_count - 1u64
+    let old_rem: u64 = if old_len > old_end { old_len - old_end } else { 0u64 }
+    let new_rem: u64 = if new_len > new_end { new_len - new_end } else { 0u64 }
+    std.num.min<u64>(old_rem, new_rem)
+}
+
+fn equal_line_text(old_lines: [str], new_lines: [str], old_no: u64, new_no: u64) -> str {
+    if new_no > 0u64 && new_no <= new_lines.len() {
+        return new_lines[new_no - 1u64].clone()
+    }
+    if old_no > 0u64 && old_no <= old_lines.len() {
+        return old_lines[old_no - 1u64].clone()
+    }
+    "".clone()
+}
+
+/// Effective per-hunk context allocation after clamping expansion to the file/gap edges.
+/// A shared gap is split between the upper hunk's `expand_below` and the lower hunk's
+/// `expand_above`, so the two may claim distinct (non-overlapping) parts of one gap.
+fn hunk_allocations(hunks: [DiffHunk], old_len: u64, new_len: u64) -> (Vec<u64>, Vec<u64>) {
+    hunk_allocations_override(hunks, old_len, new_len, .None)
+}
+
+/// `hunk_allocations` with one hunk's requested expand amounts replaced by `ov`, so callers can
+/// preview the effect of a single hunk change without cloning the whole hunk list.
+fn hunk_allocations_override(hunks: [DiffHunk], old_len: u64, new_len: u64, ov: Option<(u64, u64, u64)>) -> (Vec<u64>, Vec<u64>) {
+    let above: Vec<u64> = []
+    let below: Vec<u64> = []
+    let hn: u64 = hunks.len()
+    for _ in 0..hn {
+        above.push(0u64)
+        below.push(0u64)
+    }
+    if hn == 0u64 { return (above, below) }
+    let (oi, oa, ob) = match ov {
+        .Some((i, a, b)) => (i, a, b),
+        .None => (std.u64.MAX, 0u64, 0u64),
+    }
+    above[0] = std.num.min<u64>(if 0u64 == oi { oa } else { hunks[0].expand_above }, hunk_top_gap(hunks[0]))
+    for i in 0..hn {
+        let ebi: u64 = if i == oi { ob } else { hunks[i].expand_below }
+        if i + 1u64 < hn {
+            let gap: u64 = hunk_between_gap(hunks[i], hunks[i + 1u64])
+            let top_take: u64 = std.num.min<u64>(ebi, gap)
+            let rem: u64 = gap - top_take
+            below[i] = top_take
+            let ean: u64 = if i + 1u64 == oi { oa } else { hunks[i + 1u64].expand_above }
+            above[i + 1u64] = std.num.min<u64>(ean, rem)
+        } else {
+            below[i] = std.num.min<u64>(ebi, hunk_bottom_gap(old_len, new_len, hunks[i]))
+        }
+    }
+    (above, below)
+}
+
+/// Whether the file still has context hidden behind a fold marker under its current allocations.
+fn file_has_hidden(hunks: [DiffHunk], old_len: u64, new_len: u64) -> bool {
+    let hn: u64 = hunks.len()
+    if hn == 0u64 { return false }
+    let (above, below) = hunk_allocations(hunks, old_len, new_len)
+    if hunk_top_gap(hunks[0]) > above[0] { return true }
+    for i in 0..hn {
+        if i + 1u64 < hn {
+            let gap: u64 = hunk_between_gap(hunks[i], hunks[i + 1u64])
+            if gap > below[i] + above[i + 1u64] { return true }
+        } else if hunk_bottom_gap(old_len, new_len, hunks[i]) > below[i] {
+            return true
+        }
+    }
+    false
+}
+
+/// Rebuilds `Review.rows` as the visible projection of file snapshots + change hunks:
+/// baseline context, requested expansions, and display-only fold markers for hidden gaps.
+pub fn rebuild_review_rows(mut rv: Review) {
+    let out: Vec<Row> = []
+    let starts: Vec<u64> = []
+    let nf: u64 = rv.files.len()
+    for fi in 0..nf {
+        starts.push(out.len())
+        let fp = rv.files[fi]
+        out.push(Row {
+            kind: RowKind.FileHeader, text: fp.header_text.clone(), old_no: 0u64, new_no: 0u64, file_index: fi,
+        })
+        let hn: u64 = fp.hunks.len()
+        if hn == 0u64 {
+            if fp.binary {
+                out.push(Row {
+                    kind: RowKind.Meta, text: "binary file differs".clone(),
+                    old_no: 0u64, new_no: 0u64, file_index: fi,
+                })
+            }
+        } else {
+            let (above, below) = hunk_allocations(fp.hunks, fp.old_lines.len(), fp.new_lines.len())
+            let top_hidden: u64 = hunk_top_gap(fp.hunks[0]) - above[0]
+            if top_hidden > 0u64 { out.push(fold_row(fi, top_hidden)) }
+            for i in 0..hn {
+                let h = fp.hunks[i]
+                let old_start: u64 = if h.old_start >= above[i] { h.old_start - above[i] } else { 0u64 }
+                let new_start: u64 = if h.new_start >= above[i] { h.new_start - above[i] } else { 0u64 }
+                let old_count: u64 = h.old_count + above[i] + below[i]
+                let new_count: u64 = h.new_count + above[i] + below[i]
+                out.push(Row {
+                    kind: RowKind.HunkHeader,
+                    text: hunk_header_text(old_start, old_count, new_start, new_count),
+                    old_no: 0u64, new_no: 0u64, file_index: fi,
+                })
+                let old_first: u64 = if h.old_start >= above[i] { h.old_start - above[i] } else { 1u64 }
+                let new_first: u64 = if h.new_start >= above[i] { h.new_start - above[i] } else { 1u64 }
+                for j in 0..above[i] {
+                    let old_no: u64 = old_first + j
+                    let new_no: u64 = new_first + j
+                    out.push(Row {
+                        kind: RowKind.Ctx, text: equal_line_text(fp.old_lines, fp.new_lines, old_no, new_no),
+                        old_no, new_no, file_index: fi,
+                    })
+                }
+                for r in h.rows {
+                    out.push(Row {
+                        kind: r.kind, text: r.text.clone(),
+                        old_no: r.old_no, new_no: r.new_no, file_index: fi,
+                    })
+                }
+                let old_after: u64 = h.old_start + h.old_count
+                let new_after: u64 = h.new_start + h.new_count
+                for j in 0..below[i] {
+                    let old_no: u64 = old_after + j
+                    let new_no: u64 = new_after + j
+                    out.push(Row {
+                        kind: RowKind.Ctx, text: equal_line_text(fp.old_lines, fp.new_lines, old_no, new_no),
+                        old_no, new_no, file_index: fi,
+                    })
+                }
+                if i + 1u64 < hn {
+                    let gap: u64 = hunk_between_gap(h, fp.hunks[i + 1u64])
+                    let hidden: u64 = gap - below[i] - above[i + 1u64]
+                    if hidden > 0u64 { out.push(fold_row(fi, hidden)) }
+                } else {
+                    let hidden: u64 = hunk_bottom_gap(fp.old_lines.len(), fp.new_lines.len(), h) - below[i]
+                    if hidden > 0u64 { out.push(fold_row(fi, hidden)) }
+                }
+            }
+        }
+    }
+    rv.rows = out
+    for fi in 0..nf {
+        rv.files[fi].row_start = starts[fi]
+        rv.files[fi].row_end = if fi + 1u64 < nf { starts[fi + 1u64] } else { rv.rows.len() }
+    }
+}
+
+/// Finds the file/hunk owning a visible row (header, change, context, or anchored comment row).
+pub fn hunk_at_row(rv: Review, row: u64) -> Option<(u64, u64)> {
+    if row >= rv.rows.len() { return .None }
+    let r = rv.rows[row]
+    match r.kind {
+        RowKind.Fold | RowKind.FileHeader | RowKind.Meta => return .None,
+        _ => (),
+    }
+    let fi: u64 = r.file_index
+    if fi >= rv.files.len() { return .None }
+    let fp = rv.files[fi]
+    if row < fp.row_start || row >= fp.row_end { return .None }
+    let cur: Option<(u64, u64)> = .None
+    let hi: u64 = 0u64
+    let i = fp.row_start
+    while i <= row && i < rv.rows.len() {
+        match rv.rows[i].kind {
+            RowKind.HunkHeader => {
+                cur = .Some((fi, hi))
+                hi += 1u64
+            },
+            RowKind.Fold => (),
+            _ => (),
+        }
+        i += 1u64
+    }
+    cur
+}
+
+pub fn hunk_header_row(rv: Review, file_idx: u64, hunk_idx: u64) -> Option<u64> {
+    if file_idx >= rv.files.len() { return .None }
+    let fp = rv.files[file_idx]
+    let seen: u64 = 0u64
+    let i = fp.row_start
+    while i < fp.row_end && i < rv.rows.len() {
+        if rv.rows[i].kind is RowKind.HunkHeader {
+            if seen == hunk_idx { return .Some(i) }
+            seen += 1u64
+        }
+        i += 1u64
+    }
+    .None
+}
+
+pub fn expand_hunk(mut rv: Review, file_idx: u64, hunk_idx: u64, step: u64) -> bool {
+    if file_idx >= rv.files.len() { return false }
+    let hn: u64 = rv.files[file_idx].hunks.len()
+    if hunk_idx >= hn { return false }
+    let old_len: u64 = rv.files[file_idx].old_lines.len()
+    let new_len: u64 = rv.files[file_idx].new_lines.len()
+    let (old_above, old_below) = hunk_allocations(rv.files[file_idx].hunks, old_len, new_len)
+    let cur_above: u64 = rv.files[file_idx].hunks[hunk_idx].expand_above
+    let cur_below: u64 = rv.files[file_idx].hunks[hunk_idx].expand_below
+    let new_above_val: u64 = std.u64.saturating_add(cur_above, step)
+    let new_below_val: u64 = std.u64.saturating_add(cur_below, step)
+    let (new_above, new_below) = hunk_allocations_override(rv.files[file_idx].hunks, old_len, new_len, .Some((hunk_idx, new_above_val, new_below_val)))
+    if new_above[hunk_idx] == old_above[hunk_idx] && new_below[hunk_idx] == old_below[hunk_idx] {
+        return false
+    }
+    rv.files[file_idx].hunks[hunk_idx].expand_above = new_above_val
+    rv.files[file_idx].hunks[hunk_idx].expand_below = new_below_val
+    rebuild_review_rows(mut rv)
+    true
+}
+
+pub fn collapse_hunk(mut rv: Review, file_idx: u64, hunk_idx: u64, step: u64) -> bool {
+    if file_idx >= rv.files.len() { return false }
+    let hn: u64 = rv.files[file_idx].hunks.len()
+    if hunk_idx >= hn { return false }
+    let old_len: u64 = rv.files[file_idx].old_lines.len()
+    let new_len: u64 = rv.files[file_idx].new_lines.len()
+    let cur_above: u64 = rv.files[file_idx].hunks[hunk_idx].expand_above
+    let cur_below: u64 = rv.files[file_idx].hunks[hunk_idx].expand_below
+    let new_above_val: u64 = if cur_above > step { cur_above - step } else { 0u64 }
+    let new_below_val: u64 = if cur_below > step { cur_below - step } else { 0u64 }
+    if new_above_val == cur_above && new_below_val == cur_below { return false }
+    let (old_above, old_below) = hunk_allocations(rv.files[file_idx].hunks, old_len, new_len)
+    let (new_above, new_below) = hunk_allocations_override(rv.files[file_idx].hunks, old_len, new_len, .Some((hunk_idx, new_above_val, new_below_val)))
+    // Persist the lowered request even when the clamped allocation is unchanged: an occluded
+    // expansion must not stay latent and later resurrect when a sibling hunk releases the gap.
+    rv.files[file_idx].hunks[hunk_idx].expand_above = new_above_val
+    rv.files[file_idx].hunks[hunk_idx].expand_below = new_below_val
+    if new_above[hunk_idx] == old_above[hunk_idx] && new_below[hunk_idx] == old_below[hunk_idx] {
+        return true
+    }
+    rebuild_review_rows(mut rv)
+    true
+}
+
+pub fn expand_all_hunks_file(mut rv: Review, file_idx: u64) -> bool {
+    if file_idx >= rv.files.len() { return false }
+    let hn: u64 = rv.files[file_idx].hunks.len()
+    if hn == 0u64 { return false }
+    let old_len: u64 = rv.files[file_idx].old_lines.len()
+    let new_len: u64 = rv.files[file_idx].new_lines.len()
+    if !file_has_hidden(rv.files[file_idx].hunks, old_len, new_len) { return false }
+    let top_cap: u64 = hunk_top_gap(rv.files[file_idx].hunks[0])
+    let new_below: Vec<u64> = []
+    for i in 0..hn {
+        if i + 1u64 < hn {
+            new_below.push(hunk_between_gap(rv.files[file_idx].hunks[i], rv.files[file_idx].hunks[i + 1u64]))
+        } else {
+            new_below.push(hunk_bottom_gap(old_len, new_len, rv.files[file_idx].hunks[i]))
+        }
+    }
+    for i in 0..hn {
+        rv.files[file_idx].hunks[i].expand_above = 0u64
+        rv.files[file_idx].hunks[i].expand_below = new_below[i]
+    }
+    rv.files[file_idx].hunks[0].expand_above = top_cap
+    rebuild_review_rows(mut rv)
+    true
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -431,9 +777,10 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
         head_short,
         summary,
         files: a.files,
-        rows: a.rows,
+        rows: [],
         contexts: a.contexts,
     }
+    rebuild_review_rows(mut rv)
     if use_tree_sitter {
         match grammar_cache_root() {
             .Some(cache_root) => enrich_review_grammars(mut rv, cache_root),
@@ -499,70 +846,226 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     } else {
         c.quote.len() - 1u64
     }
-    let best: Option<(u64, u64, u64, u64)> = .None
-    let i = fp.row_start
-    while i < fp.row_end {
-        let r = rv.rows[i]
-        match row_line_on_side(r, c.side) {
-            .Some(start_ln) if r.text == c.quote[0] => {
-                let start_dist: u64 = if start_ln >= c.start_line { start_ln - c.start_line } else { c.start_line - start_ln }
-                let mut_can_improve: bool = match best {
-                    .Some((best_dist, _, _, _)) => start_dist < best_dist,
-                    .None => true,
-                }
-                if !mut_can_improve {
-                    i += 1u64
-                    continue
-                }
-                let end_ln: u64 = start_ln + span
-                let end_ok: bool = c.quote.len() == 1u64
-                let end_row: u64 = i
-                if c.quote.len() > 1u64 {
-                    let expected: u64 = start_ln + span
-                    let best_end: Option<(u64, u64, u64)> = .None // distance, row, line
-                    let j = i + 1u64
-                    while j < fp.row_end {
-                        let rj = rv.rows[j]
-                        match row_line_on_side(rj, c.side) {
-                            .Some(ln) => {
-                                if ln > start_ln && rj.text == last {
-                                    let dist: u64 = if ln >= expected { ln - expected } else { expected - ln }
-                                    let better: bool = match best_end {
-                                        .Some((bd, _, _)) => dist < bd,
-                                        .None => true,
-                                    }
-                                    if better {
-                                        best_end = .Some((dist, j, ln))
-                                        if dist == 0u64 { break }
-                                    }
-                                }
-                            },
-                            .None => (),
+    if c.quote.len() == 1u64 {
+        // Single-line: inline visible scan with no index vectors, immediate return on exact match.
+        let best: Option<(u64, u64, u64)> = .None
+        let i = fp.row_start
+        while i < fp.row_end {
+            let r = rv.rows[i]
+            match row_line_on_side(r, c.side) {
+                .Some(start_ln) if r.text == c.quote[0] => {
+                    let start_dist: u64 = if start_ln >= c.start_line { start_ln - c.start_line } else { c.start_line - start_ln }
+                    let can_improve: bool = match best {
+                        .Some((best_dist, _, _)) => start_dist < best_dist,
+                        .None => true,
+                    }
+                    if !can_improve {
+                        i += 1u64
+                        continue
+                    }
+                    if start_dist == 0u64 { return .Some((i, start_ln, start_ln)) }
+                    best = .Some((start_dist, i, start_ln))
+                },
+                _ => (),
+            }
+            i += 1u64
+        }
+        match best {
+            .Some((_, row, start_ln)) => return .Some((row, start_ln, start_ln)),
+            .None => (),
+        }
+    } else {
+        // Multi-line: one visible pass collects start candidates and last-line hits, then an
+        // indexed closest-hit lookup finds each start's end (no rescan to EOF per start).
+        let starts_ln: Vec<u64> = []
+        let last_lns: Vec<u64> = []
+        let last_rows: Vec<u64> = []
+        // Happy path: an exact start plus its exact end is uniquely optimal, so return the moment
+        // both are seen. Lines ascend per side, so the end (span > 0) sits strictly after the start.
+        let exact_start: bool = false
+        let j = fp.row_start
+        while j < fp.row_end {
+            match row_line_on_side(rv.rows[j], c.side) {
+                .Some(ln) => {
+                    if rv.rows[j].text == c.quote[0] {
+                        starts_ln.push(ln)
+                        if span > 0u64 && ln == c.start_line { exact_start = true }
+                    }
+                    if rv.rows[j].text == last {
+                        last_lns.push(ln)
+                        last_rows.push(j)
+                        if span > 0u64 && exact_start && ln == c.start_line + span {
+                            return .Some((j, c.start_line, c.start_line + span))
                         }
-                        j += 1u64
                     }
-                    match best_end {
-                        .Some((_, found_row, found)) => {
-                            end_ln = found
-                            end_row = found_row
-                            end_ok = true
-                        },
-                        .None => (),
-                    }
-                }
-                if end_ok {
+                },
+                .None => (),
+            }
+            j += 1u64
+        }
+        let best: Option<(u64, u64, u64, u64)> = .None
+        for k in 0..starts_ln.len() {
+            let start_ln: u64 = starts_ln[k]
+            let start_dist: u64 = if start_ln >= c.start_line { start_ln - c.start_line } else { c.start_line - start_ln }
+            let can_improve: bool = match best {
+                .Some((best_dist, _, _, _)) => start_dist < best_dist,
+                .None => true,
+            }
+            if !can_improve { continue }
+            match closest_hit_index(last_lns, start_ln, start_ln + span) {
+                .Some(idx) => {
+                    let end_ln: u64 = last_lns[idx]
+                    let end_row: u64 = last_rows[idx]
                     if start_dist == 0u64 { return .Some((end_row, start_ln, end_ln)) }
                     best = .Some((start_dist, end_row, start_ln, end_ln))
+                },
+                .None => (),
+            }
+        }
+        match best {
+            .Some((_, row, start_ln, end_ln)) => return .Some((row, start_ln, end_ln)),
+            .None => (),
+        }
+    }
+    // No visible match: the quoted line may simply be hidden behind a fold. If it still
+    // exists in the file snapshot, anchor on the nearest visible same-side row while
+    // keeping the true line numbers so re-expanding returns to the actual line.
+    let lines: [str] = match c.side {
+        Side.Old => fp.old_lines,
+        Side.New => fp.new_lines,
+    }
+    let .Some((sl, el)) = quote_lines_in_snapshot(lines, c.quote, c.start_line, c.end_line) else { return .None }
+    match nearest_visible_side_row(rv, f, c.side, sl) {
+        .Some(row) => .Some((row, sl, el)),
+        .None => .None,
+    }
+}
+
+/// Matches a comment's quoted lines against a full snapshot line list (used when the lines are
+/// hidden behind a fold and no visible row matched). Returns true 1-based start/end line numbers.
+fn quote_lines_in_snapshot(lines: [str], quote: [str], start_line: u64, end_line: u64) -> Option<(u64, u64)> {
+    if quote.len() == 0u64 { return .None }
+    let last: str = quote[quote.len() - 1u64].clone()
+    let span: u64 = if quote.len() <= 1u64 {
+        0u64
+    } else if end_line >= start_line {
+        end_line - start_line
+    } else {
+        quote.len() - 1u64
+    }
+    // Pre-index 1-based line numbers whose text equals the last quoted line (multi-line only),
+    // so each candidate start line finds its best end in O(log n) instead of rescanning.
+    let last_lns: Vec<u64> = []
+    if quote.len() > 1u64 {
+        for j in 0..lines.len() {
+            if lines[j] == last { last_lns.push(j + 1u64) }
+        }
+    }
+    // Fast path: verify the recorded start line before the full candidate-start scan. Multi-line
+    // already built its last-line index above, so this resolves the end with the same indexed lookup.
+    if start_line >= 1u64 && start_line <= lines.len() && lines[start_line - 1u64] == quote[0] {
+        if quote.len() == 1u64 {
+            return .Some((start_line, start_line))
+        }
+        let expected: u64 = start_line + span
+        match closest_hit_index(last_lns, start_line, expected) {
+            .Some(idx) => return .Some((start_line, last_lns[idx])),
+            .None => (),
+        }
+    }
+    let best: Option<(u64, u64, u64)> = .None
+    for i in 0..lines.len() {
+        if lines[i] != quote[0] { continue }
+        let start_ln: u64 = i + 1u64
+        let start_dist: u64 = if start_ln >= start_line { start_ln - start_line } else { start_line - start_ln }
+        let can_improve: bool = match best {
+            .Some((bd, _, _)) => start_dist < bd,
+            .None => true,
+        }
+        if !can_improve { continue }
+        let end_ln: u64 = start_ln + span
+        let end_ok: bool = quote.len() == 1u64
+        if quote.len() > 1u64 {
+            let expected: u64 = start_ln + span
+            match closest_hit_index(last_lns, start_ln, expected) {
+                .Some(idx) => {
+                    end_ln = last_lns[idx]
+                    end_ok = true
+                },
+                .None => (),
+            }
+        }
+        if end_ok {
+            if start_dist == 0u64 { return .Some((start_ln, end_ln)) }
+            best = .Some((start_dist, start_ln, end_ln))
+        }
+    }
+    match best {
+        .Some((_, s, e)) => .Some((s, e)),
+        .None => .None,
+    }
+}
+
+/// Index into ascending `lns` of the hit strictly after `after` nearest to `expected` (ties
+/// prefer the smaller line, matching a forward scan). `expected >= after`.
+fn closest_hit_index(lns: [u64], after: u64, expected: u64) -> Option<u64> {
+    if lns.len() == 0u64 { return .None }
+    let lo: u64 = 0u64
+    let hi: u64 = lns.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        if lns[mid] < expected { lo = mid + 1u64 } else { hi = mid }
+    }
+    // The nearest hit is lo-1, lo or lo+1; ascending index order keeps the smaller-line tie-break.
+    let best: Option<u64> = .None
+    let best_dist: u64 = std.u64.MAX
+    let from: u64 = if lo > 0u64 { lo - 1u64 } else { 0u64 }
+    let to: u64 = if lo + 1u64 < lns.len() { lo + 1u64 } else { lns.len() - 1u64 }
+    let idx: u64 = from
+    while idx <= to {
+        let ln: u64 = lns[idx]
+        if ln > after {
+            let dist: u64 = if ln >= expected { ln - expected } else { expected - ln }
+            let better: bool = match best {
+                .Some(_) => dist < best_dist,
+                .None => true,
+            }
+            if better {
+                best = .Some(idx)
+                best_dist = dist
+            }
+        }
+        idx += 1u64
+    }
+    best
+}
+
+/// Nearest visible diff row in file `fi` whose side line number is closest to `target_ln`,
+/// used as a display anchor when the comment's true line is hidden behind a fold.
+fn nearest_visible_side_row(rv: Review, fi: u64, side: Side, target_ln: u64) -> Option<u64> {
+    if fi >= rv.files.len() { return .None }
+    let fp = rv.files[fi]
+    let best_row: Option<u64> = .None
+    let best_dist: u64 = std.u64.MAX
+    let i = fp.row_start
+    while i < fp.row_end {
+        match row_line_on_side(rv.rows[i], side) {
+            .Some(ln) => {
+                let dist: u64 = if ln >= target_ln { ln - target_ln } else { target_ln - ln }
+                let better: bool = match best_row {
+                    .Some(_) => dist < best_dist,
+                    .None => true,
+                }
+                if better {
+                    best_row = .Some(i)
+                    best_dist = dist
                 }
             },
-            _ => (),
+            .None => (),
         }
         i += 1u64
     }
-    match best {
-        .Some((_, row, start_ln, end_ln)) => .Some((row, start_ln, end_ln)),
-        .None => .None,
-    }
+    best_row
 }
 
 /// One row of the commit picker.

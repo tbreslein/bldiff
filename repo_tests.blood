@@ -108,3 +108,424 @@ test "relocate matches quote on the right side and reports stale when gone" {
     let gone = Comment { quote: ["NOT IN THE DIFF"], ..c }
     assert relocate(rv, gone) is .None
 }
+
+test "review rows project fold gaps and expand/collapse hunks" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else if i == 80u64 {
+            new_text.push("line eighty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let a = Assembler.new()
+    a.add_file("a.txt".clone(), "modified".clone(), std.bytes.of_str(old_text), std.bytes.of_str(new_text))
+    let rv = Review {
+        branch: "main".clone(), base: "".clone(), head: "".clone(), head_short: "".clone(), summary: "".clone(),
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    assert rv.rows.len() == 22u64
+    assert rv.rows[1].kind is RowKind.Fold && rv.rows[1].text.contains("16 lines hidden")
+    assert rv.rows[11].kind is RowKind.Fold && rv.rows[11].text.contains("53 lines hidden")
+    assert rv.rows[21].kind is RowKind.Fold && rv.rows[21].text.contains("17 lines hidden")
+    assert hunk_header_row(rv, 0u64, 0u64) == .Some(2u64)
+    assert hunk_header_row(rv, 0u64, 1u64) == .Some(12u64)
+    assert hunk_at_row(rv, 2u64) == .Some((0u64, 0u64))
+    assert hunk_at_row(rv, 12u64) == .Some((0u64, 1u64))
+    assert hunk_at_row(rv, 1u64) is .None
+    assert hunk_at_row(rv, 21u64) is .None
+
+    // +10 above and below hunk 0; cursor navigation mappings stay source-based.
+    assert expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert rv.rows.len() == 42u64
+    let h0 = hunk_header_row(rv, 0u64, 0u64) ?? 0u64
+    assert rv.rows[h0].text == "@@ -7,27 +7,27 @@"
+    assert rv.rows[h0 + 1u64].kind is RowKind.Ctx && rv.rows[h0 + 1u64].new_no == 7u64
+    assert rv.rows[h0 + 28u64].kind is RowKind.Ctx && rv.rows[h0 + 28u64].new_no == 33u64
+    let fold_after_0 = rv.rows[h0 + 29u64]
+    assert fold_after_0.kind is RowKind.Fold && fold_after_0.text.contains("43 lines hidden")
+    assert rv.rows[1].kind is RowKind.Fold && rv.rows[1].text.contains("6 lines hidden")
+
+    // Expand hunk 1 upward; it claims from the bottom of the shared gap.
+    assert expand_hunk(mut rv, 0u64, 1u64, 10u64)
+    let h1 = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1].text == "@@ -67,27 +67,27 @@"
+    let fold_between = rv.rows[h1 - 1u64]
+    assert fold_between.kind is RowKind.Fold && fold_between.text.contains("33 lines hidden")
+
+    // Collapse hunk 0 back to base.
+    assert collapse_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert !collapse_hunk(mut rv, 0u64, 0u64, 10u64)
+
+    // Expand all fills every gap in the file and removes all fold markers.
+    assert expand_all_hunks_file(mut rv, 0u64)
+    for row in rv.rows { assert !(row.kind is RowKind.Fold) }
+    let a_hdr = hunk_header_row(rv, 0u64, 0u64) ?? 0u64
+    assert rv.rows[a_hdr].text == "@@ -1,76 +1,76 @@"
+    let b_hdr = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[b_hdr].text == "@@ -77,24 +77,24 @@"
+    assert rv.rows.len() == 105u64
+    assert !expand_all_hunks_file(mut rv, 0u64)
+    // hunk_at_row still resolves the second hunk after markers disappeared.
+    assert hunk_at_row(rv, b_hdr) == .Some((0u64, 1u64))
+}
+
+priv fn review_from(old_text: str, new_text: str) -> Review {
+    let a = Assembler.new()
+    a.add_file("a.txt", "modified", std.bytes.of_str(old_text), std.bytes.of_str(new_text))
+    let rv = Review {
+        branch: "main", base: "", head: "", head_short: "", summary: "",
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    rv
+}
+
+test "1-line hidden gap expands via equal-row-count fold->ctx swap" {
+    // Changes at lines 3 and 11 in a 20-line file leave exactly one hidden line between hunks.
+    let old_text = ""
+    let new_text = ""
+    for i in 1..21u64 {
+        old_text.push("line ${i}\n")
+        if i == 3u64 {
+            new_text.push("line THREE\n")
+        } else if i == 11u64 {
+            new_text.push("line ELEVEN\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text, new_text)
+    let fold_row: u64 = NO_ROW
+    for i in 0..rv.rows.len() {
+        if rv.rows[i].kind is RowKind.Fold && rv.rows[i].text.contains("1 line hidden") { fold_row = i }
+    }
+    assert fold_row != NO_ROW
+    assert hunk_at_row(rv, fold_row) is .None
+
+    // Expanding hunk 0 downward claims the single hidden line: no row-count change, but a real
+    // reveal (Fold 1 -> Ctx 1). The header range must grow too.
+    let before: u64 = rv.rows.len()
+    assert expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert rv.rows.len() == before
+    let hidden_count: u64 = 0u64
+    for row in rv.rows {
+        if row.kind is RowKind.Fold && row.text.contains("1 line hidden") { hidden_count += 1u64 }
+    }
+    assert hidden_count == 0u64
+    let h0 = hunk_header_row(rv, 0u64, 0u64) ?? 0u64
+    assert rv.rows[h0].text == "@@ -1,7 +1,7 @@"
+
+    // The allocation is now capped: repeating the expansion is a no-op (no mutation, no rebuild).
+    let snap: u64 = rv.rows.len()
+    assert !expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert rv.rows.len() == snap
+
+    // Collapse hides the single line again.
+    assert collapse_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert rv.rows.len() == before
+    let after_count: u64 = 0u64
+    for row in rv.rows {
+        if row.kind is RowKind.Fold && row.text.contains("1 line hidden") { after_count += 1u64 }
+    }
+    assert after_count == 1u64
+
+    // "O" on a 1-line gap expands the whole file and removes every fold marker.
+    assert expand_all_hunks_file(mut rv, 0u64)
+    for row in rv.rows { assert !(row.kind is RowKind.Fold) }
+}
+
+test "shared-gap reallocation with equal total rows keeps rows/hunks coherent" {
+    // 15-line file with changes at line 4 and line 13: no top/bottom gap, and a 2-line shared gap
+    // between hunks (h1 old_start 10 minus h0 old_end 8).
+    let old_text = ""
+    let new_text = ""
+    for i in 1..16u64 {
+        old_text.push("line ${i}\n")
+        if i == 4u64 {
+            new_text.push("line FOUR\n")
+        } else if i == 13u64 {
+            new_text.push("line THIRTEEN\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text, new_text)
+    // Expand the lower hunk upward to claim the whole shared gap.
+    assert expand_hunk(mut rv, 0u64, 1u64, 10u64)
+    let h1 = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1].text == "@@ -8,8 +8,8 @@"
+
+    // Expanding the upper hunk downward re-allocates the shared gap to hunk 0 with no row-count
+    // change; the projection stays coherent with the new expand amounts.
+    let rows_before: u64 = rv.rows.len()
+    assert expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert rv.rows.len() == rows_before
+    let h0 = hunk_header_row(rv, 0u64, 0u64) ?? 0u64
+    assert rv.rows[h0].text == "@@ -1,9 +1,9 @@"
+    let h1_after = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1_after].text == "@@ -10,6 +10,6 @@"
+
+    // Idempotency: a second rebuild from the hunks reproduces the exact same projection.
+    let rows_snapshot: u64 = rv.rows.len()
+    rebuild_review_rows(mut rv)
+    assert rv.rows.len() == rows_snapshot
+    let h0_idem = hunk_header_row(rv, 0u64, 0u64) ?? 0u64
+    assert rv.rows[h0_idem].text == "@@ -1,9 +1,9 @@"
+
+    // Collapsing hunk 0 gives the gap back to hunk 1 (which still carries expand_above) and
+    // stays coherent.
+    assert collapse_hunk(mut rv, 0u64, 0u64, 10u64)
+    let h1_back = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1_back].text == "@@ -8,8 +8,8 @@"
+}
+
+test "collapsing an occluded hunk persists its lowered request without resurrecting it" {
+    // 15-line file with changes at lines 4 and 13: a 2-line shared gap between the hunks.
+    let old_text = ""
+    let new_text = ""
+    for i in 1..16u64 {
+        old_text.push("line ${i}\n")
+        if i == 4u64 {
+            new_text.push("line FOUR\n")
+        } else if i == 13u64 {
+            new_text.push("line THIRTEEN\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text, new_text)
+    // Hunk 1 claims the shared gap upward, then hunk 0 steals it downward (hunk 1 occluded).
+    assert expand_hunk(mut rv, 0u64, 1u64, 10u64)
+    assert expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    let h1_before = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1_before].text == "@@ -10,6 +10,6 @@"
+
+    // Collapsing the now-occluded hunk 1 lowers its latent request even though its clamped
+    // allocation is already 0: it must report success, persist the lowered stored request, and
+    // leave the projection untouched.
+    assert rv.files[0].hunks[1].expand_above == 10u64
+    assert collapse_hunk(mut rv, 0u64, 1u64, 10u64)
+    assert rv.files[0].hunks[1].expand_above == 0u64
+    let h1_after = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1_after].text == "@@ -10,6 +10,6 @@"
+
+    // Releasing the gap from hunk 0 must not resurrect hunk 1's discarded expansion.
+    assert collapse_hunk(mut rv, 0u64, 0u64, 10u64)
+    let h1_final = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h1_final].text == "@@ -10,6 +10,6 @@"
+}
+
+test "whole-file added and deleted files have no fold markers and expand safely" {
+    let added = review_from("", "a\nb\nc\n")
+    assert added.files[0].hunks.len() == 1u64
+    for row in added.rows { assert !(row.kind is RowKind.Fold) }
+    assert !expand_hunk(mut added, 0u64, 0u64, 10u64)
+    assert !expand_all_hunks_file(mut added, 0u64)
+    assert !collapse_hunk(mut added, 0u64, 0u64, 10u64)
+
+    let deleted = review_from("a\nb\nc\n", "")
+    for row in deleted.rows { assert !(row.kind is RowKind.Fold) }
+    assert !expand_hunk(mut deleted, 0u64, 0u64, 10u64)
+    assert !expand_all_hunks_file(mut deleted, 0u64)
+    assert !collapse_hunk(mut deleted, 0u64, 0u64, 10u64)
+    // Headers still show the whole-file change shape.
+    let h = hunk_header_row(deleted, 0u64, 0u64) ?? 0u64
+    assert deleted.rows[h].kind is RowKind.HunkHeader
+}
+
+test "folded-line comment anchors on nearest visible row with true line numbers" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else if i == 80u64 {
+            new_text.push("line eighty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text, new_text)
+    let c = Comment {
+        id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 40u64, end_line: 40u64,
+        kind: Kind.Comment, body: "".clone(), quote: ["line 40"], sealed: false,
+    }
+    // "line 40" sits in the folded 53-line gap; relocation must fall back to the snapshot and
+    // return a visible anchor row plus the true line numbers rather than going stale.
+    let folded = relocate_quote(rv, c.clone())
+    let (anchor_row, sl, el) = folded ?? (NO_ROW, 0u64, 0u64)
+    assert anchor_row != NO_ROW
+    assert anchor_row < rv.rows.len()
+    assert !(rv.rows[anchor_row].kind is RowKind.Fold)
+    assert sl == 40u64 && el == 40u64
+
+    // Re-expanding the file reveals the line; relocation then lands on the actual row.
+    assert expand_all_hunks_file(mut rv, 0u64)
+    let exact = relocate_quote(rv, c.clone())
+    let (row, sl2, el2) = exact ?? (NO_ROW, 0u64, 0u64)
+    assert row != NO_ROW && sl2 == 40u64 && el2 == 40u64
+    assert rv.rows[row].kind is RowKind.Ctx && rv.rows[row].text == "line 40"
+}
+
+test "multi-line hidden quote relocates to nearest visible row with true range" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else if i == 80u64 {
+            new_text.push("line eighty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text, new_text)
+    let c = Comment {
+        id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 40u64, end_line: 41u64,
+        kind: Kind.Comment, body: "".clone(), quote: ["line 40".clone(), "line 41".clone()], sealed: false,
+    }
+    // Both quoted lines sit in the folded 53-line gap; the multi-line fallback must find the true
+    // range in the snapshot and anchor on a visible non-fold row.
+    let folded = relocate_quote(rv, c.clone())
+    let (anchor_row, sl, el) = folded ?? (NO_ROW, 0u64, 0u64)
+    assert anchor_row != NO_ROW
+    assert anchor_row < rv.rows.len()
+    assert !(rv.rows[anchor_row].kind is RowKind.Fold)
+    assert sl == 40u64 && el == 41u64
+
+    // Re-expanding reveals the range; relocation lands on the exact end row.
+    assert expand_all_hunks_file(mut rv, 0u64)
+    let exact = relocate_quote(rv, c.clone())
+    let (row, sl2, el2) = exact ?? (NO_ROW, 0u64, 0u64)
+    assert row != NO_ROW && sl2 == 40u64 && el2 == 41u64
+    assert rv.rows[row].kind is RowKind.Ctx && rv.rows[row].text == "line 41"
+}
+
+test "visible multi-line quote with repeated first line and absent last line is stale" {
+    // Three visible "alpha" rows on the new side and no "omega" anywhere: the indexed lookup must
+    // not manufacture an end, and the snapshot fallback must not false-match either.
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows.len(), new_lines: ["alpha", "alpha", "alpha"] }],
+        rows,
+    }
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 2u64,
+        kind: Kind.Comment, body: "", quote: ["alpha", "omega"], sealed: false,
+    }
+    assert relocate_quote(rv, c) is .None
+}
+
+test "visible multi-line quote relocation uses indexed nearest-end with smaller-line tie-break" {
+    // "omega" at lines 3 and 5 are both one away from the expected end line 4; the smaller line
+    // (3) must win, matching the original forward-scan tie-break.
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "beta", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "omega", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "gamma", old_no: 0u64, new_no: 4u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "omega", old_no: 0u64, new_no: 5u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 6u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows.len() }],
+        rows,
+    }
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 4u64,
+        kind: Kind.Comment, body: "", quote: ["alpha", "omega"], sealed: false,
+    }
+    let (row, sl, el) = relocate_quote(rv, c) ?? (NO_ROW, 0u64, 0u64)
+    assert row == 2u64 && sl == 1u64 && el == 3u64
+    assert rv.rows[row].text == "omega"
+}
+
+test "visible multi-line non-exact start picks smaller line; invalid near start defers" {
+    // (a) Two visible "alpha" starts (lines 3 and 5) are equidistant from the recorded start
+    // line 4, and both have an "omega" end after them; the smaller start line (3) must win.
+    let rows_a: Vec<Row> = [
+        Row { kind: RowKind.Add, text: "fill", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 5u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "omega", old_no: 0u64, new_no: 6u64, file_index: 0u64 },
+    ]
+    let rv_a = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows_a.len() }],
+        rows: rows_a,
+    }
+    let c_a = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 4u64, end_line: 5u64,
+        kind: Kind.Comment, body: "", quote: ["alpha", "omega"], sealed: false,
+    }
+    let (row_a, sl_a, el_a) = relocate_quote(rv_a, c_a) ?? (NO_ROW, 0u64, 0u64)
+    assert row_a == 3u64 && sl_a == 3u64 && el_a == 6u64
+
+    // (b) The nearer "alpha" at line 6 has no "omega" after it, so the farther (but valid) start
+    // at line 2 with an "omega" at line 3 must win.
+    let rows_b: Vec<Row> = [
+        Row { kind: RowKind.Add, text: "fill", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "omega", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "alpha", old_no: 0u64, new_no: 6u64, file_index: 0u64 },
+    ]
+    let rv_b = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows_b.len() }],
+        rows: rows_b,
+    }
+    let c_b = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 5u64, end_line: 7u64,
+        kind: Kind.Comment, body: "", quote: ["alpha", "omega"], sealed: false,
+    }
+    let (row_b, sl_b, el_b) = relocate_quote(rv_b, c_b) ?? (NO_ROW, 0u64, 0u64)
+    assert row_b == 2u64 && sl_b == 2u64 && el_b == 3u64
+}
+
+test "hidden multi-line quote relocates when recorded start line is stale" {
+    // "alpha"/"omega" exist only in the snapshot (behind a fold); the recorded start line 1
+    // holds "zero", so the fast path must fall back to a full scan and find lines 2-3.
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.Ctx, text: "zero", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: rows.len(), new_lines: ["zero", "alpha", "omega", "tail"] }],
+        rows,
+    }
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 2u64,
+        kind: Kind.Comment, body: "", quote: ["alpha", "omega"], sealed: false,
+    }
+    let (row, sl, el) = relocate_quote(rv, c) ?? (NO_ROW, 0u64, 0u64)
+    assert row != NO_ROW && sl == 2u64 && el == 3u64
+}
+
+test "hidden multi-line quote with absent last line is stale" {
+    // "alpha" exists in the snapshot but "omega" never appears; the fast path and full scan must
+    // both refuse to manufacture an end.
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 0u64, new_lines: ["alpha", "beta", "alpha"] }],
+        rows: [],
+    }
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 1u64, end_line: 2u64,
+        kind: Kind.Comment, body: "", quote: ["alpha", "omega"], sealed: false,
+    }
+    assert relocate_quote(rv, c) is .None
+}

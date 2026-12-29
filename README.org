@@ -163,10 +163,12 @@ The loop:
 | =g= / =G= | top / bottom |
 | =z= | center the selected line in the viewport (cursor stays put) |
 | =[= then =f= / =]= then =f= | previous / next file |
-| =[= then =h= / =]= then =h= | previous / next hunk |
+| =[= then =h= / =]= then =h= | previous / next hunk (change block) |
+| =+= / =-= | expand / collapse the current hunk's hidden context by 10 lines per side |
+| =O= | expand all hidden context in the current file's hunks |
 | =[= then =t= / =]= then =t= | previous / next thread (comment) |
 | =[= then =d= / =]= then =d= | previous / next draft |
-| =v= | start / cancel range selection, then move and press =t= or =a= |
+| =v= | start / cancel range selection within one hunk, then move and press =t=/=a=/=c= |
 | =t= | add a =[todo]= for the agent on the current line |
 | =a= | add an =[ask]= (payload =[question]=) for the agent |
 | =c= | add a PR comment for the forge (yellow border in example config) |
@@ -197,6 +199,20 @@ The loop:
 | in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
+
+Hunks stay separate change blocks: hidden context around/between them renders
+as a display-only `⋯ N lines hidden — + expand · O all` marker skipped by
+`j`/`k`/`[h`/`]h` navigation (and by search). `+`/`-` expand or collapse the hunk under the
+cursor by 10 lines per side; `O` reveals all hidden context in the current
+file while keeping each hunk header. Hunk header ranges update with the
+visible context, and visual `v` ranges are limited to one contiguous hunk
+body and side (no crossing headers or fold markers); while selecting a range
+the cursor is constrained to that hunk/side (j/k, page, and g/G clamp; hunk/file
+jumps cannot leave it), and `+`/`-`/`O` are refused until the range is finished.
+Collapsing context that hides the selected row moves the cursor to that hunk's
+header; reload never leaves the cursor on a fold marker. A comment placed on
+expanded context stays anchored when that context collapses (relocating to the
+nearest visible line) and returns to its exact line when you expand again.
 
 All navigation wraps at the ends (files, hunks, threads/discussions, drafts,
 search matches). Local stale comments (whose quoted line disappeared on
@@ -530,9 +546,7 @@ periodically when =[forge] sync_interval > 0= (idle PR scopes only; no status
 churn when nothing changed).
 
 *Known limitations:* Tangled comments have no file/line positions, and
-GitLab retry after a midway failure can still duplicate draft notes. Range
-selection currently checks only the file, so a visual range can cross hunk
-boundaries; fixing that is planned with hunk expansion/unfolding. Clipboard
+GitLab retry after a midway failure can still duplicate draft notes. Clipboard
 copy uses =/usr/bin/pbcopy= (or =pbcopy=) on macOS and
 =wl-copy=/=xclip=/=xsel= on Linux, falling back to the terminal's OSC 52
 escape when no utility is available; =$BLDIFF_CLIPBOARD= overrides the

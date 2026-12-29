@@ -210,7 +210,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 116 tests, all pass
+blood test           # 138 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -396,11 +396,92 @@ Known behavior / constraints:
   threads for off-screen lines on each redraw, and a running grammar spinner
   forces a redraw every 100 ms; consider caching built lines or a visible-
   window/line cache while keeping spinner updates cheap.
-- `Assembler.add_file` still deep-clones each `Row` when copying a patch into
-  `Assembler.rows` (Blood's `for` loop borrows elements); a consuming vector
-  move/append would remove the duplicate row strings.
 - `run_wait` still re-enumerates/sorts all submission ids every 100 ms; a
   cached max-id or timestamp could make long-lived waits cheaper.
+
+## Completed: hunk expansion + cross-hunk range fix
+
+- `FilePatch` retains full old/new line snapshots (including extensionless
+  text files), canonical `DiffHunk` change blocks/baseline rows, header text,
+  and binary flag; `Review.rows` is rebuilt by `rebuild_review_rows` as a
+  projection adding expanded context and display-only `RowKind.Fold` markers
+  (`⋯ N lines hidden — + expand · O all`). `load_review_with` projects once on
+  load. Hunk headers recompute visible old/new start/count ranges.
+- `+` / `-` expand/collapse the hunk containing the cursor by
+  `HUNK_EXPAND_STEP` (10 lines per side, clamped at file/gap edges); `O`
+  expands all hunks in the current file (top/between/bottom gaps assigned to
+  the upper hunk, keeping headers). Fold markers are skipped by stops/cursor
+  navigation; commands on file headers/stale/unanchored rows show a status.
+  Cursor row/line and selected comment are preserved across row rebuilds via
+  `RowCursor`/relocation. `clear-all-state` etc unaffected.
+- `selection_target` now rejects visual ranges unless start/end are same
+  file + same side and every row between is a contiguous visible source row
+  (Ctx/Add/Del); crossing headers/fold markers is rejected. While a visual
+  range is active, movement stops are restricted to source rows of the
+  anchor hunk + side (page/g/G clamp; hunk/file jumps are rejected; comments
+  can't be selected); `v` requires starting on a diff source row.
+- Added repo projection/expand/collapse/expand-all tests and UI
+  navigation/range/expand/range-constraint command tests. 120 tests pass.
+
+## Completed: hunk-expansion review-fix round
+
+- `rebuild_review_rows` is the single row producer: `Assembler` no longer
+  builds a throwaway `rows` copy (the load path projects once, and
+  `Assembler.rows` is gone); the `old_rows` clone and dead header-fallback
+  branch are removed, and `hunk_header_text`/`hunk_allocations` are shared
+  helpers so hunk-header formatting isn't duplicated.
+- `expand_hunk`/`collapse_hunk`/`expand_all_hunks_file` now decide success from
+  clamped effective context allocations (computed before any mutation), not
+  from `rows.len()`. A 1-line hidden gap that swaps a `Fold` for a `Ctx` at
+  equal row count, and shared-gap reallocation at equal row count, both return
+  `true` with rows/hunks coherent; repeated expansion is a true no-op and a
+  reverted state can no longer leave a stale projection.
+- While a visual `v` range is active, `+`/`-`/`O` are rejected with a
+  "finish range selection" status instead of mutating rows; `range_anchor`
+  bounds-checks its anchor row.
+- Cursor safety: collapsing context that hides the selected row moves the
+  cursor to the owning hunk header (`hunk_header_row`), else the nearest
+  non-`Fold` row; reload/restoration never strands the cursor on a `Fold`;
+  search (`row_matches`) skips `Fold` markers.
+- Folded-line comments no longer go stale: `relocate_quote` falls back to the
+  file's full old/new snapshots and returns the nearest visible same-side row
+  plus the true line numbers, so a comment on a collapsed context line stays
+  selectable/sendable and re-expansion returns to the actual line.
+- Perf: no whole-`FilePatch` deep clones per generated context row or per gap
+  helper (`hunk_top_gap`/`hunk_bottom_gap`/`equal_line_text` take borrows),
+  and row ranges are written in place rather than re-cloned.
+- Tests: 129 pass (added 1-line gap, shared-gap reallocation, whole-file
+  add/delete, folded-line comment relocation, visual-range expansion
+  rejection, collapse-cursor fallback, search-fold exclusion, reload fold
+  normalization).
+
+## Completed: hunk-expansion fix round 2
+
+- `Assembler.add_file` no longer goes through `build_patch`, so the load path
+  never builds a throwaway flat `rows` projection: `diff_file` produces only
+  hunks/snapshots/stats, and `build_patch` (kept for pure tests) derives the
+  flat rows from those hunks via the shared `hunk_header_text` helper.
+- `expand_hunk`/`collapse_hunk`/`expand_all_hunks_file` no longer clone the
+  whole per-file hunk list per keypress: `hunk_allocations_override` previews
+  one hunk's changed request, and expand-all computes caps directly from the
+  borrowed hunks. Success stays allocation-based (no row-count checks).
+- `collapse_hunk` now persists a lowered request even when the clamped
+  allocation is unchanged (an occluded expansion), returning `true` and
+  skipping the rebuild; a later sibling collapse no longer resurrects the
+  discarded expansion. `expand_hunk` keeps its no-mutation no-op behavior.
+- Quote relocation does one visible pass collecting start candidates and
+  (multi-line) last-line hits then resolves each end with an indexed
+  closest-end lookup (no rescan to EOF); the single-line path stays an inline
+  scan, and the snapshot fallback keeps its multi-line-only last-line index,
+  recorded-start fast path, and bounded last-line search. Behavior is
+  unchanged for nearest/gapped matches.
+- Cursor safety extended: stale/invalid comment reload, `select_comment`,
+  `restore_row_cursor`, `edit_selected_comment`, and forge reply/edit all
+  normalize the cursor via `nearest_non_fold_row`/`normalize_cursor` instead of
+  a `rows.len()-1` fallback, so a bottom `Fold` row can never be selected.
+- Tests: 133 pass (added occluded-collapse latent-request, multi-line hidden
+  quote relocation, stale-comment reload normalization, stale edit/cancel fold
+  stranding).
 
 ## Completed: clipboard copy + TUI clear-all state
 
@@ -495,13 +576,9 @@ Known behavior / constraints:
   PR in `start_sync` when no PR is selected (`current_pull_request`), and
   deleting your own synced comment (`delete_forge_comment` via `x`). Investigate
   a shared pending-forge-job pattern/type and cancellation/reload behavior.
-- **Range selection across hunks / hunk expansion**: bug — visual ranges can
-  currently cross hunk boundaries (even include other hunks/headers);
-  `selection_target` only checks same file, not same hunk. Ranges should stay
-  within one hunk/contiguous body. Evaluate/fix when implementing hunk
-  expansion: expand a hunk by N lines on either side, or fold/unfold lines
-  between hunks; may need to decouple hunk navigation (`]h`/`[h`) from the
-  traditional git diff hunk boundaries. Record design before implementing.
+- Hunk expansion/fold markers are implemented; possible follow-ups: hide
+  fold markers by default if noisy, persist expansion state across reloads,
+  and tie hunk expansion into review-progress marks.
 
 ## Remaining backlog after PR discussions + sync controls
 
