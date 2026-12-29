@@ -49,6 +49,8 @@ pub struct ForgeJob {
     pub thread_id: str = ""
     pub root_id: str = ""
     pub comment_id: str = ""
+    /// State generation when the job was queued; stale results are ignored after clear-all.
+    pub epoch: u64 = 0u64
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -141,7 +143,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Forge, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm }
 
 pub struct PickerItem { pub label: str, pub value: str }
 
@@ -236,6 +238,10 @@ pub struct Ui {
     pub sync_timer_armed: bool = false,
     /// An auto-sync request queued while a background job or modal was busy.
     pub sync_auto_pending: bool = false,
+    /// State generation; incremented by clear-all so in-flight forge results are ignored.
+    pub state_epoch: u64 = 0u64,
+    /// Whether `<git-dir>/bldiff` existed at the last check (for external clears).
+    pub state_present: bool = false,
 }
 
 pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: GrammarSettings = GrammarSettings {}, defer_auto: bool = false) -> Ui needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
@@ -532,6 +538,7 @@ fn start_forge_job(
         thread_id: thread_id.clone(),
         root_id: root_id.clone(),
         comment_id: comment_id.clone(),
+        epoch: ui.state_epoch,
     })
     ui.forge_busy = label
     ui.forge_frame = 0u64
@@ -708,6 +715,7 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
                 ui.status = "${ui.review.summary}  (${n} files)"
             }
             if !saved { ui.status = "${ui.status} — could not save state" }
+            ui.state_present = state_root_exists(ui.git_dir.clone())
             maybe_ask_grammar(mut ui)
             true
         },
@@ -1419,6 +1427,60 @@ fn selection_target(ui: Ui) -> Option<AnchorTarget> {
     })
 }
 
+pub fn selection_copy_text(ui: Ui) -> Option<str> {
+    if ui.cursor_comment is .Some(_) { return .None }
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 { return .None }
+    let out = ""
+    let count: u64 = 0u64
+    if ui.visual is .Some(anchor) {
+        let lo: u64 = if anchor < ui.cursor { anchor } else { ui.cursor }
+        let hi: u64 = if anchor < ui.cursor { ui.cursor } else { anchor }
+        let i = lo
+        while i <= hi && i < n {
+            let row = ui.review.rows[i]
+            match row.kind {
+                RowKind.Ctx | RowKind.Add | RowKind.Del => {
+                    if count > 0u64 { out.push("\n") }
+                    out.push(row.text.clone())
+                    count += 1u64
+                },
+                _ => (),
+            }
+            i += 1u64
+        }
+    } else if ui.cursor < n {
+        let row = ui.review.rows[ui.cursor]
+        match row.kind {
+            RowKind.Ctx | RowKind.Add | RowKind.Del => {
+                out.push(row.text.clone())
+                count = 1u64
+            },
+            _ => (),
+        }
+    }
+    if count == 0u64 { .None } else { .Some(out) }
+}
+
+fn copy_selection(mut ui: Ui) needs { std.sys.Env, std.sys.Process } {
+    let text_opt: Option<str> = selection_copy_text(ui)
+    let .Some(text) = text_opt else {
+        set_status(mut ui, "nothing to copy — move to a diff line or select a range")
+        return
+    }
+    let n_lines: u64 = text.split("\n").len()
+    if copy_text_to_clipboard(text) {
+        ui.visual = .None
+        if n_lines == 1u64 {
+            set_status(mut ui, "copied 1 line to clipboard")
+        } else {
+            set_status(mut ui, "copied ${n_lines} lines to clipboard")
+        }
+    } else {
+        set_status(mut ui, "clipboard copy failed — install pbcopy (macOS) or wl-copy/xclip/xsel (Linux)")
+    }
+}
+
 fn open_composer(mut ui: Ui, kind: Kind) {
     if selected_is_stale(ui) {
         set_status(mut ui, "stale comment selected — move to a diff line to comment")
@@ -1712,7 +1774,11 @@ fn submit_composer(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
 fn persist(mut ui: Ui) -> bool needs { std.sys.Fs } {
     let session: str = current_session_key(ui)
     let ok: bool = try { save_state_key(ui.git_dir, ui.review.branch.clone(), session, ui.state.clone())?; true } catch { _ => false }
-    if !ok { set_status(mut ui, "could not save state") }
+    if ok {
+        ui.state_present = true
+    } else {
+        set_status(mut ui, "could not save state")
+    }
     ok
 }
 
@@ -1835,6 +1901,73 @@ fn clear_review_state(mut ui: Ui) needs { std.sys.Fs } {
     } else {
         set_status(mut ui, "review state already empty")
     }
+}
+
+fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+    ui.state_epoch += 1u64
+    ui.state_present = false
+    ui.state = default_state()
+    ui.comment_rows.clear()
+    ui.cursor = 0u64
+    ui.cursor_comment = .None
+    ui.scroll = 0u64
+    ui.visual = .None
+    ui.reanchor = .None
+    ui.submit_plan = .None
+    ui.picker = .None
+    ui.input = .None
+    ui.search = .None
+    ui.search_query = ""
+    ui.pending_clear = false
+    ui.pending_keys.clear()
+    ui.forge_job = .None
+    ui.forge_busy = ""
+    ui.forge_frame = 0u64
+    ui.forge_pending = ForgePending.None
+    ui.sync_auto_pending = false
+    ui.sync_timer_armed = false
+    ui.sync_last_ns = 0u64
+    ui.scope = Scope.default()
+    ui.pull = .None
+    ui.show_threads = true
+    ui.pr_choices.clear()
+    ui.forge_name = ""
+    ui.origin = origin_remote_url(ui.git_dir.clone())
+    let _ = reload(mut ui)
+    if external {
+        set_status(mut ui, "bldiff state cleared externally — reset to uncommitted")
+    } else {
+        set_status(mut ui, "cleared all bldiff state")
+    }
+}
+
+fn clear_all_bldiff_state(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+    if !external {
+        if !clear_all_state(ui.git_dir.clone()) {
+            set_status(mut ui, "could not clear bldiff state")
+            return
+        }
+    }
+    reset_after_clear(mut ui, external)
+}
+
+/// Detect full-state deletion from another process and reset in-memory TUI state.
+pub fn check_external_clear(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+    if state_root_exists(ui.git_dir.clone()) {
+        ui.state_present = true
+        return false
+    }
+    if !ui.state_present { return false }
+    reset_after_clear(mut ui, true)
+    true
+}
+
+fn open_clear_all_confirm(mut ui: Ui) {
+    let items: Vec<PickerItem> = [
+        PickerItem { label: "Yes — remove .git/bldiff (comments, views, submissions, cursors)".clone(), value: "yes".clone() },
+        PickerItem { label: "Cancel".clone(), value: "no".clone() },
+    ]
+    open_picker(mut ui, PickKind.ClearAllConfirm, "Clear all bldiff state?", items, ScopeMode.Uncommitted, "")
 }
 
 fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
@@ -2379,6 +2512,7 @@ fn fill_synced_quotes(rv: Review, state: StateData) -> StateData {
 }
 
 pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr: str) needs { std.sys.Fs } {
+    if job.epoch != ui.state_epoch { return }
     ui.forge_busy = ""
     ui.forge_frame = 0u64
     ui.forge_job = .None
@@ -2799,6 +2933,15 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             }
             return Outcome.Stay
         },
+        PickKind.ClearAllConfirm => {
+            ui.picker = .None
+            if value == "yes" {
+                clear_all_bldiff_state(mut ui, false)
+            } else {
+                set_status(mut ui, "clear all cancelled")
+            }
+            return Outcome.Stay
+        },
     }
     Outcome.Stay
 }
@@ -3202,6 +3345,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "new_todo" => open_composer(mut ui, Kind.Todo),
         "new_question" => open_composer(mut ui, Kind.Question),
         "new_comment" => open_composer(mut ui, Kind.Comment),
+        "copy_selection" => copy_selection(mut ui),
         "edit_draft" => {
             if ui.reanchor is .Some(_) {
                 confirm_reanchor(mut ui)
@@ -3244,6 +3388,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
                 set_status(mut ui, "clear all comments for this scope? press the key again to confirm, Esc cancels")
             }
         },
+        "clear_all_state" => open_clear_all_confirm(mut ui),
         "help" => ui.help = !ui.help,
         "cancel" => {
             if ui.reanchor is .Some(_) {
@@ -3878,7 +4023,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         return
     }
     if ui.help {
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  y copy  t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
         return
     }
     let busy: str = active_busy_status(ui)
@@ -3887,7 +4032,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     } else if ui.status.len() > 0u64 {
         ui.status.clone()
     } else {
-        "t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  v range  d scope  r reload  ? help  q quit".clone()
+        "t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  v range  y copy  d scope  r reload  ? help  q quit".clone()
     }
     let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${footer}", muted_style(pal))
 }

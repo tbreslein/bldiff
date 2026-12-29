@@ -1,0 +1,35 @@
+namespace bldiff
+
+test "clipboard override runs a command and writes text to stdin" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-clip")?
+        defer t.close_quiet()
+        let out: str = std.path.join(t.path(), "clip.txt")
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "tee ${out}")])?
+        let ok = provide { std.sys.Env.Fixed(move env_map) } {
+            copy_text_to_clipboard("one\ntwo\n".clone())
+        }
+        assert ok
+        let text: str = try { std.sys.Fs.read_text(out)? } catch { _ => { assert false; "".clone() } }
+        assert text == "one\ntwo\n"
+    }
+}
+
+test "clipboard candidates honor override args and missing commands fail" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-clip-fail")?
+        defer t.close_quiet()
+        let out: str = std.path.join(t.path(), "clip.txt")
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "tee -a ${out}")])?
+        let candidates = provide { std.sys.Env.Fixed(move env_map) } {
+            clipboard_candidates()
+        }
+        assert candidates.len() == 1u64
+        assert candidates[0].len() == 3u64 && candidates[0][0] == "tee" && candidates[0][1] == "-a"
+        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "bldiff-no-such-clipboard-cmd")])?
+        let bad = provide { std.sys.Env.Fixed(move env_map2) } {
+            copy_text_to_clipboard("x".clone())
+        }
+        assert !bad
+    }
+}

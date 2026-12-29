@@ -2343,3 +2343,168 @@ test "submitting a PR reply or edit runs in the background with spinner feedback
         assert ui2.forge_job is .None && ui2.forge_busy == ""
     }
 }
+
+test "clipboard copy selection handles single lines, ranges, and raw diff text" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -5,2 +6,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Del, text: "old", old_no: 5u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "new", old_no: 0u64, new_no: 6u64, file_index: 0u64 },
+            Row { kind: RowKind.Ctx, text: "keep", old_no: 6u64, new_no: 7u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+            head_short: "abc".clone(), summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 5u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        assert selection_copy_text(ui) is .Some(_) == false
+        ui.cursor = 3u64
+        assert selection_copy_text(ui) == .Some("new".clone())
+        ui.cursor = 0u64
+        assert selection_copy_text(ui) is .None
+        ui.scope = ui.scope
+        ui.visual = .Some(2u64)
+        ui.cursor = 4u64
+        assert selection_copy_text(ui) == .Some("old\nnew\nkeep".clone())
+
+        let t = std.test.TempDir.with_prefix("bldiff-copy-cmd")?
+        defer t.close_quiet()
+        let out: str = std.path.join(t.path(), "clip.txt")
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "tee ${out}")])?
+        provide { std.sys.Env.Fixed(move env_map) } {
+            let _ = on_key(mut ui, 'y', 0u8, terminal.KEY_PRESS)
+        }
+        let copied: str = try { std.sys.Fs.read_text(out.clone())? } catch { _ => { assert false; "".clone() } }
+        assert copied == "old\nnew\nkeep"
+        assert ui.visual is .None
+        assert ui.status.contains("copied 3 lines to clipboard")
+
+        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "tee ${out}")])?
+        ui.cursor = 3u64
+        provide { std.sys.Env.Fixed(move env_map2) } {
+            let _ = on_key(mut ui, 'y', 0u8, terminal.KEY_PRESS)
+        }
+        let copied_one: str = try { std.sys.Fs.read_text(out)? } catch { _ => { assert false; "".clone() } }
+        assert copied_one == "new"
+        assert ui.status.contains("copied 1 line to clipboard")
+    }
+}
+
+test "TUI clear-all command confirms, wipes state, and resets view/forge" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-clear-all")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), "one\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "one"])
+        let _ = try { std.sys.write_text(path.clone(), "two\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "two"])
+        let _ = try { std.sys.write_text(path.clone(), "three\n")? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        save_state_key(git_dir.clone(), "main".clone(), "last".clone(), StateData {
+            next_id: 2u64,
+            comments: [Comment {
+                id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Todo, body: "saved".clone(), quote: ["three".clone()], sealed: false,
+            }],
+        })?
+        save_saved_view(git_dir.clone(), "main".clone(), SavedView { mode: "last".clone(), ..SavedView {} })?
+        let _ = try { save_forge_choice(git_dir.clone(), "glab".clone())?; true } catch { _ => assert false }
+        let _ = try { save_submission(git_dir.clone(), Submission {
+            id: 1u64, branch: "main".clone(), base: "two".clone(), head: "three".clone(),
+            head_short: "abc".clone(), comments: [], session: "uncommitted".clone(),
+        })?; true } catch { _ => assert false }
+        let ui = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert ui.scope.mode is ScopeMode.LastCommit
+        assert ui.forge_name == "glab"
+        assert ui.state.comments.len() == 1u64
+        assert state_root_exists(git_dir.clone())
+        let old_epoch: u64 = ui.state_epoch
+        let stale_job = ForgeJob {
+            kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "",
+            pr_id: "7".clone(), epoch: old_epoch,
+        }
+        ui.forge_job = .Some(stale_job.clone())
+
+        // Command opens a confirmation picker; Esc leaves all state untouched.
+        let _ = run_command(mut ui, "clear_all_state")
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) { assert p.kind is PickKind.ClearAllConfirm } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert state_root_exists(git_dir.clone())
+        assert load_forge_choice(git_dir.clone()) is .Some(_)
+
+        // Confirming clears .git/bldiff and resets the in-memory TUI state (including a submit plan).
+        ui.submit_plan = .Some(SubmitPlan {
+            forge: Forge.GitHub, state: ReviewState.Comment,
+            sub: Submission { id: 9u64, branch: "main".clone(), base: "".clone(), head: "".clone(), head_short: "".clone(), comments: [] },
+            pr: PullRequest { id: "7".clone(), title: "T".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() },
+            body: tui.TextInputState.multiline(), tab: SubmitTab.Summary,
+            scroll: 0u64, comment_scroll: 0u64, warnings: [],
+        })
+        let _ = run_command(mut ui, "clear_all_state")
+        let _ = choose_picker(mut ui)
+        assert ui.picker is .None
+        assert !state_root_exists(git_dir.clone())
+        assert load_forge_choice(git_dir.clone()) is .None
+        assert load_saved_view(git_dir.clone(), "main".clone()) is .None
+        assert list_submissions(git_dir.clone()).len() == 0u64
+        assert ui.state.comments.len() == 0u64 && ui.comment_rows.len() == 0u64
+        assert ui.forge_name == "" && ui.scope.mode is ScopeMode.Uncommitted
+        assert ui.pull is .None && ui.submit_plan is .None
+        assert ui.forge_job is .None && ui.forge_busy == ""
+        assert ui.state_epoch == old_epoch + 1u64
+        assert ui.status.contains("cleared all bldiff state")
+        // A late result from a queued job in the old state generation is ignored.
+        finish_forge_job(mut ui, stale_job, true, std.json.encode(SyncPayload { threads: [] }), "")
+        assert ui.status.contains("cleared all bldiff state")
+        assert ui.forge_busy == ""
+    }
+}
+
+test "external clear-all is detected and resets the running TUI" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-ext-clear")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), "one\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path.clone(), "two\n")? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), StateData {
+            next_id: 2u64,
+            comments: [Comment {
+                id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Todo, body: "local".clone(), quote: ["two".clone()], sealed: false,
+            }],
+        })?
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => assert false }
+        let ui = open(root.clone(), git_dir.clone(), Scope.default(), default_palette())
+        assert ui.state_present && ui.state.comments.len() == 1u64 && ui.forge_name == "gh"
+        assert !check_external_clear(mut ui)
+
+        // External `bldiff clear`.
+        let _ = clear_all_state(git_dir.clone())
+        assert check_external_clear(mut ui)
+        assert !state_root_exists(git_dir.clone())
+        assert ui.state.comments.len() == 0u64 && ui.comment_rows.len() == 0u64
+        assert ui.forge_name == "" && ui.scope.mode is ScopeMode.Uncommitted
+        assert ui.status.contains("cleared externally")
+        assert !check_external_clear(mut ui)
+    }
+}

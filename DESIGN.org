@@ -362,7 +362,7 @@ to the agent and later to each forge.
   another author's synced comment is refused. File-level forge filtering still
   drops comments outside the PR diff with warnings.
 - Sync controls (implemented): `Y` is the default `sync_pr` key (lowercase `y`
-  stays reserved for clipboard copy). Sync starts automatically after selecting
+  is `copy_selection`). Sync starts automatically after selecting
   a PR scope via the PR picker, once when restoring a saved PR scope on
   startup (only PR scopes with a configured forge), and immediately after a
   successful TUI forge submission/review (`Send` job completion queues a
@@ -766,8 +766,7 @@ the forge. See §5 for details and remaining root-only/reply limitations.
 
 ** v0.2.x — PR discussion UI + sync controls (done)
 
-- Sync controls: default normal-mode `Y` -> `sync_pr` (lowercase `y` remains
-  reserved for future clipboard copy); auto-sync right after selecting a PR
+- Sync controls: default normal-mode `Y` -> `sync_pr`; auto-sync right after selecting a PR
   scope and on startup restore of a saved PR scope; `[forge] sync_interval = 0`
   seconds (default 0 disables periodic sync; malformed/negative -> 0).
   Periodic sync only in PR scopes with a configured forge, no forge/grammar job
@@ -865,7 +864,8 @@ Built in Blood 0.0.25 alongside this document.
 | =ts_plugin.blood= | tree-sitter bridge FFI, compact node blob decoding, normalized definition extraction/merge |
 | =ffi/ts_shim.c= | C bridge: cached dlopen grammar plugin, parse, flatten named nodes (vendored tree-sitter runtime in =vendor/tree-sitter=) |
 | =repo.blood= | scope table, =load_review= via bundled =pkg/git= (captures =FileContext= snapshots/definitions + grammar enrichment), row building, =relocate= (semantic then quote fallback), commit/branch pickers |
-| =store.blood= | =.git/bldiff/= layout: branch/session-keyed drafts, saved views, =submissions/<id>.json=, =consumers/<name>.cursor=, =clear_all_state= |
+| =store.blood= | =.git/bldiff/= layout: branch/session-keyed drafts, saved views, =submissions/<id>.json=, =consumers/<name>.cursor=, =clear_all_state=, =state_root_exists= |
+| =clipboard.blood= | platform clipboard command selection + stdin write for `y` copy |
 | =ipc.blood= | =$TMPDIR/bldiff/<fnv(git-dir)>.sock=, nonblocking listener, one-line commands |
 | =app.blood= | =Ui= state, =Palette= defaults, keybind dispatch, pickers, command palette, =wrap_chunks=, =build_lines=, =paint= (=terminal.Grid= via the =pkg/tui= runtime) |
 | =config.blood= | =bldiff.toml= discovery, =[colors]=/[keys]=/[ui]=/[treesitter]=/[grammars.*]= parsing, =color_keys()=, =load_config()= |
@@ -886,12 +886,13 @@ Built in Blood 0.0.25 alongside this document.
 - *Dirty badge*: the loop stats the reviewed files + index every 500 ms; any mtime/size change flips the badge. New untracked files outside the loaded review are not noticed until =r=.
 - *Forge sinks*: =bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab, unless =--state= given), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=. Only =[comment]= entries are posted; =[todo]=/=[ask]= are filtered with warnings. Comments whose file is not in the PR/MR changed-file list (fetched best-effort via =gh pr view --json files= / =glab api .../diffs=) are dropped with warnings; if only discarded comments remain for a plain comment review, posting is skipped while the cursor still advances. The TUI =S= / submit commands run preflight (=bldiff submit-plan=) and posting (=bldiff submit --state ... [--body]=) as background children with footer spinners; the JSON plan opens the master-stack floating widget (Summary left, Review state radio top right, Review comment composer bottom right; Tab focus Summary -> Review state -> Review comment; Ctrl-s confirmation popup) and then uses =post_prepared_submission=.
 - *PR scopes and discussions*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. The chosen scope (and PR metadata) is saved per branch in =views/<branch-key>.json= and restored on startup, including the PR header/status; state is per scope/PR session under =sessions/<branch-key>/<session-key>.json= (default uncommitted remains =branches/<branch-key>.json=), with legacy branch state adopted by the first non-default session before a view exists. Synced PR discussions persist roots + =remote_replies= in session state (no volatile thread list); =Y= syncs (`sync_pr`, also auto after selecting/restoring a PR scope with a configured forge and periodically per =[forge] sync_interval= when idle), =T= toggles the remote discussion layer while local comments stay visible (discussions default visible unless hidden with =T= in this session), =Enter= collapses, =R= replies, =E= edits own last comment, and unanchored discussions live in a bottom =PR discussions= section.
+- *Clipboard and clear-all*: lowercase `y` (`copy_selection`) copies the current diff row or `v` range as raw source lines (no diff prefixes) using `pbcopy`/`wl-copy`/`xclip`/`xsel`, with `$BLDIFF_CLIPBOARD` override; status reports count/errors and range selection clears on success. `Clear all bldiff state` in the palette opens a confirmation picker, removes `.git/bldiff`, resets scope/PR/forge/indicator/comments/discussions/submit-plan/picker/composer/search, bumps `Ui.state_epoch` so stale forge jobs are ignored/aborted, and `check_external_clear` resets the TUI when external `bldiff clear` removes the tree.
 - *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette (including =discussion=/=discussion_bg=), =[ui]=, =[forge] sync_interval=, =[treesitter]= options, all builtin =[grammars.<name>]= sources, and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()=, every binding in =default_keybind_specs()=, and every builtin grammar name.
 
 ** Known gaps (not yet done)
 
-- *Clear-all-state follow-up*: `bldiff clear` removes `.git/bldiff` from the CLI; add a TUI palette command (with confirmation) and make a running TUI handle full-state deletion gracefully (reset/reload comments, discussions, submit flow, saved view/session, forge/origin indicator, including external clears).
-- *PR sync*: reconciles root/reply PR/MR discussions (import/map/update/delete and pending retirement) into persisted session state with `Y`/auto/`[forge] sync_interval`; Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` cover visibility/reply/edit workflows. Future lowercase `y` clipboard copy on line/range remains open.
+- *Clear-all-state follow-up (done)*: `bldiff clear` removes `.git/bldiff` from the CLI; the TUI palette now has `Clear all bldiff state` with a confirmation picker. Clear-all resets comments/discussions, submit/plan and picker/composer state, scope/session (back to uncommitted), saved view, forge choice/indicator, and increments a state epoch so queued/active forge results are ignored/aborted. The main loop also detects external `bldiff clear` and resets gracefully.
+- *PR sync*: reconciles root/reply PR/MR discussions (import/map/update/delete and pending retirement) into persisted session state with `Y`/auto/`[forge] sync_interval`; Tangled comments have no file/line positions, and GitLab midway retry can still duplicate draft notes. `T`/`R`/`E` cover visibility/reply/edit workflows.
 - *Range selection across hunk boundaries (bug)*: `selection_target` currently checks same file only, so visual ranges can cross hunks/headers; fix with upcoming hunk expansion/unfolding design (must decouple `]h`/`[h` navigation if needed). See §13.
 - Without an installed grammar plugin, semantic anchors use the built-in heuristic structural scanner (common brace languages + Python); unsupported extensions/top-level lines/parse failures/node-spanning ranges stay quote-only. Grammar plugins are native code (trusted installs only), known-name installs require =git= and a C compiler, local dirs require =tree-sitter.json= + parser files (source-only grammar checkouts with =grammar.js= auto-generate via the =tree-sitter= CLI when present in a temp copy, else need =tree-sitter generate= run first), and C++ scanners need a C++ compiler. Known =blood= grammar tracks branch =main= (no tags yet). No =pkg/tree_sitter=/=.bstb= tooling is added to =package.lock=; the vendored runtime is compiled into bldiff itself.
 - Forge posting is per-current-branch and lacks retry idempotency: a GitLab mid-submission failure leaves the cursor unadvanced and can duplicate notes on retry; Tangled comments are combined top-level markdown because its CLI has no inline comments/threading/review states yet; Tangled PR review/any lists show all open PRs (no reviewer filter); =E= edits the last own comment in a thread rather than picking among several own comments.
@@ -918,9 +919,11 @@ Built in Blood 0.0.25 alongside this document.
   likely needs decoupling hunks from traditional git diff patch groupings.
   Fix the current bug where `selection_target` allows a range across hunk
   boundaries (it only checks same file) when designing this.
-- *Clipboard copy (`y`)*: after PR/forge work, lowercase `y` on a line or `v`
-  range copies contents to clipboard (planned; distinct from `Y` sync). Decide
-  raw source vs diff prefix and implement platform clipboard + tests.
+- *Clipboard copy (`y`, done)*: lowercase `y` copies the current diff line or
+  `v` range as raw source lines (no diff prefixes) to the clipboard; `Y` stays
+  sync. Uses `pbcopy` on macOS, `wl-copy`/`xclip`/`xsel` on Linux, with
+  `$BLDIFF_CLIPBOARD` override; reports copied count/failure in status and
+  clears the range selection on success.
 - *Header bar*: below the scope line, show the name of the file that is
   partially scrolled out of view at the top; with treesitter, breadcrumbs or
   a sticky context line (nvim-treesitter-context style). Make the header pop

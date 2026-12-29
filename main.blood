@@ -885,6 +885,12 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
 
 fn poll_forge_child(mut ui: Ui, move active: Option<ForgeChild>) -> Option<ForgeChild> needs { std.sys.Process, std.sys.Fs } {
     let .Some(run) = move active else { return .None }
+    if run.job.epoch != ui.state_epoch {
+        let ForgeChild { child, job } = run
+        let _ = job
+        std.sys.IoChild.abort(move child)
+        return .None
+    }
     let waited: std.Option<std.sys.Exit> = try {
         run.child.wait_within(0u64)?
     } catch {
@@ -1013,6 +1019,8 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 suspend = true
                 break
             }
+            // Notice full-state deletion early so in-flight forge children are invalidated.
+            if check_external_clear(mut ui) { redraw = true }
             // 1b. Start/drain a background grammar install/update child.
             let had_grammar: bool = active_grammar is .Some(_) || ui.grammar_job is .Some(_)
             let current_grammar: Option<GrammarChild> = move active_grammar

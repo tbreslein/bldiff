@@ -170,6 +170,7 @@ The loop:
 | =t= | add a =[todo]= for the agent on the current line |
 | =a= | add an =[ask]= (payload =[question]=) for the agent |
 | =c= | add a PR comment for the forge (yellow border in example config) |
+| =y= | copy the current diff line, or the =v= range, as raw source lines (=+ / - / space diff prefixes stripped=) to the clipboard; =$BLDIFF_CLIPBOARD= overrides the clipboard command (whitespace-separated) |
 | =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
 | =r= | reload the diff; relocate comments, keeping stale ones in the bottom section |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
@@ -189,6 +190,7 @@ The loop:
 | =Y= | sync PR comments (=sync_pr=; background spinner; resets the periodic timer) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
 | =:= then =Sync PR comments= | same as =Y= |
+| =:= then =Clear all bldiff state= | confirmation picker; removes the whole =.git/bldiff= tree and resets the TUI to uncommitted |
 | =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
 | =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review state → Review comment (all three tiles stay visible) |
 | =Ctrl-s= in the submit widget | open the small send-confirmation popup (=Enter= confirms, =Esc= goes back) |
@@ -527,14 +529,13 @@ immediately after a successful forge submission/review from the TUI, and
 periodically when =[forge] sync_interval > 0= (idle PR scopes only; no status
 churn when nothing changed).
 
-*Known limitations:* =bldiff clear= removes all local state from the CLI, but
-there is no TUI palette command for a full reset yet, and a running TUI does
-not react to external full-state deletion until restarted. Tangled comments
-have no file/line positions, and GitLab retry after a midway failure can
-still duplicate draft notes. Range selection currently checks only the file,
-so a visual range can cross hunk boundaries; fixing that is planned with hunk
-expansion/unfolding. Lowercase `y` is reserved for a future clipboard copy
-command. See DESIGN §9/§13 and HANDOFF.md.
+*Known limitations:* Tangled comments have no file/line positions, and
+GitLab retry after a midway failure can still duplicate draft notes. Range
+selection currently checks only the file, so a visual range can cross hunk
+boundaries; fixing that is planned with hunk expansion/unfolding. Clipboard
+copy uses =pbcopy= on macOS and =wl-copy=/=xclip=/=xsel= on Linux (a running
+TUI reacts to external =bldiff clear= within the 500 ms loop tick). See
+DESIGN §9/§13 and HANDOFF.md.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
@@ -580,8 +581,11 @@ notes on retry.
 
 =bldiff clear= removes the whole =.git/bldiff= state tree (drafts/sessions,
 saved views, submissions, consumer cursors, and the saved forge choice); it is
-safe to run when no state exists. =C C= in the TUI clears only the active
-scope/session.
+safe to run when no state exists. The TUI's =:= → =Clear all bldiff state=
+command offers the same full reset after a confirmation picker and resets back
+to the uncommitted scope; a running TUI also notices external =bldiff clear=
+and resets itself (cancelling stale in-flight forge results). =C C= in the TUI
+clears only the active scope/session.
 
 Everything is local to the checkout, inside the worktree's git dir
 (=<git-dir>/bldiff/=; a linked worktree gets its own):

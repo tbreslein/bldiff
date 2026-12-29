@@ -210,7 +210,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 110 tests, all pass
+blood test           # 115 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
@@ -402,10 +402,28 @@ Known behavior / constraints:
 - `run_wait` still re-enumerates/sorts all submission ids every 100 ms; a
   cached max-id or timestamp could make long-lived waits cheaper.
 
+## Completed: clipboard copy + TUI clear-all state
+
+- Lowercase `y` -> `copy_selection` copies the current diff line or `v` range
+  as raw source lines (diff prefixes stripped) using `pbcopy` on macOS or
+  `wl-copy`/`xclip`/`xsel` on Linux, with `$BLDIFF_CLIPBOARD` override
+  (whitespace-split); status reports copied line count/failure and successful
+  copy clears the range selection. Help/footer/example config/docs updated.
+- `:= -> Clear all bldiff state` (`clear_all_state`, unbound palette command)
+  opens a `PickKind.ClearAllConfirm` picker; confirming removes `.git/bldiff`
+  and resets comments/discussions, comment rows, cursor/scroll/range/reanchor,
+  submit plan, picker/composer/search state, scope to uncommitted with no PR,
+  forge choice/indicator, sync timer, and submission plan state. `Ui` tracks
+  `state_epoch`/`state_present`; forge jobs carry the epoch, stale child
+  results are ignored and active stale forge children are aborted in
+  `poll_forge_child`. The main loop checks `state_root_exists` early each tick
+  (before polling forge children) and `check_external_clear` resets the TUI
+  when another process runs `bldiff clear`.
+
 ## Completed: PR discussions + sync controls (implemented)
 
 - `Y` is bound to `sync_pr` by default (mirrored in example config; lowercase
-  `y` remains reserved for clipboard copy). `[forge] sync_interval = 0`
+  `y` now copies the selected line/range). `[forge] sync_interval = 0`
   (non-negative seconds; malformed/negative -> 0) drives the periodic sync
   scheduler in `app.blood`/`main.blood`. Sync also auto-queues once after PR
   picker selection and saved-PR restore when a forge is configured (idle
@@ -457,7 +475,11 @@ Known behavior / constraints:
   GitLab `line_range` parsing (including nullable line_range type), range-end
   anchoring for local and synced comments, immediate post-submit sync queue,
   reply separator row, background reply/edit spinner jobs, GitLab
-  null-position replies, and login JSON fallback tests. 110 tests pass.
+  null-position replies, and login JSON fallback tests. Clipboard copy tests
+  cover single-line/raw-range selection plus platform override command writing
+  stdin; clear-all tests cover confirmation/cancel, full `.git/bldiff` removal,
+  in-memory view/forge/scope/submit-plan reset, stale job epoch ignore, and
+  external clear detection/reset. 115 tests pass.
 
 ## Recorded future ideas / bugs (next)
 
@@ -470,13 +492,6 @@ Known behavior / constraints:
   PR in `start_sync` when no PR is selected (`current_pull_request`), and
   deleting your own synced comment (`delete_forge_comment` via `x`). Investigate
   a shared pending-forge-job pattern/type and cancellation/reload behavior.
-- **Clipboard copy (`y`)**: PR discussion UI is done, so this is the likely
-  next task. Add lowercase `y`
-  on a line or `v` range to copy the selected contents to the clipboard
-  (cmd `copy_selection`? distinguish from uppercase `Y` sync). Preserve raw
-  source lines vs diff prefix decision; use platform clipboard mechanism and
-  report status; add to keymap/example config/help/docs/tests. Wait until PR
-  discussion UI is done.
 - **Range selection across hunks / hunk expansion**: bug — visual ranges can
   currently cross hunk boundaries (even include other hunks/headers);
   `selection_target` only checks same file, not same hunk. Ranges should stay
@@ -484,11 +499,6 @@ Known behavior / constraints:
   expansion: expand a hunk by N lines on either side, or fold/unfold lines
   between hunks; may need to decouple hunk navigation (`]h`/`[h`) from the
   traditional git diff hunk boundaries. Record design before implementing.
-- **TUI clear-all-state command**: `bldiff clear` is CLI-only. Add palette
-  command with confirmation and make a running TUI handle full `.git/bldiff`
-  deletion gracefully (reset/reload comments, discussions, submit/plan state,
-  saved view/session state, forge/origin indicator; external clear while TUI
-  runs).
 
 ## Remaining backlog after PR discussions + sync controls
 

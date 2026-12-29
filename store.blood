@@ -61,6 +61,11 @@ pub fn clear_all_state(git_dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }
 }
 
+/// True while the local bldiff state tree exists; used to notice external clears.
+pub fn state_root_exists(git_dir: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(root_dir(git_dir))? } catch { _ => false }
+}
+
 pub fn clear_state_key(git_dir: str, branch: str, session: str) -> bool needs { std.sys.Fs } {
     let path: str = state_path_key(git_dir, branch, session)
     let removed: bool = try { std.sys.Fs.remove(path)?; true } catch {

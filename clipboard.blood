@@ -1,0 +1,65 @@
+/// Platform clipboard helper for the `y` copy command.
+namespace bldiff
+
+fn clipboard_override() -> Option<Vec<str>> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("BLDIFF_CLIPBOARD") {
+        .Some(cmd) => {
+            let out: Vec<str> = []
+            for raw in cmd.split(" ") {
+                let t: str = raw.trim().clone()
+                if t.len() > 0u64 { out.push(t) }
+            }
+            if out.len() > 0u64 { .Some(out) } else { .None }
+        },
+        .None => .None,
+    }
+}
+
+/// Clipboard command candidates in preference order. `$BLDIFF_CLIPBOARD` overrides
+/// autodetection with a whitespace-split command line.
+pub fn clipboard_candidates() -> Vec<Vec<str>> needs { std.sys.Env } {
+    match clipboard_override() {
+        .Some(argv) => return [argv],
+        .None => (),
+    }
+    if std.os.target_os() == 1u8 {
+        return [["pbcopy".clone()]]
+    }
+    [
+        ["wl-copy".clone()],
+        ["xclip".clone(), "-selection".clone(), "clipboard".clone()],
+        ["xsel".clone(), "--clipboard".clone(), "--input".clone()],
+    ]
+}
+
+fn write_clipboard(argv: Vec<str>, text: str) -> bool needs { std.sys.Process } {
+    if argv.len() == 0u64 { return false }
+    let cmd: std.sys.Command = std.sys.command(argv[0].clone())
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    let child: std.sys.IoChild = try { std.sys.spawn_io(cmd, opts)? } catch { _ => return false }
+    let wrote: bool = try { child.write_all(std.bytes.of_str(text))?; true } catch { _ => false }
+    child.close_stdin()
+    if !wrote {
+        child.abort()
+        return false
+    }
+    let exit: std.sys.Exit = try { child.wait()? } catch { _ => return false }
+    match exit {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+pub fn copy_text_to_clipboard(text: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    for argv in clipboard_candidates() {
+        if write_clipboard(argv, text.clone()) { return true }
+    }
+    false
+}
