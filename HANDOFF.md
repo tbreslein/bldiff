@@ -42,9 +42,22 @@ discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 
 ## Next steps
 
-No pending task section; pick from the remaining backlog below. Review-progress
-sidebar / per-hunk reviewed marks (and tying hunk expansion into them) remains
-future UX work (DESIGN §13).
+1. **Interactive smoke pass** of the hunk-expansion follow-ups in a real
+   terminal (tests are headless; no automated terminal-paint test exists):
+   confirm fold markers are hidden by default and `[ui] show_fold_markers =
+   true` restores them; `+`/`-`/`O` work with markers hidden; `r` reload keeps
+   expansion for unchanged hunk content across line shifts, resets an edited
+   hunk and clears on scope switch/clear-all; newly added hunks start
+   collapsed; folded-line comments stay anchored through collapse/re-expand;
+   range/search/cursor navigation remains sound.
+2. **Next substantial feature — review-progress sidebar** (DESIGN §13):
+   collapsible sidebar tracking staged and unstaged files; human can mark
+   hunks and files reviewed; marking all hunks of a file auto-marks the file;
+   files can also be marked reviewed wholesale. Include tying hunk expansion
+   into review-progress marks here (per-hunk state and expansion share hunk
+   identity).
+
+The remaining backlog below is still open after those.
 
 ## Current state
 
@@ -625,8 +638,9 @@ Rough priority (details in DESIGN §9, §11, §12, §13):
    built-in known grammars/tags, and tree-sitter syntax highlighting/structural
    movement using the same bridge/node stream.
 4. File picker through `Picker`/`open_picker`/`paint_picker`; collapsible
-   files/hunks; hunk expansion (above); review-progress sidebar with hunk/file
-   reviewed marks; sticky file context in header; read-only LSP last.
+   files/hunks; sticky file context in header; read-only LSP last.
+   (Review-progress sidebar with hunk/file reviewed marks is promoted to
+   `## Next steps` above.)
 
 Do not widen `package.blood` dependencies without checking `package.lock`; the
 config parser is a deliberate TOML subset until settings grow. If adding
