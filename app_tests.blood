@@ -3292,11 +3292,26 @@ test "review-progress keys mark hunks and files, advance, and toggle sidebar" {
         assert !ui.review.files[0].hunks[0].reviewed && !ui.review.files[0].hunks[1].reviewed
         assert ui.hunk_reviews.len() == 0u64 && ui.status.contains("marked file unreviewed")
 
+        // M marks/unmarks the whole file from a hunk row without stepping through hunks.
+        assert bindings_for(keymap_with([]), "mark_file_reviewed") == "M"
+        ui.cursor = h1
+        let _ = on_key(mut ui, 'M', 0u8, terminal.KEY_PRESS)
+        assert file_reviewed(ui.review.files[0])
+        assert ui.review.files[0].hunks[0].reviewed && ui.review.files[0].hunks[1].reviewed
+        assert ui.hunk_reviews.len() == 2u64
+        assert ui.status.contains("marked file reviewed: a.txt (2 hunks)")
+        let _ = on_key(mut ui, 'M', 0u8, terminal.KEY_PRESS)
+        assert !file_reviewed(ui.review.files[0]) && ui.hunk_reviews.len() == 0u64
+        assert ui.status.contains("marked file unreviewed")
+
         // Active visual range blocks marking reviewed.
         ui.cursor = h0 + 1u64
         let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
         assert ui.visual is .Some(_)
         let _ = on_key(mut ui, 'm', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("finish range selection")
+        assert !ui.review.files[0].hunks[0].reviewed
+        let _ = on_key(mut ui, 'M', 0u8, terminal.KEY_PRESS)
         assert ui.status.contains("finish range selection")
         assert !ui.review.files[0].hunks[0].reviewed
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)

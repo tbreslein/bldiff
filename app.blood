@@ -2100,6 +2100,42 @@ fn toggle_sidebar_command(mut ui: Ui) {
     }
 }
 
+fn toggle_file_review_command(mut ui: Ui, fi: u64) needs { std.sys.Fs } {
+    if fi >= ui.review.files.len() { return }
+    let path: str = ui.review.files[fi].path.clone()
+    let want: bool = !file_reviewed(ui.review.files[fi])
+    let hn: u64 = ui.review.files[fi].hunks.len()
+    let _ = mark_file_reviewed(mut ui.review, fi, want)
+    let saved: bool = refresh_review_marks(mut ui)
+    if want {
+        if hn > 0u64 {
+            set_mark_status(mut ui, saved, "marked file reviewed: ${path} (${hn} hunks)")
+        } else {
+            set_mark_status(mut ui, saved, "marked file reviewed: ${path}")
+        }
+    } else {
+        set_mark_status(mut ui, saved, "marked file unreviewed: ${path}")
+    }
+}
+
+fn mark_file_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
+    if ui.visual is .Some(_) {
+        set_status(mut ui, "finish range selection before marking reviewed")
+        return
+    }
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n {
+        set_status(mut ui, "nothing to mark reviewed")
+        return
+    }
+    let fi: u64 = ui.review.rows[ui.cursor].file_index
+    if fi >= ui.review.files.len() {
+        set_status(mut ui, "move to a file to mark it reviewed")
+        return
+    }
+    toggle_file_review_command(mut ui, fi)
+}
+
 fn mark_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
     if ui.visual is .Some(_) {
         set_status(mut ui, "finish range selection before marking reviewed")
@@ -2113,21 +2149,7 @@ fn mark_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
     let row = ui.review.rows[ui.cursor]
     if row.kind is RowKind.FileHeader && ui.cursor_comment is .None {
         let fi: u64 = row.file_index
-        if fi >= ui.review.files.len() { return }
-        let path: str = ui.review.files[fi].path.clone()
-        let want: bool = !file_reviewed(ui.review.files[fi])
-        let hn: u64 = ui.review.files[fi].hunks.len()
-        let _ = mark_file_reviewed(mut ui.review, fi, want)
-        let saved: bool = refresh_review_marks(mut ui)
-        if want {
-            if hn > 0u64 {
-                set_mark_status(mut ui, saved, "marked file reviewed: ${path} (${hn} hunks)")
-            } else {
-                set_mark_status(mut ui, saved, "marked file reviewed: ${path}")
-            }
-        } else {
-            set_mark_status(mut ui, saved, "marked file unreviewed: ${path}")
-        }
+        toggle_file_review_command(mut ui, fi)
         return
     }
     let .Some((fi, hi)) = target_hunk_for_cursor(ui) else {
@@ -4130,6 +4152,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "expand_all_hunks" => expand_all_hunks_command(mut ui),
         "toggle_sidebar" => toggle_sidebar_command(mut ui),
         "mark_reviewed" => mark_reviewed_command(mut ui),
+        "mark_file_reviewed" => mark_file_reviewed_command(mut ui),
         "next_unreviewed" => next_unreviewed_command(mut ui),
         "prev_unreviewed" => prev_unreviewed_command(mut ui),
         "prev_thread" => jump_comment(mut ui, false, false),

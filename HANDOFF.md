@@ -51,11 +51,12 @@ discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
   uses the narrower pane width and prefixes reviewed file/hunk headers with
   `✓`. Commands:
   `toggle_sidebar` (`b`), `mark_reviewed` (`m`: hunk toggle + advance to next
-  unreviewed; file-header wholesale toggle), `next_unreviewed` (`u`) /
+  unreviewed; file-header wholesale toggle), `mark_file_reviewed` (`M`:
+  whole-file toggle from any row in the file), `next_unreviewed` (`u`) /
   `prev_unreviewed` (`U`); visual
   ranges refuse marking; zero-hunk/binary files use explicit file marks.
 - `keys.blood` + `example-config/bldiff.toml`: registered the three commands
-  and default keys `b`/`m`/`u`/`U`; example config mirrors them.
+  and default keys `b`/`m`/`M`/`u`/`U`; example config mirrors them.
 - README/DESIGN updated; tests now 157 pass (added model/UI/Grid/reload tests,
   plus staged/unstaged flags and clear-all review reset). Cover sheet:
   `HunkReview` keys match `HunkExpansion` keys across shifted reloads; edited

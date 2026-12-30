@@ -39,8 +39,9 @@ Works today:
   review files in diff order with staged/unstaged badges, per-file hunk
   progress, and reviewed marks. =m= marks the current hunk reviewed and
   advances to the next unreviewed hunk (or unmarks a reviewed one); =m= on a
-  file header marks/unmarks the whole file wholesale; =u= / =U= jump to the
-  next / previous unreviewed hunk (wrapping). Marking every hunk of a file marks the file reviewed
+  file header or =M= anywhere in the file marks/unmarks the whole file
+  wholesale without stepping through hunks; =u= / =U= jump to the next /
+  previous unreviewed hunk (wrapping). Marking every hunk of a file marks the file reviewed
   automatically. Hunk marks share the content-based hunk identity used by
   expansion requests, persist per branch/scope session under
   =.git/bldiff/progress/= and restore on restart, survive =r= reloads across
@@ -180,6 +181,7 @@ The loop:
 | =O= | expand all hidden context in the current file's hunks |
 | =b= | toggle the review-progress sidebar |
 | =m= | mark the current hunk reviewed (advance to next unreviewed) or unmark it; on a file header mark/unmark the whole file |
+| =M= | mark/unmark the whole current file reviewed from anywhere in it |
 | =u= / =U= | jump to the next / previous unreviewed hunk (wraps) |
 | =[= then =t= / =]= then =t= | previous / next thread (comment) |
 | =[= then =d= / =]= then =d= | previous / next draft |
