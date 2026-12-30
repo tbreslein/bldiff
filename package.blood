@@ -7,7 +7,7 @@ Package {
         common: Link {
             c_sources: ["vendor/tree-sitter/lib/src/lib.c", "ffi/ts_shim.c"]
             include_dirs: ["vendor/tree-sitter/lib/include", "vendor/tree-sitter/lib/src"]
-            c_flags: ["-std=c11"]
+            c_flags: ["-std=gnu11"]
         }
     }
     deps: [

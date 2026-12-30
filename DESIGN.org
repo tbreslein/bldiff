@@ -947,6 +947,118 @@ Built in Blood 0.0.25 alongside this document.
 - *LSP, read-only*: goto-definition and displaying docs; one of the last
   things to explore.
 
+** From diffler (reviewed 2026-12-30)
+
+Reference: =https://github.com/matheusfillipe/diffler= at =3d5dda0=
+(MIT/Apache-2.0), a Rust/ratatui magit-like git UI with embedded MCP.
+Ideas below were evaluated against bldiff's sealed-submission model; none
+are scheduled yet.
+
+*** Fits (aligned, take first)
+
+- *Viewed/reviewed marks* (matches the planned review-progress sidebar):
+  diffler stores =Session.viewed= as =path -> content_hash= and checks
+  =is_viewed(path, &file.content_hash())=, so an edited file clears its mark
+  automatically; a refresh prunes departed files. Its sidebar has a =review=
+  layout split into "To review" and folded "Viewed" buckets; =m= marks and
+  advances, =m= on a directory/bucket header marks its whole subtree, =u=
+  jumps to the next unviewed, and list filters are tri-state
+  (off / hide / only) with =!= to invert. For bldiff, key hunk marks by the
+  canonical content hunk key already used for hunk expansion so unchanged
+  hunks keep their review state across line shifts and edited hunks fall
+  back to unreviewed.
+- *Auto-refresh watcher*: diffler watches the worktree plus an external
+  gitdir with a 200ms debounce (=notify-debouncer-full=), ignores its own
+  state dir, =.jj=, =.git/objects= and lockfiles (but keeps project
+  lockfiles), falls back to polling when the watcher reports unhealthy, and
+  runs refresh on a worker that restores cursor/folds and token-guards stale
+  enrichment. bldiff already has relocation, hunk keys and async jobs, so
+  this could replace the dirty badge + =r=, with the caveat that refresh
+  should wait while a composer or range selection is active so edits do not
+  move the line under the human's cursor mid-thought.
+- *Syntax highlighting and structural diff via the existing tree-sitter
+  grammars*: diffler highlights the whole file, slices styles onto diff rows,
+  pairs similar lines with grapheme-level intraline emphasis, and its AST
+  diff marks whitespace-only reformatting so it renders dimmed as context
+  (=≈=) instead of red/green. It also offers selectable line-diff
+  algorithms (histogram default, patience, myers, minimal) plus git's indent
+  heuristic, side-by-side toggle (=|=), live context-line keys (~+~,
+  ~-~, ~=~), and hunk folds (=za=/=zM=/=zR=) whose fold row carries change
+  counts and comment count. Since bldiff already vendors tree-sitter and loads grammar
+  plugins for anchors, syntax highlighting and reformat detection are mostly
+  renderer work; the plugin fallback path must keep plain rows working.
+- *Threaded comments and agent replies*: diffler models comments with
+  =author=, status (=Open=/=Replied=/=Resolved=), replies with =remote_id=,
+  a stop =title= and an =anchor_ref= (=path#symbol=, =path:a-b=, =path=).
+  Agent tools include =reply_comment=, =propose_resolve= (only flags a
+  thread replied and adds no duplicate note; only the human resolves),
+  =edit_comment= / =delete_comment= (refuse forge-owned comments, refuse
+  deleting a comment someone replied to, edit instead), and =as_human=
+  drafts that post as the human after review. Its skill text is worth
+  copying for bldiff's =skill.blood=: one comment per concrete problem, lead
+  with change and reason, full sentences with identifiers in backticks,
+  plain verbs, and don't restate the answer in the resolve flag. For bldiff
+  keep sealed submissions as the only push to the agent, but persist agent
+  replies/answers (new CLI verb over the existing socket/store) and render
+  them under the original comment box; human-only resolve/edit. A small
+  =report_activity= equivalent over the existing per-repo socket could show
+  what the agent is doing in the footer/status.
+- *Walkthroughs*: the agent publishes its reading order as a summary plus
+  stops, each an anchored agent comment (=path#symbol=, =path:a-b=, or
+  file), stored as its own review source pinned to the commit =HEAD= at
+  publish time; slides show the whole file with the anchored span banded,
+  =m= marks a slide seen, =u= jumps to unseen, =r= replies to the stop,
+  revisions pass stop ids back to keep comment threads, and limits are
+  small (8KB body / 64KB total / 20 stops) with actionable rejection
+  messages. Diagrams (=mermaid= flowchart/sequence and =callstack= cards
+  with clickable code anchors) are impressive but can be deferred. A reduced
+  version fits bldiff's existing semantic anchors and =bldiff show= well:
+  stops jump through the same relocation machinery and could live in
+  =.git/bldiff/= without becoming a git/forge review source.
+
+*** Cherry-picks (smaller or later)
+
+- *PR/forge*: hide bot comments everywhere with =H= (bot detection per forge:
+  =[bot]= suffix, GitHub =type: Bot=, GitLab token naming, configurable
+  list; hide bot threads unless a person replied); a PR page with description
+  and conversation between PR list and diff; PR list filter presets with =!=
+  inversion; per-forge capability flags instead of forks for
+  =resolve_threads= and file-level comments; fetch PR heads without checkout
+  via =refs/pull/<n>/head= (or GitLab merge-request ref); GitLab edits/deletes
+  key off the discussion owning the note and writes use multipart fields
+  (already largely matched by bldiff); fork remote selection order
+  (=ci.remote= -> push remote -> origin); middleware failing PR detail
+  fetches can park MCP calls until loaded (useful only if bldiff ever adds an
+  async PR page).
+- *Composer/UI*: parked drafts per target (clicking away closes the composer
+  but keeps its text and restores it when reopened); =```suggestion= block
+  rendered as a mini-diff; comments sidebar (=C=) with grouping by
+  file/author/status, filters and author colors; =$EDITOR= handoff
+  (=<c-g>=) from every text box, not only comments; symbol lens (=*=) for
+  usages on the cursor line; file picker (=gf=); mouse context menus and
+  resizable panes (both lower priority, more code).
+- *Config*: layered merge with per-key origin tracking and =config --dump=
+  showing which file set each value (bldiff currently takes the first file);
+  saving per-repo syntax rules while refusing anything that would not parse
+  back.
+- *Engineering*: pure core crate with no terminal dependencies; versioned
+  per-review-source state files with migration from legacy layout and
+  skip-and-report of corrupt files rather than failing the whole load; PTY
+  e2e tests that drain output continuously (a bare sleep fills the PTY and
+  hangs the app) plus snapshot tests and perf ceilings in CI.
+
+*** Deliberately not copying
+
+- MCP server, live comment pushes/channels, stdio proxy and per-user
+  instance registry: conflicts with bldiff's deliberate sealed pull loop
+  where =wait= works with the TUI closed and nothing streams while typing.
+- Full magit git UI (stage/commit/branch/stash/push/pull, worktrees, PR
+  creation), jj backend, CI run logs, image previews, avatars, mermaid
+  renderer and multi-repo tabs: real product surface, but not bldiff's core
+  agent-review loop. Revisit only on concrete demand.
+- Bundled language grammars: bldiff's installable grammar plugins are lighter
+  and already cover the anchor use case.
+
 * 14. Configuration
 
 - *Discovery order*: =<repo-root>/bldiff.toml= first, then
