@@ -20,6 +20,12 @@ priv fn make_test_ui(root: str, git_dir: str, rv: Review, state: StateData, rows
     }
 }
 
+priv fn grid_row_text(g: terminal.Grid, row: u64) -> str {
+    let out = ""
+    for col in 0..g.cols { out.push(terminal.cell_text(g, col, row)) }
+    out
+}
+
 priv fn press_nav(mut ui: Ui, prefix: u32, key: u32) needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let _ = on_key(mut ui, prefix, 0u8, terminal.KEY_PRESS)
     let _ = on_key(mut ui, key, 0u8, terminal.KEY_PRESS)
@@ -3167,4 +3173,55 @@ test "expand-all expansion persists while newly added hunks start collapsed" {
         }
         assert got_twenty && got_eighty && got_fifty
     }
+}
+
+test "paint escapes terminal hazards in header, diff rows, and footer" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  bad\u{1b}[31m.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,1 +1,1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "evil\u{1b}[31m\u{202e}txt", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "PR \u{1b}[2J title".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 3u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.width = 80u64
+    ui.height = 12u64
+    ui.status = "status \u{202e} bad".clone()
+    let lines: Vec<VLine> = build_lines(ui)
+    let g: terminal.Grid = terminal.new_grid(80u64, 12u64)
+    paint(mut g, ui, lines.view_of())
+    let all = ""
+    for r in 0..12u64 { all.push(grid_row_text(g, r)) }
+    assert !all.contains("\u{1b}") && !all.contains("\u{202e}")
+    assert grid_row_text(g, 0u64).contains("x1b")
+    assert grid_row_text(g, 1u64).contains("x1b")
+    assert grid_row_text(g, 3u64).contains("x1b") && grid_row_text(g, 3u64).contains("202e")
+    assert grid_row_text(g, 11u64).contains("202e")
+}
+
+test "paint escapes terminal hazards in picker and window helper text" {
+    let pal = default_palette()
+    let g: terminal.Grid = terminal.new_grid(80u64, 24u64)
+    let p = Picker {
+        kind: PickKind.Command,
+        title: "pick \u{1b}[31m".clone(),
+        items: [PickerItem { label: "item \u{202e} bad".clone(), value: "v".clone() }],
+        shown: [0u64], sel: 0u64, scroll: 0u64,
+        query: tui.TextInputState.multiline().with_text("q\u{1b}"),
+        mode: ScopeMode.Uncommitted, first: "".clone(),
+    }
+    paint_picker(mut g, p, pal)
+    let all = ""
+    for r in 0..24u64 { all.push(grid_row_text(g, r)) }
+    assert !all.contains("\u{1b}") && !all.contains("\u{202e}")
+    assert all.contains("x1b") && all.contains("202e")
+
+    let g2: terminal.Grid = terminal.new_grid(20u64, 2u64)
+    paint_at_row(mut g2, 0u64, 0u64, 20u64, "x\u{202e}y", make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE))
+    let row: str = grid_row_text(g2, 0u64)
+    assert !row.contains("\u{202e}") && row.contains("202e")
 }

@@ -33,7 +33,8 @@ Works today:
   in a bottom section with their location and quote, can be re-anchored to a
   live row or range with =A=, and are skipped by send.
   Semantic anchors use optional tree-sitter grammar plugins when installed
-  and fall back to a built-in structural scanner otherwise.
+  and fall back to a built-in structural scanner otherwise. Untrusted diff and
+  PR text is sanitized for terminal control/BiDi hazards before painting.
 - Forge sinks: =bldiff submit [--gh|--glab|--tangled]= and the TUI's =S= /
   =Submit PR comments= commands (plus explicit GitHub/GitLab/Tangled palette
   entries) check CLI auth, remember the chosen forge in

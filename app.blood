@@ -3890,7 +3890,8 @@ fn paint_float_window(mut g: terminal.Grid, win: FloatWindow, title: str, hint: 
     for yy in win.y0..win.y0 + win.h {
         let _ = terminal.put_str(mut g, win.x0, yy, repeat_text(" ", win.w), panel)
     }
-    let title_text: str = " ${title} "
+    let safe_title: str = std.text.escape_term_hazards(title)
+    let title_text: str = " ${safe_title} "
     let tw: u64 = title_text.str_width()
     let top: str = if tw + 3u64 <= win.w {
         "┌─${title_text}${repeat_text("─", win.w - 3u64 - tw)}┐"
@@ -3902,9 +3903,10 @@ fn paint_float_window(mut g: terminal.Grid, win: FloatWindow, title: str, hint: 
         let _ = terminal.put_str(mut g, win.x0, yy, "│", border)
         let _ = terminal.put_str(mut g, win.x0 + win.w - 1u64, yy, "│", border)
     }
-    let hw: u64 = hint.str_width()
+    let safe_hint: str = std.text.escape_term_hazards(hint)
+    let hw: u64 = safe_hint.str_width()
     let bottom: str = if hw + 3u64 <= win.w {
-        "└─${hint}${repeat_text("─", win.w - 3u64 - hw)}┘"
+        "└─${safe_hint}${repeat_text("─", win.w - 3u64 - hw)}┘"
     } else {
         "└${repeat_text("─", win.inner)}┘"
     }
@@ -3913,7 +3915,8 @@ fn paint_float_window(mut g: terminal.Grid, win: FloatWindow, title: str, hint: 
 
 fn paint_window_row(mut g: terminal.Grid, win: FloatWindow, row: u64, text: str, style: terminal.Style) {
     if row >= win.rows { return }
-    let _ = terminal.put_str(mut g, win.x0 + 1u64, win.y0 + 1u64 + row, pad_to(text, win.inner), style)
+    let shown: str = std.text.escape_term_hazards(text)
+    let _ = terminal.put_str(mut g, win.x0 + 1u64, win.y0 + 1u64 + row, pad_to(shown, win.inner), style)
 }
 
 /// Draws a picker in the shared floating window.
@@ -3967,7 +3970,8 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
 
 fn paint_at_row(mut g: terminal.Grid, x: u64, y: u64, width: u64, text: str, style: terminal.Style) {
     if width == 0u64 { return }
-    let clipped: str = pad_to(text, width)
+    let safe: str = std.text.escape_term_hazards(text)
+    let clipped: str = pad_to(safe, width)
     let _ = terminal.put_str(mut g, x, y, clipped, style)
 }
 
@@ -4106,7 +4110,7 @@ fn paint_submit_widget(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
                 let y: u64 = win.y0 + 1u64 + 6u64 + k
                 paint_at_row(mut g, right_x, y, right_w, ch.text.clone(), panel)
                 if ch.caret_col != NO_ROW && ch.caret_col < right_w {
-                    let cell: str = cell_at(ch.text.clone(), ch.caret_col)
+                    let cell: str = std.text.escape_term_hazards(cell_at(ch.text.clone(), ch.caret_col))
                     let _ = terminal.put_str(mut g, right_x + ch.caret_col, y, cell, reverse_style())
                 }
             }
@@ -4186,7 +4190,8 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     } else {
         ui.review.summary.clone()
     }
-    let head: str = if ui.dirty { "${title_text}   ● changed — r reload" } else { title_text }
+    let safe_title: str = std.text.escape_term_hazards(title_text)
+    let head: str = if ui.dirty { "${safe_title}   ● changed — r reload" } else { safe_title }
     let head_style: terminal.Style = if dim {
         muted_style(pal)
     } else if ui.dirty {
@@ -4194,7 +4199,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     } else {
         make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
     }
-    let ind_text: str = " ${forge_indicator(ui)} "
+    let ind_text: str = " ${std.text.escape_term_hazards(forge_indicator(ui))} "
     let ind_w: u64 = ind_text.str_width()
     if w > ind_w + 8u64 {
         let _ = terminal.put_str_clipped(mut g, 0u64, 0u64, w - ind_w, head, head_style)
@@ -4257,7 +4262,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 if ln.class is .Composer && ln.cursor_col != NO_ROW {
                     let x: u64 = cx + ln.cursor_col
                     if x < w {
-                        let _ = terminal.put_str(mut g, x, y_abs, cell_at(content.clone(), ln.cursor_col), reverse_style())
+                        let _ = terminal.put_str(mut g, x, y_abs, std.text.escape_term_hazards(cell_at(content.clone(), ln.cursor_col)), reverse_style())
                     }
                 }
             }
@@ -4280,7 +4285,8 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             } else {
                 base
             }
-            let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, ln.text.clone(), style)
+            let safe_line: str = std.text.escape_term_hazards(ln.text.clone())
+            let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, safe_line, style)
         }
         i += 1u64
         y += 1u64
@@ -4294,7 +4300,8 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     if picking {
         let busy: str = active_busy_status(ui)
         let pick_foot: str = if busy.len() > 0u64 { "${busy}  —  ${ui.status}" } else { ui.status.clone() }
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${pick_foot}", muted_style(pal))
+        let safe_foot: str = std.text.escape_term_hazards(pick_foot)
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${safe_foot}", muted_style(pal))
         match ui.picker {
             .Some(p) => paint_picker(mut g, p, pal),
             .None => (),
@@ -4305,11 +4312,13 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         let q: str = s.text()
         let caret: u64 = s.caret()
         let shown: str = " /${q}"
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, shown.clone(), make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE))
+        let safe_shown: str = std.text.escape_term_hazards(shown.clone())
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, safe_shown.clone(), make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE))
         let safe: u64 = if caret > q.len() { q.len() } else { caret }
-        let col: u64 = 2u64 + std.text.str_width(q[0u64..safe].clone())
+        let escaped_prefix: str = std.text.escape_term_hazards(q[0u64..safe].clone())
+        let col: u64 = 2u64 + std.text.str_width(escaped_prefix)
         if col < w {
-            let ch: str = cell_at(shown.clone(), col)
+            let ch: str = cell_at(safe_shown.clone(), col)
             let _ = terminal.put_str(mut g, col, foot, ch, reverse_style())
         }
         return
@@ -4326,5 +4335,6 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     } else {
         "t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  v range  y copy  +/- hunk  O expand  d scope  r reload  ? help  q quit".clone()
     }
-    let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${footer}", muted_style(pal))
+    let safe_footer: str = std.text.escape_term_hazards(footer)
+    let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${safe_footer}", muted_style(pal))
 }

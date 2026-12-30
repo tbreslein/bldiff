@@ -38,12 +38,16 @@ discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
   `main.blood` to `Ui.show_fold_markers`; `build_lines` skips emitting `VLine`s
   for `RowKind.Fold` unless true, while `Review.rows` projection and
   cursor/search/comment behavior remain unchanged. README/DESIGN/
-  example-config updated; tests now 146 pass.
+  example-config updated; tests now 149 pass.
+- TUI output escapes terminal hazards (`std.text.escape_term_hazards`) across
+  headers, diff rows, comments/composer, footer/search, pickers, floating
+  windows, submit widget text and cursor cells; Grid paint tests cover
+  diff/header/footer and picker/helper escaping.
 
 ## Next steps
 
 1. **Interactive smoke pass** of the hunk-expansion follow-ups in a real
-   terminal (tests are headless; no automated terminal-paint test exists):
+   terminal (tests are headless/Grid-based; no pty host test exists):
    confirm fold markers are hidden by default and `[ui] show_fold_markers =
    true` restores them; `+`/`-`/`O` work with markers hidden; `r` reload keeps
    expansion for unchanged hunk content across line shifts, resets an edited
@@ -252,7 +256,7 @@ Build and verify:
 ```sh
 cd /Users/tommy/Projects/bldiff
 blood check
-blood test           # 146 tests, all pass
+blood test           # 149 tests, all pass
 blood build -o bldiff
 ./bldiff --version   # 0.2.1
 blood lint           # advisory warnings only
