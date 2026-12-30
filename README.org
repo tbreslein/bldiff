@@ -270,9 +270,9 @@ open a second picker:
 | Unstaged | index → worktree |
 | Staged | HEAD → index |
 | Last commit | HEAD^ → HEAD |
-| HEAD vs commit | HEAD → picked commit |
+| HEAD vs commit | picked commit → HEAD |
 | Commit A vs B | A → B |
-| HEAD vs branch | merge-base(HEAD, branch) → branch |
+| HEAD vs branch | merge-base(HEAD, branch) → HEAD |
 | Branch A vs B | merge-base(A, B) → B |
 | My / reviewed / any pull request | merge-base(target, source) → source |
 

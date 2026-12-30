@@ -59,15 +59,16 @@ head side adds. First pick is base, second is head.
 | Unstaged            | index → worktree               |
 | Staged              | HEAD → index                   |
 | Last commit         | HEAD^ → HEAD                   |
-| HEAD vs commit      | HEAD → picked commit           |
+| HEAD vs commit      | picked commit → HEAD           |
 | Commit A vs B       | A → B                          |
-| HEAD vs branch      | merge-base(HEAD, branch) → branch |
+| HEAD vs branch      | merge-base(HEAD, branch) → HEAD |
 | Branch A vs B       | merge-base(A, B) → B           |
 
 - *Branch comparisons use the merge-base* (=A...B=, PR semantics): diffing
-  from the merge-base to the head shows only what the head branch adds.
-  Commit-to-commit and HEAD-vs-commit comparisons use raw endpoints.
-  Rationale: bldiff is a local stand-in for a PR review.
+  from the merge-base to the head shows only what the head branch adds; for
+  HEAD-vs-branch the head side is HEAD. HEAD-vs-commit and commit-to-commit
+  comparisons use raw endpoints. Rationale: bldiff is a local stand-in for a
+  PR review.
 - Staged and unstaged are separate scopes; uncommitted collapses the working
   tree against HEAD (partial staging is lazygit's problem).
 - *PR scopes*: three picker entries — My pull requests (author =you), My

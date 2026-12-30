@@ -867,10 +867,10 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
         ScopeMode.HeadVsCommit => {
             let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
             let c: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
-            let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
-            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(c)?)
+            let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(c)?)
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
             load_tree_diff(mut a, mut store, old_tree, new_tree)?
-            .Some(c)
+            .Some(h)
         },
         ScopeMode.CommitVsCommit => {
             let ca: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
@@ -885,9 +885,9 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             let b: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
             let mb: git.Oid = git.rev.merge_base(mut store, h, b)? ?? h
             let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(mb)?)
-            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(b)?)
+            let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
             load_tree_diff(mut a, mut store, old_tree, new_tree)?
-            .Some(b)
+            .Some(h)
         },
         ScopeMode.BranchVsBranch => {
             let ca: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
@@ -983,9 +983,9 @@ priv fn scope_labels(scope: Scope, head_short: str) -> (str, str, str) {
         ScopeMode.Unstaged => ("index", "worktree", "unstaged — index → worktree"),
         ScopeMode.Staged => ("HEAD", "index", "staged — HEAD → index"),
         ScopeMode.LastCommit => ("HEAD^", "HEAD", "last commit — HEAD^ → HEAD"),
-        ScopeMode.HeadVsCommit => ("HEAD", scope.a.clone(), "HEAD vs commit ${scope.a}"),
+        ScopeMode.HeadVsCommit => (scope.a.clone(), "HEAD", "HEAD vs commit ${scope.a} — ${scope.a} → HEAD"),
         ScopeMode.CommitVsCommit => (scope.a.clone(), scope.b.clone(), "commit ${scope.a} vs ${scope.b}"),
-        ScopeMode.HeadVsBranch => ("HEAD", scope.a.clone(), "HEAD vs ${scope.a} (merge-base)"),
+        ScopeMode.HeadVsBranch => ("merge-base", "HEAD", "HEAD vs ${scope.a} — merge-base → HEAD"),
         ScopeMode.BranchVsBranch => (scope.a.clone(), scope.b.clone(), "${scope.a} vs ${scope.b} (merge-base)"),
     }
 }

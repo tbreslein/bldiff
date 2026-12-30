@@ -68,6 +68,38 @@ test "load_review sees uncommitted, staged, and committed scopes" {
     }
 }
 
+test "HEAD comparison scopes show HEAD additions as added" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-head-scope")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git(root, ["init", "-q", "-b", "main"])
+        run_git(root, ["config", "user.email", "t@example.test"])
+        run_git(root, ["config", "user.name", "tester"])
+        write_text_file(std.path.join(root, "a.txt"), "old\n")
+        run_git(root, ["add", "-A"])
+        run_git(root, ["commit", "-qm", "base"])
+        run_git(root, ["branch", "base-branch"])
+        write_text_file(std.path.join(root, "a.txt"), "new\n")
+        run_git(root, ["add", "-A"])
+        run_git(root, ["commit", "-qm", "head"])
+
+        for scope in [
+            Scope { mode: ScopeMode.HeadVsCommit, a: "HEAD~1".clone(), b: "" },
+            Scope { mode: ScopeMode.HeadVsBranch, a: "base-branch".clone(), b: "" },
+        ] {
+            let rv: Review = load_review(root, scope)?
+            let adds: u64 = 0u64
+            let dels: u64 = 0u64
+            for row in rv.rows {
+                if row.kind is .Add && row.text == "new" { adds += 1u64 }
+                if row.kind is .Del && row.text == "old" { dels += 1u64 }
+            }
+            assert adds == 1u64 && dels == 1u64
+        }
+    }
+}
+
 test "relocate matches quote on the right side and reports stale when gone" {
     let old: [u8] = std.bytes.of_str("one\ntwo\nthree\n")
     let new: [u8] = std.bytes.of_str("zero\none\nTWO\nthree\nfour\n")
