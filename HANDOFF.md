@@ -20,7 +20,34 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Latest — CI wiring, sticky file header, file picker
+## Latest — ref-aware auto-refresh, deferred sync completion, focusable sidebar
+
+- Commit/branch scopes now auto-refresh on ref movement: `repo.revision_signature`
+  resolves the scope's revision specs to OIDs, `scope_ref_signature` watches
+  HEAD plus scope refs (LastCommit/HeadVsCommit/CommitVsCommit/HeadVsBranch/
+  BranchVsBranch), and Staged watches index + HEAD; worktree edits still do
+  not move commit/branch scopes (tests cover HEAD commits and branch moves).
+- Sync completion under an open modal/composer no longer mutates the live
+  view: `finish_forge_job` validates the payload and stores a `PendingSync`
+  (`Ui.pending_sync`); `maybe_auto_refresh` applies it once idle by
+  reconciling against the latest saved session state (so edits saved while
+  the prompt was open are preserved), then updates UI/status and retires
+  submission copies.
+- Sidebar current-file vs focus styling: the diff-current file uses a `▌`
+  gutter bar + bold review color, while the sidebar-focused row owns the
+  full-row `comment_selected_bg` background (previously both used matching
+  defaults `cursor_bg`/`comment_selected_bg`).
+- Focusable review sidebar: `PaneFocus{Diff,Sidebar}` / `Ui.focus`,
+  `sidebar_selected` path key, `sidebar_collapsed` folder paths; `Tab`
+  (`toggle_focus`) focuses/returns, j/k/page/g/G move, Space toggles
+  directory (or file) fold, Enter on dir toggles / on file jumps to its
+  header at the top of the diff viewport and returns focus, `m`/`M` mark the selected file or directory
+  subtree reviewed/unreviewed, Esc returns, diff-only commands are refused
+  with a hint, and sidebar-scoped footer/help hints plus focused-row
+  highlight/scroll are wired. Scope switches/clear-all reset focus and fold
+  state. Tests now 199 pass.
+
+## Previous — CI wiring, sticky file header, file picker
 
 - CI (`.github/workflows/check.yml`) now runs `blood check`, `blood test`,
   builds `bldiff` and runs `tests/fake_forge_cli.py`, `tests/pty_smoke.py`,
@@ -36,9 +63,9 @@ discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
   floating picker over changed files in diff order, marks the current file and
   reviewed files, fuzzy filters, and jumps to the chosen `FileHeader` clearing
   visual range; allowed during stale-draft re-anchor. Default binding is
-  `["file_picker", "center"]`: `run_binding` defers chain steps after a picker
-  in `Ui.after_picker` until the picker closes, so `center` applies to the
-  chosen file. Tests now 196 pass.
+  `["file_picker"]`: `top_on_selection` scrolls the chosen header to the top
+  of the diff viewport (chain steps after a picker are still deferred in
+  `Ui.after_picker` for custom chains). Tests now 199 pass.
 - Help picker now word-wraps header/detail rows across the actual window width
   (big up to 140 cols on wide terminals) with visual-row scrolling and
   scrollbar, fixing clipping on narrow terminals.
@@ -90,8 +117,8 @@ Three agreed features landed together on `main` (not tagged):
   read for Uncommitted/Unstaged, "" otherwise) so new/untracked/renamed files
   are noticed. `reload` sets `ui.work_sig` from the scope-gated
   `base_drift_signature` — `work_signature` (file stats + index) for
-  Uncommitted/Unstaged, index-only for Staged, and "" for commit/branch scopes
-  (worktree edits never move those diffs) — caches `ui.status_sig`/
+  Uncommitted/Unstaged, index+HEAD for Staged, and revision OIDs for
+  commit/branch scopes (worktree edits never move those diffs) — caches `ui.status_sig`/
   `status_sig_known`, and schedules the next status re-scan at `now + 2s` (`0`
   when `now_ns == 0` so tests still scan). `maybe_auto_refresh(mut ui)` runs on
   the 500 ms drift poll: editor active -> false; a pending PR-choice picker

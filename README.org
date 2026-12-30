@@ -32,7 +32,7 @@ Works today:
   (title, then left-aligned forge/origin indicator) so long titles never
   collide with the indicator. On large files the file header row stays pinned
   at the top of the diff viewport when its real header scrolls off. =f= opens a
-  fuzzy file picker; choosing a file jumps to its header and centers it. The
+  fuzzy file picker; choosing a file jumps to its header and tops the diff viewport. The
   cursor can land on a whole comment box, which highlights
   the box and lets you edit or delete drafts. Comments also capture an
   optional semantic anchor (enclosing function/class/definition) and relocate
@@ -89,10 +89,13 @@ Works today:
   submission.
 - Auto-refresh: while idle, the TUI reloads when the scope's base drifts —
   worktree/index mtimes for uncommitted/unstaged (including new/untracked
-  files), the index only for staged, and nothing for commit/branch scopes —
-  defers the reload while a modal or background job is active, and re-runs it
-  once the modal closes. =Space= collapses/expands a file or hunk to its
-  header row, with state that survives reloads and clears on scope switch/
+  files), the index + HEAD for staged, and resolved ref OIDs for
+  commit/branch scopes (new commits, moved branches/tags) — defers the reload
+  while a modal or background job is active, and re-runs it once the modal
+  closes. In-flight PR sync results that finish under a modal/composer are
+  held in memory and applied once the prompt closes (reconciling with the
+  latest saved session state). =Space= collapses/expands a file or hunk to
+  its header row, with state that survives reloads and clears on scope switch/
   clear-all. PR listing, current-PR resolution, and own-comment deletion all
   run as background child jobs.
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
@@ -197,13 +200,14 @@ The loop:
 | =g= / =G= | top / bottom |
 | =z= | center the selected line in the viewport (cursor stays put) |
 | =[= then =f= / =]= then =f= | previous / next file |
-| =f= | jump to file picker (fuzzy list of changed files; =Enter= jumps to its header, centered by default via a keybind chain) |
+| =f= | jump to file picker (fuzzy list of changed files; =Enter= jumps to its header and tops the diff viewport) |
 | =[= then =h= / =]= then =h= | previous / next hunk (change block) |
 | =+= / =-= | expand / collapse the current hunk's hidden context by 10 lines per side |
 | =O= | expand all hidden context in the current file's hunks |
 | =Space= | collapse/expand the file header or hunk under the cursor (header rows prefix with =▸= collapsed / =▾= expanded) |
 | =b= | toggle the review-progress sidebar |
-| =m= | mark the current hunk reviewed (advance to next unreviewed) or unmark it; on a file header mark/unmark the whole file |
+| =Tab= | toggle keyboard focus between the diff and the review sidebar (when the sidebar is focused, it has its own hints/footer; =Tab= or =Esc= returns to the diff) |
+| =m= | mark the current hunk reviewed (advance to next unreviewed) or unmark it; on a file header mark/unmark the whole file; in the focused sidebar mark the selected file or directory subtree |
 | =M= | mark/unmark the whole current file reviewed from anywhere in it |
 | =u= / =U= | jump to the next / previous unreviewed hunk (wraps) |
 | =[= then =t= / =]= then =t= | previous / next thread (comment) |
@@ -296,12 +300,27 @@ long directory chains front-elide to keep the trailing component. Directory
 rows aggregate their descendants' state and use the same colors as files:
 regular foreground when unreviewed, yellow (=comment= palette) when partially
 reviewed, and green (=add= palette) when fully reviewed. The cursor's current
-file is highlighted across both lines and the list scrolls to keep it
-visible. While a visual range is active, =m= refuses with a status message
-until the range is finished. The sidebar is a progress view only; the diff
-remains navigable with the existing file/hunk keys. Review marks are
-persisted per branch and scope/PR session (the same session keys as comments)
-in =.git/bldiff/progress/<branch>/<session>.json=; restarting bldiff or
+file is marked with a left gutter bar (=▌=) across its two lines and the list
+scrolls to keep it (or the focused sidebar row) visible; when the sidebar is
+focused, its selected row uses a full-row background instead. While a visual range is active, =m= refuses with a status message
+until the range is finished.
+
+=Tab= focuses the review sidebar for keyboard navigation (opening it if
+needed; =Tab= or =Esc= returns to the diff, and =b= hides it and returns
+focus to the diff). The diff-current file keeps a `▌` gutter bar, while the
+sidebar-focused cursor is marked by a full-row background, so the two never
+look alike even with equal palette background defaults. In sidebar focus,
+=j= / =k= (and page/top/bottom keys)
+move across selectable directory/file rows (skipping review-state rows),
+=Space= collapses/expands a selected directory (stored as a directory key,
+with =▸= / =▾= glyphs; files also toggle file collapse), =Enter= on a
+directory toggles it and on a file jumps the diff to its file header at the
+top of the viewport and returns focus to the diff, =m= / =M= mark the selected file (or the whole
+subtree for a directory) reviewed/unreviewed, and other diff-only commands
+are refused with a hint instead of touching the diff cursor. Directory
+collapse state is in-memory per scope; review marks are persisted per branch
+and scope/PR session (the same session keys as comments) in
+=.git/bldiff/progress/<branch>/<session>.json=; restarting bldiff or
 switching back to a scope restores its marks, while edited/split/merged hunks
 drop off on reload.
 
@@ -343,9 +362,7 @@ open a second picker:
   its review/any lists both show all open PRs);
 - the file picker (=f=) lists changed files in diff order (header summary +
   current marker, with reviewed ✓ marks) and Enter jumps to the chosen file's
-  header and centers it (default =f= binding chains =file_picker= then
-  =center=; chain steps after a picker run once the picker closes), clearing
-  any active visual range;
+  header and tops the diff viewport, clearing any active visual range;
 - scrollable result lists keep their scroll position while the cursor moves
   inside the window and show a scrollbar thumb on the right border;
 - typing filters with fuzzy matching; =↑/↓= or =Ctrl-p/n= move, =Enter=

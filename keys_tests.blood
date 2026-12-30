@@ -52,8 +52,7 @@ test "command metadata and prefix hints drive discovery surfaces" {
     assert primary_binding(km.view_of(), "toggle_collapse") == "Space"
     match find_exact_binding(km.view_of(), parse_key_sequence("f").view_of()) {
         .Some(idx) => {
-            assert km[idx].commands.len() == 2u64
-            assert km[idx].commands[0] == "file_picker" && km[idx].commands[1] == "center"
+            assert km[idx].commands.len() == 1u64 && km[idx].commands[0] == "file_picker"
         },
         .None => assert false,
     }

@@ -1020,6 +1020,20 @@ priv fn load_tree_diff(mut a: Assembler, mut store: git.object.Store, old_tree: 
     }
 }
 
+/// OID signature for git revision specs (commit/branch scopes), so auto-refresh notices
+/// HEAD moves, branch/tag updates, and rewrites. Empty on repo/store errors.
+pub fn revision_signature(root: str, specs: [str]) -> str needs { std.sys.Fs } {
+    if specs.len() == 0u64 { return "".clone() }
+    let repo: git.Repo = try { git.open(root)? } catch { _ => return "norepo".clone() }
+    let store: git.object.Store = try { git.object.Store.open(repo)? } catch { _ => return "nostore".clone() }
+    let out = ""
+    for spec in specs {
+        let val: str = try { git.Oid.to_hex(git.rev.rev_parse(repo, mut store, spec.clone())?) } catch { _ => "err".clone() }
+        out.push("${spec.len()}:${spec}=${val};")
+    }
+    out
+}
+
 /// Current branch name, or empty when detached/unreadable.
 pub fn head_branch(root: str) -> str needs { std.sys.Fs } {
     let repo: git.Repo = try { git.open(root)? } catch { _ => return "".clone() }

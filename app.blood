@@ -7,6 +7,9 @@ pub const NO_ROW: u64 = std.u64.MAX
 @derive(Copy, std.Eq, std.Show)
 pub enum Outcome { Stay, Quit }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum PaneFocus { Diff, Sidebar }
+
 /// A suspend-TUI request handled by the host loop in `main.blood`.
 @derive(std.Eq, std.Show)
 pub enum EditorJob {
@@ -53,6 +56,14 @@ pub struct ForgeJob {
     pub local_comment_id: u64 = 0u64
     /// State generation when the job was queued; stale results are ignored after clear-all.
     pub epoch: u64 = 0u64
+}
+
+pub struct PendingSync {
+    pub forge: Forge,
+    pub branch: str,
+    pub session: str,
+    pub payload: SyncPayload,
+    pub periodic: bool,
 }
 
 @derive(Copy, std.Eq, std.Show)
@@ -212,6 +223,12 @@ pub struct Ui {
     pub file_reviews: Vec<FileReview> = [],
     /// Whether the review-progress sidebar is visible (b toggles).
     pub sidebar_open: bool = true,
+    /// Which pane owns keyboard navigation (Tab toggles between diff and sidebar).
+    pub focus: PaneFocus = .Diff,
+    /// Selected sidebar row key (file path or directory path), preserved across reloads.
+    pub sidebar_selected: str = "",
+    /// Collapsed sidebar directory paths (in-memory per scope, cleared on scope switch).
+    pub sidebar_collapsed: Vec<str> = [],
     pub pull: Option<PullRequest>,
     pub pr_choices: Vec<PullRequest>,
     pub forge_pending: ForgePending,
@@ -269,6 +286,8 @@ pub struct Ui {
     pub recent_commands: Vec<str> = [],
     /// Remaining command-chain steps deferred until an opened picker closes.
     pub after_picker: Vec<str> = [],
+    /// A completed PR sync waiting for modals/composers to close before applying to the live view.
+    pub pending_sync: Option<PendingSync> = .None,
 }
 
 pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: GrammarSettings = GrammarSettings {}, defer_auto: bool = false) -> Ui needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
@@ -749,7 +768,7 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
             }
             normalize_cursor(mut ui)
             clear_hidden_comment_selection(mut ui)
-            ui.work_sig = base_drift_signature(ui.scope.mode, ui.root, ui.git_dir, ui.review.files.view_of())
+            ui.work_sig = base_drift_signature(ui.root, ui.git_dir, ui.scope.clone(), ui.review.files.view_of())
             ui.status_sig = status_sig
             ui.status_sig_known = true
             ui.status_next_ns = if ui.now_ns > 0u64 { std.u64.saturating_add(ui.now_ns, 2_000_000_000u64) } else { 0u64 }
@@ -813,15 +832,26 @@ fn index_signature(git_dir: str) -> str needs { std.sys.Fs } {
     } catch { _ => "noindex" }
 }
 
+fn scope_ref_signature(root: str, scope: Scope) -> str needs { std.sys.Fs } {
+    match scope.mode {
+        ScopeMode.LastCommit => revision_signature(root, ["HEAD".clone()]),
+        ScopeMode.HeadVsCommit => revision_signature(root, ["HEAD".clone(), scope.a.clone()]),
+        ScopeMode.CommitVsCommit => revision_signature(root, [scope.a.clone(), scope.b.clone()]),
+        ScopeMode.HeadVsBranch => revision_signature(root, ["HEAD".clone(), scope.a.clone()]),
+        ScopeMode.BranchVsBranch => revision_signature(root, [scope.a.clone(), scope.b.clone()]),
+        _ => "".clone(),
+    }
+}
+
 /// Base drift signature for a scope: worktree file+index mtimes for Uncommitted/Unstaged,
-/// index-only for Staged, and empty for commit/branch scopes (worktree edits cannot move those
-/// diffs, so they never auto-reload on file mtime drift).
-fn base_drift_signature(mode: ScopeMode, root: str, git_dir: str, files: [FilePatch]) -> str needs { std.sys.Fs } {
-    match mode {
+/// index + HEAD for Staged, and resolved ref OIDs for commit/branch scopes (worktree edits
+/// still cannot move those diffs).
+fn base_drift_signature(root: str, git_dir: str, scope: Scope, files: [FilePatch]) -> str needs { std.sys.Fs } {
+    match scope.mode {
         ScopeMode.Uncommitted | ScopeMode.Unstaged => work_signature(root, git_dir, files),
-        ScopeMode.Staged => index_signature(git_dir),
+        ScopeMode.Staged => "${index_signature(git_dir)};${revision_signature(root, ["HEAD".clone()])}",
         ScopeMode.LastCommit | ScopeMode.HeadVsCommit | ScopeMode.CommitVsCommit
-            | ScopeMode.HeadVsBranch | ScopeMode.BranchVsBranch => "",
+            | ScopeMode.HeadVsBranch | ScopeMode.BranchVsBranch => scope_ref_signature(root, scope),
     }
 }
 
@@ -891,7 +921,14 @@ pub fn maybe_auto_refresh(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, T
         open_pr_choices_picker(mut ui)
         return true
     }
-    let base: str = base_drift_signature(ui.scope.mode, ui.root, ui.git_dir, ui.review.files.view_of())
+    // A sync that arrived under a modal/composer applies once the modal closes.
+    if ui.pending_sync is .Some(_) && !ui_modal_or_busy(ui) {
+        let pending = ui.pending_sync.clone() ?? PendingSync { forge: Forge.GitHub, branch: "", session: "", payload: SyncPayload { threads: [] }, periodic: false }
+        ui.pending_sync = .None
+        apply_sync_payload(mut ui, pending.forge, pending.branch.clone(), pending.session.clone(), pending.payload, pending.periodic)
+        return true
+    }
+    let base: str = base_drift_signature(ui.root, ui.git_dir, ui.scope.clone(), ui.review.files.view_of())
     let base_changed: bool = base != ui.work_sig
     let status_changed: bool = false
     // A reload is already guaranteed (`base_changed`) or pending (`ui.dirty`), and it refreshes
@@ -970,6 +1007,7 @@ pub struct SidebarRow {
     pub title: bool,
     pub is_dir: bool,
     pub is_state: bool,
+    pub key: str = "",
 }
 
 struct SidebarNode {
@@ -1040,6 +1078,11 @@ fn sidebar_state_text(marker: str, prog: str, stage: str) -> str {
     out
 }
 
+fn str_list_contains(items: [str], value: str) -> bool {
+    for x in items { if x == value { return true } }
+    false
+}
+
 fn sidebar_find_child(nodes: [SidebarNode], parent: u64, name: str) -> Option<u64> {
     for ci in nodes[parent].children {
         if nodes[ci].name == name { return .Some(ci) }
@@ -1052,7 +1095,7 @@ fn sidebar_nominal_width(ui: Ui) -> u64 {
     std.num.max<u64>(22u64, std.num.min<u64>(30u64, ui.width / 4u64))
 }
 
-fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [FilePatch], idx: u64, depth: u64, sw: u64, cur_fi: u64) {
+fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [FilePatch], idx: u64, depth: u64, sw: u64, cur_fi: u64, parent_path: str, collapsed: [str]) {
     let node = nodes[idx]
     if node.is_file {
         let fi: u64 = node.file_index
@@ -1062,6 +1105,7 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
         let (rv, ht) = file_review_counts(fp)
         let partial: bool = !full && rv > 0u64
         let is_cur: bool = fi == cur_fi
+        let key: str = if parent_path.len() > 0u64 { "${parent_path}/${node.name}" } else { node.name.clone() }
         let indent: u64 = std.num.min<u64>(depth, 4u64) * 2u64
         let avail_name: u64 = if sw > 1u64 + indent { sw - 1u64 - indent } else { 4u64 }
         let shown_name: str = sidebar_elide_end(node.name.clone(), avail_name)
@@ -1074,6 +1118,7 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
             title: false,
             is_dir: false,
             is_state: false,
+            key: key.clone(),
         })
         let state_indent: u64 = std.num.min<u64>(depth + 1u64, 4u64) * 2u64
         let avail_state: u64 = if sw > 1u64 + state_indent { sw - 1u64 - state_indent } else { 4u64 }
@@ -1109,17 +1154,20 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
             title: false,
             is_dir: false,
             is_state: true,
+            key: key.clone(),
         })
         return
     }
     // Collapse single-child directory chains into one row (`a/b/c/`).
     let chain: str = node.name.clone()
+    let dir_key: str = if parent_path.len() > 0u64 { "${parent_path}/${node.name}" } else { node.name.clone() }
     let cursor: u64 = idx
     let kids: Vec<u64> = node.children.clone()
     while kids.len() == 1u64 {
         let only: u64 = kids[0]
         if nodes[only].is_file { break }
         chain = "${chain}/${nodes[only].name}"
+        dir_key = "${dir_key}/${nodes[only].name}"
         cursor = only
         kids = nodes[only].children.clone()
     }
@@ -1129,8 +1177,10 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
     let indent: u64 = std.num.min<u64>(depth, 4u64) * 2u64
     let avail: u64 = if sw > 1u64 + indent + 2u64 { sw - 1u64 - indent - 2u64 } else { 4u64 }
     let label: str = sidebar_elide_front("${chain}/", avail)
+    let is_collapsed: bool = str_list_contains(collapsed, dir_key.clone())
+    let glyph: str = if is_collapsed { "▸" } else { "▾" }
     out.push(SidebarRow {
-        text: "${sidebar_spaces(indent)}▾ ${label}",
+        text: "${sidebar_spaces(indent)}${glyph} ${label}",
         file_index: NO_ROW,
         current: false,
         reviewed: dir_full,
@@ -1138,9 +1188,11 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
         title: false,
         is_dir: true,
         is_state: false,
+        key: dir_key.clone(),
     })
+    if is_collapsed { return }
     for ci in nodes[cursor].children {
-        emit_sidebar_node(mut out, nodes, files, ci, depth + 1u64, sw, cur_fi)
+        emit_sidebar_node(mut out, nodes, files, ci, depth + 1u64, sw, cur_fi, dir_key.clone(), collapsed)
     }
 }
 
@@ -1162,6 +1214,7 @@ pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
         title: true,
         is_dir: false,
         is_state: false,
+        key: "".clone(),
     })
     if total == 0u64 { return out }
     let nodes: Vec<SidebarNode> = [
@@ -1207,10 +1260,229 @@ pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
     }
     let sw: u64 = sidebar_nominal_width(ui)
     let cur: u64 = current_file_index(ui) ?? NO_ROW
+    let collapsed: Vec<str> = ui.sidebar_collapsed.clone()
     for ci in nodes[0].children {
-        emit_sidebar_node(mut out, nodes.view_of(), ui.review.files.view_of(), ci, 0u64, sw, cur)
+        emit_sidebar_node(mut out, nodes.view_of(), ui.review.files.view_of(), ci, 0u64, sw, cur, "", collapsed.view_of())
     }
     out
+}
+
+fn sidebar_effective_row_index(ui: Ui, rows: [SidebarRow]) -> Option<u64> {
+    if ui.sidebar_selected.len() > 0u64 {
+        for i in 1..rows.len() {
+            if !rows[i].title && !rows[i].is_state && rows[i].key == ui.sidebar_selected { return .Some(i) }
+        }
+    }
+    let cur: u64 = current_file_index(ui) ?? NO_ROW
+    if cur != NO_ROW {
+        for i in 1..rows.len() {
+            if !rows[i].title && !rows[i].is_state && !rows[i].is_dir && rows[i].file_index == cur { return .Some(i) }
+        }
+    }
+    for i in 1..rows.len() {
+        if !rows[i].title && !rows[i].is_state { return .Some(i) }
+    }
+    .None
+}
+
+fn sidebar_effective_key(ui: Ui, rows: [SidebarRow]) -> str {
+    match sidebar_effective_row_index(ui, rows) {
+        .Some(i) => rows[i].key.clone(),
+        .None => "".clone(),
+    }
+}
+
+fn sidebar_move_selection(mut ui: Ui, delta: i64) {
+    let rows = sidebar_rows(ui)
+    let order: Vec<u64> = []
+    for i in 1..rows.len() {
+        if !rows[i].title && !rows[i].is_state { order.push(i) }
+    }
+    let n: u64 = order.len()
+    if n == 0u64 { return }
+    let cur_row: u64 = sidebar_effective_row_index(ui, rows.view_of()) ?? order[0]
+    let pos = 0u64
+    for i in 0..n {
+        if order[i] == cur_row { pos = i; break }
+    }
+    let next: u64 = if delta < 0i64 {
+        let steps: u64 = (-delta).to_u64()
+        (pos + n - (steps % n)) % n
+    } else {
+        (pos + (delta.to_u64() % n)) % n
+    }
+    ui.sidebar_selected = rows[order[next]].key.clone()
+}
+
+fn sidebar_select_extreme(mut ui: Ui, last: bool) {
+    let rows = sidebar_rows(ui)
+    let order: Vec<u64> = []
+    for i in 1..rows.len() {
+        if !rows[i].title && !rows[i].is_state { order.push(i) }
+    }
+    let n: u64 = order.len()
+    if n == 0u64 { return }
+    let idx: u64 = if last { order[n - 1u64] } else { order[0] }
+    ui.sidebar_selected = rows[idx].key.clone()
+}
+
+fn sidebar_toggle_collapse(mut ui: Ui) {
+    let rows = sidebar_rows(ui)
+    let .Some(ri) = sidebar_effective_row_index(ui, rows.view_of()) else {
+        set_status(mut ui, "sidebar is empty")
+        return
+    }
+    let row = rows[ri]
+    if row.is_dir {
+        let key: str = row.key.clone()
+        if str_list_contains(ui.sidebar_collapsed.view_of(), key.clone()) {
+            let remaining: Vec<str> = []
+            for k in ui.sidebar_collapsed { if k != key { remaining.push(k.clone()) } }
+            ui.sidebar_collapsed = remaining
+            set_status(mut ui, "expanded folder: ${key}/")
+        } else {
+            ui.sidebar_collapsed.push(key.clone())
+            set_status(mut ui, "collapsed folder: ${key}/")
+        }
+        ui.sidebar_selected = key
+        return
+    }
+    let fi: u64 = row.file_index
+    if fi >= ui.review.files.len() { return }
+    let saved = capture_row_cursor(ui)
+    let path: str = ui.review.files[fi].path.clone()
+    let want: bool = !ui.review.files[fi].collapsed
+    ui.review.files[fi].collapsed = want
+    rebuild_review_rows(mut ui.review)
+    restore_row_cursor(mut ui, saved)
+    ui.collapsed_files = capture_collapsed_files(ui.review)
+    ui.collapsed_hunks = capture_collapsed_hunks(ui.review)
+    clear_hidden_comment_selection(mut ui)
+    if want { set_status(mut ui, "collapsed file: ${path}") } else { set_status(mut ui, "expanded file: ${path}") }
+}
+
+fn sidebar_activate(mut ui: Ui) {
+    let rows = sidebar_rows(ui)
+    let .Some(ri) = sidebar_effective_row_index(ui, rows.view_of()) else {
+        set_status(mut ui, "sidebar is empty")
+        return
+    }
+    let row = rows[ri]
+    if row.is_dir {
+        sidebar_toggle_collapse(mut ui)
+        return
+    }
+    let fi: u64 = row.file_index
+    if fi >= ui.review.files.len() { return }
+    let path: str = ui.review.files[fi].path.clone()
+    match file_header_row_for(ui, fi) {
+        .Some(hr) => {
+            ui.focus = .Diff
+            ui.visual = .None
+            ui.pending_clear = false
+            ui.pending_keys.clear()
+            ui.cursor = hr
+            ui.cursor_comment = .None
+            top_on_selection(mut ui)
+            set_status(mut ui, "jumped to ${path}")
+        },
+        .None => set_status(mut ui, "file header not found"),
+    }
+}
+
+fn sidebar_mark_selected(mut ui: Ui) needs { std.sys.Fs } {
+    let rows = sidebar_rows(ui)
+    let .Some(ri) = sidebar_effective_row_index(ui, rows.view_of()) else {
+        set_status(mut ui, "sidebar is empty")
+        return
+    }
+    let row = rows[ri]
+    if row.is_dir {
+        let key: str = row.key.clone()
+        let prefix: str = "${key}/"
+        let want: bool = !row.reviewed
+        let count = 0u64
+        for fi in 0..ui.review.files.len() {
+            if std.text.starts_with(ui.review.files[fi].path.clone(), prefix.clone()) {
+                let _ = mark_file_reviewed(mut ui.review, fi, want)
+                count += 1u64
+            }
+        }
+        let saved: bool = refresh_review_marks(mut ui)
+        if want {
+            set_mark_status(mut ui, saved, "marked folder reviewed: ${key}/ (${count} files)")
+        } else {
+            set_mark_status(mut ui, saved, "marked folder unreviewed: ${key}/ (${count} files)")
+        }
+        return
+    }
+    if row.file_index < ui.review.files.len() {
+        toggle_file_review_command(mut ui, row.file_index)
+    }
+}
+
+fn toggle_focus_command(mut ui: Ui) {
+    if ui.focus is PaneFocus.Sidebar {
+        ui.focus = .Diff
+        set_status(mut ui, "focus: diff")
+        return
+    }
+    if !ui.sidebar_open { ui.sidebar_open = true }
+    if sidebar_width(ui) == 0u64 {
+        set_status(mut ui, "sidebar hidden — terminal too narrow")
+        return
+    }
+    let rows = sidebar_rows(ui)
+    match sidebar_effective_row_index(ui, rows.view_of()) {
+        .Some(ri) => { ui.sidebar_selected = rows[ri].key.clone() },
+        .None => (),
+    }
+    ui.focus = .Sidebar
+    set_status(mut ui, "focus: sidebar — Tab returns to diff")
+}
+
+fn sidebar_handle_command(mut ui: Ui, id: str) -> bool needs { std.sys.Fs } {
+    if !(ui.focus is PaneFocus.Sidebar) { return false }
+    match id {
+        "move_down" => { sidebar_move_selection(mut ui, 1i64); return true },
+        "move_up" => { sidebar_move_selection(mut ui, -1i64); return true },
+        "page_down" => {
+            let step: u64 = if visible_rows(ui) > 2u64 { visible_rows(ui) / 2u64 } else { 1u64 }
+            sidebar_move_selection(mut ui, step.to_i64())
+            return true
+        },
+        "page_up" => {
+            let step: u64 = if visible_rows(ui) > 2u64 { visible_rows(ui) / 2u64 } else { 1u64 }
+            sidebar_move_selection(mut ui, -(step.to_i64()))
+            return true
+        },
+        "top" => { sidebar_select_extreme(mut ui, false); return true },
+        "bottom" => { sidebar_select_extreme(mut ui, true); return true },
+        "edit_draft" => { sidebar_activate(mut ui); return true },
+        "toggle_collapse" => { sidebar_toggle_collapse(mut ui); return true },
+        "mark_reviewed" => { sidebar_mark_selected(mut ui); return true },
+        "mark_file_reviewed" => { sidebar_mark_selected(mut ui); return true },
+        "cancel" => {
+            if ui.reanchor is .Some(_) { return false }
+            ui.focus = .Diff
+            set_status(mut ui, "focus: diff")
+            return true
+        },
+        "toggle_focus" => return false,
+        "toggle_sidebar" => return false,
+        "help" => return false,
+        "command_palette" => return false,
+        "keybind_list" => return false,
+        "reload" => return false,
+        "scope_picker" => return false,
+        "file_picker" => return false,
+        "quit" => return false,
+        "search" => return false,
+        _ => {
+            set_status(mut ui, "sidebar focused — Tab returns to diff")
+            return true
+        },
+    }
 }
 
 fn line_of_selection(lines: [VLine], ui: Ui) -> u64 {
@@ -1254,7 +1526,28 @@ fn follow_cursor(mut ui: Ui, lines: [VLine]) {
     if lo < ui.scroll { ui.scroll = lo }
     if hi >= ui.scroll + h { ui.scroll = hi + 1u64 - h }
     let total: u64 = lines.len()
-    if total <= h { ui.scroll = 0u64 } else if ui.scroll > total - h { ui.scroll = total - h }
+    let normal_max: u64 = if total > h { total - h } else { 0u64 }
+    if total == 0u64 {
+        ui.scroll = 0u64
+    } else if ui.scroll > normal_max {
+        // Keep an explicit top-aligned selection (header/cursor on the top row) with blank
+        // space below on short diffs; any cursor move or reload clamps back to a full viewport.
+        if lo != ui.scroll || hi != ui.scroll {
+            ui.scroll = normal_max
+        } else if ui.scroll > total - 1u64 {
+            ui.scroll = total - 1u64
+        }
+    }
+}
+
+fn top_on_selection(mut ui: Ui) {
+    let lines: Vec<VLine> = build_lines(ui)
+    if lines.len() == 0u64 {
+        ui.scroll = 0u64
+        return
+    }
+    let cur: u64 = line_of_selection(lines.view_of(), ui)
+    ui.scroll = cur
 }
 
 fn line_of_row(lines: [VLine], row: u64) -> u64 {
@@ -2323,6 +2616,7 @@ fn set_mark_status(mut ui: Ui, saved: bool, text: str) {
 
 fn toggle_sidebar_command(mut ui: Ui) {
     ui.sidebar_open = !ui.sidebar_open
+    if !ui.sidebar_open && ui.focus is PaneFocus.Sidebar { ui.focus = .Diff }
     if ui.sidebar_open {
         if sidebar_width(ui) == 0u64 {
             set_status(mut ui, "sidebar shown (terminal too narrow to display it)")
@@ -2666,6 +2960,7 @@ fn start_reanchor(mut ui: Ui) {
         return
     }
     ui.reanchor = .Some(c.id)
+    ui.focus = .Diff
     ui.cursor_comment = .None
     ui.visual = .None
     ui.pending_clear = false
@@ -3047,6 +3342,9 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.file_reviews.clear()
     ui.collapsed_files.clear()
     ui.collapsed_hunks.clear()
+    ui.focus = .Diff
+    ui.sidebar_selected = ""
+    ui.sidebar_collapsed.clear()
     ui.reanchor = .None
     ui.submit_plan = .None
     ui.picker = .None
@@ -3058,6 +3356,7 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.forge_job = .None
     ui.forge_busy = ""
     ui.forge_frame = 0u64
+    ui.pending_sync = .None
     ui.forge_pending = ForgePending.None
     ui.sync_auto_pending = false
     ui.pr_picker_pending = false
@@ -3750,6 +4049,43 @@ fn fill_synced_quotes(rv: Review, state: StateData) -> StateData {
     StateData { next_id: state.next_id, comments: filled }
 }
 
+fn apply_sync_payload(mut ui: Ui, forge: Forge, branch: str, session: str, payload: SyncPayload, periodic: bool) needs { std.sys.Fs } {
+    let existing: StateData = load_state_key(ui.git_dir, branch.clone(), session.clone())
+    let result = reconcile_forge_threads(forge, existing.clone(), payload.threads.clone())
+    let current: bool = current_session_key(ui) == session && ui.review.branch == branch
+    let final_state: StateData = if current {
+        fill_synced_quotes(ui.review, result.state)
+    } else {
+        result.state
+    }
+    let saved: bool = try { save_state_key(ui.git_dir, branch.clone(), session.clone(), final_state.clone())?; true } catch { _ => false }
+    if !saved {
+        set_status(mut ui, "sync failed: could not save state")
+        return
+    }
+    // Retire pending submission copies for both matched and remotely deleted synced roots.
+    for c in existing.comments.clone() {
+        if c.remote_id.len() > 0u64 && c.submission_id > 0u64 {
+            let _ = retire_comment_in_submission(ui.git_dir, branch.clone(), c.submission_id, c.id)
+        }
+    }
+    for c in final_state.comments.clone() {
+        if c.remote_id.len() > 0u64 && c.submission_id > 0u64 {
+            let _ = retire_comment_in_submission(ui.git_dir, branch.clone(), c.submission_id, c.id)
+        }
+    }
+    let msg: str = "synced PR comments: +${result.added} new, ~${result.updated} updated, -${result.removed} removed"
+    if current {
+        ui.state = final_state
+        relocate_all(mut ui)
+        let _ = persist(mut ui)
+    }
+    let changed: bool = result.added > 0u64 || result.updated > 0u64 || result.removed > 0u64
+    if !periodic || changed {
+        set_status(mut ui, msg)
+    }
+}
+
 pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr: str) needs { std.sys.Fs } {
     if job.epoch != ui.state_epoch { return }
     ui.forge_busy = ""
@@ -3847,40 +4183,18 @@ pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr
                 set_status(mut ui, "sync failed: could not parse PR comments")
                 return
             }
-            let existing: StateData = load_state_key(ui.git_dir, job.branch.clone(), job.session.clone())
-            let result = reconcile_forge_threads(job.forge, existing.clone(), payload.threads.clone())
             let current: bool = current_session_key(ui) == job.session && ui.review.branch == job.branch
-            let final_state: StateData = if current {
-                fill_synced_quotes(ui.review, result.state)
-            } else {
-                result.state
-            }
-            let saved: bool = try { save_state_key(ui.git_dir, job.branch.clone(), job.session.clone(), final_state.clone())?; true } catch { _ => false }
-            if !saved {
-                set_status(mut ui, "sync failed: could not save state")
+            if current && ui_modal_or_busy(ui) {
+                ui.pending_sync = .Some(PendingSync {
+                    forge: job.forge,
+                    branch: job.branch.clone(),
+                    session: job.session.clone(),
+                    payload,
+                    periodic: job.periodic,
+                })
                 return
             }
-            // Retire pending submission copies for both matched and remotely deleted synced roots.
-            for c in existing.comments.clone() {
-                if c.remote_id.len() > 0u64 && c.submission_id > 0u64 {
-                    let _ = retire_comment_in_submission(ui.git_dir, job.branch.clone(), c.submission_id, c.id)
-                }
-            }
-            for c in final_state.comments.clone() {
-                if c.remote_id.len() > 0u64 && c.submission_id > 0u64 {
-                    let _ = retire_comment_in_submission(ui.git_dir, job.branch.clone(), c.submission_id, c.id)
-                }
-            }
-            let msg: str = "synced PR comments: +${result.added} new, ~${result.updated} updated, -${result.removed} removed"
-            if current {
-                ui.state = final_state
-                relocate_all(mut ui)
-                let _ = persist(mut ui)
-            }
-            let changed: bool = result.added > 0u64 || result.updated > 0u64 || result.removed > 0u64
-            if !job.periodic || changed {
-                set_status(mut ui, msg)
-            }
+            apply_sync_payload(mut ui, job.forge, job.branch.clone(), job.session.clone(), payload, job.periodic)
         },
         ForgeJobKind.ListPrs(_) => {
             if !ok {
@@ -4202,6 +4516,9 @@ fn finish_scope_with_pull(mut ui: Ui, move scope: Scope, pull: Option<PullReques
     ui.file_reviews.clear()
     ui.collapsed_files.clear()
     ui.collapsed_hunks.clear()
+    ui.focus = .Diff
+    ui.sidebar_selected = ""
+    ui.sidebar_collapsed.clear()
     ui.pr_picker_pending = false
     ui.pending_keys.clear()
     ui.pending_clear = false
@@ -4266,11 +4583,13 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             match file_index(ui.review, value.clone()) {
                 .Some(fi) => match file_header_row_for(ui, fi) {
                     .Some(row) => {
+                        ui.focus = .Diff
                         ui.visual = .None
                         ui.pending_keys.clear()
                         ui.pending_clear = false
                         ui.cursor = row
                         ui.cursor_comment = .None
+                        top_on_selection(mut ui)
                         if ui.reanchor is .Some(_) {
                             set_status(mut ui, "re-anchor in progress — Enter confirms, Esc cancels")
                         } else {
@@ -4668,6 +4987,13 @@ fn push_unique_id(mut out: Vec<str>, id: str) {
 
 fn help_context_ids(ui: Ui) -> Vec<str> {
     let out: Vec<str> = []
+    if ui.focus is PaneFocus.Sidebar {
+        for id in ["move_down", "move_up", "edit_draft", "toggle_collapse", "mark_reviewed", "toggle_sidebar", "toggle_focus"] {
+            push_unique_id(mut out, id.clone())
+        }
+        push_unique_id(mut out, "help".clone())
+        return out
+    }
     if ui.visual is .Some(_) {
         for id in ["toggle_range", "new_todo", "new_question", "new_comment", "cancel"] {
             push_unique_id(mut out, id.clone())
@@ -4872,6 +5198,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         set_status(mut ui, "re-anchor in progress — Enter confirms, Esc cancels")
         return Outcome.Stay
     }
+    if sidebar_handle_command(mut ui, id.clone()) { return Outcome.Stay }
     match id {
         "move_down" => scroll_by(mut ui, 1i64),
         "move_up" => scroll_by(mut ui, -1i64),
@@ -4895,6 +5222,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "expand_all_hunks" => expand_all_hunks_command(mut ui),
         "toggle_collapse" => toggle_collapse_command(mut ui),
         "toggle_sidebar" => toggle_sidebar_command(mut ui),
+        "toggle_focus" => toggle_focus_command(mut ui),
         "mark_reviewed" => mark_reviewed_command(mut ui),
         "mark_file_reviewed" => mark_file_reviewed_command(mut ui),
         "next_unreviewed" => next_unreviewed_command(mut ui),
@@ -5016,6 +5344,7 @@ fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Cloc
 }
 
 fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
+    if ui.focus is PaneFocus.Sidebar && sidebar_width(ui) == 0u64 { ui.focus = .Diff }
     let chord = KeyChord { code, mods: mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SHIFT) }
     let seq: Vec<KeyChord> = []
     for k in ui.pending_keys { seq.push(k) }
@@ -5568,29 +5897,50 @@ fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palet
     let cap: u64 = if height > 1u64 { height - 1u64 } else { 0u64 }
     if cap == 0u64 || rows.len() <= 1u64 { return }
     let content_len: u64 = rows.len() - 1u64
-    let cur_fi: u64 = current_file_index(ui) ?? NO_ROW
-    let cur_name_row: Option<u64> = .None
-    let cur_state_row: Option<u64> = .None
-    if cur_fi != NO_ROW {
+    let focus_key: str = if ui.focus is PaneFocus.Sidebar { sidebar_effective_key(ui, rows.view_of()) } else { "".clone() }
+    let target_name: Option<u64> = .None
+    let target_end: Option<u64> = .None
+    if ui.focus is PaneFocus.Sidebar && focus_key.len() > 0u64 {
         for i in 1u64..rows.len() {
-            if rows[i].file_index == cur_fi && !rows[i].is_state && !rows[i].is_dir {
-                cur_name_row = .Some(i - 1u64)
-                cur_state_row = .Some(i)
+            if !rows[i].title && !rows[i].is_state && rows[i].key == focus_key {
+                target_name = .Some(i)
+                if i + 1u64 < rows.len() && rows[i + 1u64].is_state && rows[i + 1u64].key == focus_key {
+                    target_end = .Some(i + 1u64)
+                } else {
+                    target_end = .Some(i)
+                }
                 break
+            }
+        }
+    } else {
+        let cur_fi: u64 = current_file_index(ui) ?? NO_ROW
+        if cur_fi != NO_ROW {
+            for i in 1u64..rows.len() {
+                if rows[i].file_index == cur_fi && !rows[i].is_state && !rows[i].is_dir {
+                    target_name = .Some(i)
+                    if i + 1u64 < rows.len() && rows[i + 1u64].is_state && rows[i + 1u64].file_index == cur_fi {
+                        target_end = .Some(i + 1u64)
+                    } else {
+                        target_end = .Some(i)
+                    }
+                    break
+                }
             }
         }
     }
     let max_start: u64 = if content_len > cap { content_len - cap } else { 0u64 }
-    let start: u64 = match cur_state_row {
-        .Some(sr) => {
-            let s: u64 = if sr >= cap { sr + 1u64 - cap } else { 0u64 }
-            if cap == 1u64 {
-                match cur_name_row { .Some(nr) => if nr > max_start { max_start } else { nr }, .None => 0u64 }
-            } else if s > max_start {
-                max_start
+    let start: u64 = match target_end {
+        .Some(end_row) => {
+            let name_idx: u64 = (target_name ?? end_row) - 1u64
+            let end_idx: u64 = end_row - 1u64
+            let s: u64 = if cap == 1u64 {
+                name_idx
+            } else if end_idx >= cap - 1u64 {
+                end_idx + 1u64 - cap
             } else {
-                s
+                0u64
             }
+            if s > max_start { max_start } else { s }
         },
         .None => 0u64,
     }
@@ -5599,16 +5949,31 @@ fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palet
         if idx >= rows.len() { break }
         let r = rows[idx]
         let fg: terminal.Color = sidebar_review_color(pal, r)
+        let is_focus_row: bool = ui.focus is PaneFocus.Sidebar && focus_key.len() > 0u64 && r.key == focus_key
         let style: terminal.Style = if dim {
             muted_style(pal)
-        } else if r.current {
-            make_style(fg, pal.cursor_bg, terminal.ATTR_BOLD)
-        } else if r.is_dir {
+        } else if is_focus_row {
+            make_style(fg, pal.comment_selected_bg, terminal.ATTR_BOLD)
+        } else if r.current || r.is_dir {
             make_style(fg, terminal.Color.Default, terminal.ATTR_BOLD)
         } else {
             make_style(fg, terminal.Color.Default, terminal.ATTR_NONE)
         }
-        paint_at_row(mut g, 0u64, top + 1u64 + k, sw, " ${r.text}", style)
+        let y: u64 = top + 1u64 + k
+        // The diff-current file gets a gutter bar; the focused sidebar row owns the background.
+        if r.current && sw > 1u64 {
+            let gutter_style: terminal.Style = if dim {
+                muted_style(pal)
+            } else if is_focus_row {
+                make_style(pal.file, pal.comment_selected_bg, terminal.ATTR_BOLD)
+            } else {
+                make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
+            }
+            let _ = terminal.put_str(mut g, 0u64, y, "▌", gutter_style)
+            paint_at_row(mut g, 1u64, y, sw - 1u64, r.text.clone(), style)
+        } else {
+            paint_at_row(mut g, 0u64, y, sw, " ${r.text}", style)
+        }
     }
 }
 
@@ -5720,10 +6085,29 @@ fn fit_hint_line(parts: [str], suffix: str, width: u64) -> str {
     out
 }
 
+fn push_key_hint(mut parts: Vec<str>, keymap: [KeyBinding], id: str, label: str) {
+    let key: str = primary_binding(keymap, id);
+    if key.len() > 0u64 { parts.push("${key} ${label}") }
+}
+
 fn context_footer(ui: Ui, width: u64) -> str {
     if ui.input is .Some(_) {
         let parts: Vec<str> = ["Ctrl-s save".clone(), "Esc cancel".clone(), "Ctrl-o editor".clone()]
         return fit_hint_line(parts.view_of(), "", width)
+    }
+    if ui.focus is PaneFocus.Sidebar {
+        let parts: Vec<str> = []
+        let up_key: str = primary_binding(ui.keymap.view_of(), "move_up".clone())
+        let down_key: str = primary_binding(ui.keymap.view_of(), "move_down".clone())
+        if up_key.len() > 0u64 && down_key.len() > 0u64 { parts.push("${down_key}/${up_key} move") }
+        push_key_hint(mut parts, ui.keymap.view_of(), "edit_draft".clone(), "jump".clone())
+        push_key_hint(mut parts, ui.keymap.view_of(), "toggle_collapse".clone(), "fold".clone())
+        push_key_hint(mut parts, ui.keymap.view_of(), "mark_reviewed".clone(), "review".clone())
+        push_key_hint(mut parts, ui.keymap.view_of(), "toggle_sidebar".clone(), "hide".clone())
+        push_key_hint(mut parts, ui.keymap.view_of(), "toggle_focus".clone(), "diff".clone())
+        let help_key: str = primary_binding(ui.keymap.view_of(), "help".clone())
+        let suffix: str = if help_key.len() > 0u64 { "${help_key} help" } else { "" }
+        return fit_hint_line(parts.view_of(), suffix, width)
     }
     let parts: Vec<str> = []
     let help_id: str = "help".clone()

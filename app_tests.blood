@@ -705,8 +705,13 @@ test "file picker filters changed files and jumps to the chosen header" {
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
         assert ui.picker is .None
         assert ui.cursor == 2u64 && ui.cursor_comment is .None && ui.visual is .None
-        assert ui.scroll == 1u64
+        assert ui.scroll == 2u64
         assert ui.status.contains("jumped to src/b.txt")
+        let lines: Vec<VLine> = build_lines(ui)
+        let g: terminal.Grid = terminal.new_grid(80u64, 6u64)
+        paint(mut g, ui, lines.view_of())
+        assert grid_row_text(g, 2u64).contains("src/b.txt")
+        assert grid_row_text(g, 2u64).contains("▾")
     }
 }
 
@@ -4510,12 +4515,13 @@ test "commit scopes ignore worktree drift; uncommitted still auto-refreshes" {
         run_git_ok(root, ["commit", "-qm", "init"])
         let git_dir: str = std.path.join(root.clone(), ".git")
         let ui = open(root.clone(), git_dir.clone(), Scope { mode: ScopeMode.LastCommit }, default_palette())
-        assert ui.work_sig == ""
+        let head_sig: str = ui.work_sig.clone()
+        assert head_sig.len() > 0u64
         assert ui.review.files.len() > 0u64
         // Editing a worktree file must not reload a commit scope.
         let _ = try { std.sys.write_text(std.path.join(root.clone(), "a.txt"), "one\ntwo\nthree\n")? } catch { _ => assert false }
         assert !maybe_auto_refresh(mut ui)
-        assert !ui.dirty && ui.work_sig == ""
+        assert !ui.dirty && ui.work_sig == head_sig
 
         // The same worktree edit still auto-refreshes the default uncommitted scope.
         let ui2 = open(root, git_dir, Scope.default(), default_palette())
@@ -4525,6 +4531,227 @@ test "commit scopes ignore worktree drift; uncommitted still auto-refreshes" {
         let saw_new: bool = false
         for f in ui2.review.files { if f.path == "new.txt" { saw_new = true } }
         assert saw_new
+    }
+}
+
+test "commit and branch scopes auto-refresh when watched refs move" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-ref-drift")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        run_git_ok(root, ["branch", "feature"])
+        let git_dir: str = std.path.join(root.clone(), ".git")
+
+        // LastCommit watches HEAD: a new commit reloads the last-commit diff.
+        let ui = open(root.clone(), git_dir.clone(), Scope { mode: ScopeMode.LastCommit }, default_palette())
+        let old_head: str = ui.review.head_short.clone()
+        assert ui.work_sig.len() > 0u64
+        let _ = try { std.sys.write_text(std.path.join(root.clone(), "a.txt"), "one\nTWO\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "second"])
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty
+        let saw_second: bool = false
+        for r in ui.review.rows {
+            if r.kind is RowKind.Add && r.text == "TWO" { saw_second = true }
+        }
+        assert saw_second
+        assert ui.review.head_short != old_head
+
+        // BranchVsBranch watches both ref OIDs: moving feature reloads the branch diff.
+        let ui2 = open(root.clone(), git_dir.clone(), Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feature".clone() }, default_palette())
+        assert ui2.review.files.len() == 0u64
+        assert ui2.work_sig.len() > 0u64
+        run_git_ok(root, ["checkout", "-q", "feature"])
+        let _ = try { std.sys.write_text(std.path.join(root.clone(), "b.txt"), "feat\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "feature work"])
+        run_git_ok(root, ["checkout", "-q", "main"])
+        assert maybe_auto_refresh(mut ui2)
+        assert !ui2.dirty
+        let saw_b: bool = false
+        for f in ui2.review.files { if f.path == "b.txt" { saw_b = true } }
+        assert saw_b
+    }
+}
+
+test "sync completion defers under an open modal and applies once closed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-sync-defer")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+            summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 4u64 }],
+            rows,
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [
+                Comment {
+                    id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                    kind: Kind.Comment, body: "posted".clone(), quote: ["two".clone()], sealed: true,
+                },
+            ],
+        }
+        let _ = try { save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), state.clone())?; true } catch { _ => false }
+        let ui = make_test_ui(root, git_dir.clone(), rv, state, [2u64])
+        ui.git_dir = git_dir.clone()
+        ui.search = .Some(tui.TextInputState.single_line())
+        let threads: Vec<ForgeThread> = [
+            ForgeThread {
+                id: "t2".clone(), file: "a.txt".clone(), side: Side.New, start_line: 2u64, end_line: 2u64,
+                collapsed: false,
+                comments: [ForgeComment { id: "r2".clone(), author: "alice".clone(), body: "remote note".clone(), mine: false }],
+            },
+        ]
+        let job = ForgeJob {
+            kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "",
+            branch: "main".clone(), session: "uncommitted".clone(), pr_id: "7".clone(),
+        }
+        finish_forge_job(mut ui, job, true, std.json.encode(SyncPayload { threads }), "")
+        assert ui.pending_sync is .Some(_)
+        assert ui.state.comments.len() == 1u64
+        assert !ui.status.contains("synced PR comments")
+        assert load_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone()).comments.len() == 1u64
+        // An open composer also blocks applying the result to the live view.
+        ui.search = .None
+        ui.work_sig = base_drift_signature(ui.root.clone(), ui.git_dir.clone(), ui.scope.clone(), ui.review.files.view_of())
+        ui.input = .Some(Composer {
+            kind: Kind.Todo, row: 0u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 2u64, end_line: 2u64, quote: ["two".clone()],
+            text: tui.TextInputState.single_line(), edit_id: .None, forge_action: .None,
+        })
+        assert !maybe_auto_refresh(mut ui)
+        assert ui.pending_sync is .Some(_) && ui.state.comments.len() == 1u64
+        // Closing the composer lets the deferred sync apply to the live view and disk.
+        ui.input = .None
+        assert maybe_auto_refresh(mut ui)
+        assert ui.pending_sync is .None
+        assert ui.state.comments.len() == 2u64
+        assert ui.status.contains("synced PR comments: +1 new")
+        assert load_state_key(git_dir, "main".clone(), "uncommitted".clone()).comments.len() == 2u64
+    }
+}
+
+test "focusable sidebar navigates, folds directories, jumps, and marks files/folders" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-sidebar-focus")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  src/one.txt  +1 -0", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.FileHeader, text: "modified  src/other/two.txt  +1 -0", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 1u64, file_index: 1u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+            summary: "uncommitted".clone(),
+            files: [
+                FilePatch { path: "src/one.txt".clone(), row_start: 0u64, row_end: 3u64, header_text: "modified  src/one.txt  +1 -0" },
+                FilePatch { path: "src/other/two.txt".clone(), row_start: 3u64, row_end: 6u64, header_text: "modified  src/other/two.txt  +1 -0" },
+            ],
+            rows,
+        }
+        let ui = make_test_ui(root, git_dir, rv, default_state(), [])
+        ui.width = 80u64
+        ui.height = 20u64
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        assert ui.focus is PaneFocus.Sidebar
+        assert ui.sidebar_selected == "src/one.txt"
+        let foot: str = context_footer(ui, 80u64)
+        assert foot.contains("j/k move") && foot.contains("Enter jump") && foot.contains("Space fold")
+        assert foot.contains("m review") && foot.contains("Tab diff")
+
+        // k moves from the current file row to its parent directory; Space folds it.
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        assert ui.sidebar_selected == "src"
+        assert ui.status.contains("focus") || ui.sidebar_selected == "src"
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("collapsed folder: src/")
+        let folded = sidebar_rows(ui)
+        assert folded.len() == 2u64 && folded[1].is_dir && folded[1].text.contains("▸ src/")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded folder: src/")
+        assert sidebar_rows(ui).len() == 7u64
+
+        // Enter on a file jumps the diff to its header and returns focus to the diff.
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.sidebar_selected == "src/one.txt"
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.focus is PaneFocus.Diff && ui.cursor == 0u64
+        assert ui.status.contains("jumped to src/one.txt")
+
+        // b hides the sidebar and returns focus to the diff when focused.
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        assert ui.focus is PaneFocus.Sidebar
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert !ui.sidebar_open && ui.focus is PaneFocus.Diff
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert ui.sidebar_open
+
+        // Marking a selected file toggles its reviewed state.
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.sidebar_selected == "src/other/two.txt"
+        // Diff-current file gets a gutter marker; the focused sidebar row gets the background.
+        let plines: Vec<VLine> = build_lines(ui)
+        let pg: terminal.Grid = terminal.new_grid(80u64, 20u64)
+        paint(mut pg, ui, plines.view_of())
+        assert terminal.cell_text(pg, 0u64, 4u64) == "▌"
+        assert terminal.cell_style(pg, 1u64, 4u64).bg == terminal.Color.Default
+        assert terminal.cell_style(pg, 1u64, 7u64).bg == ui.pal.comment_selected_bg
+        assert terminal.cell_text(pg, 0u64, 7u64) != "▌"
+        // Enter on the second file tops the diff viewport at its header.
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.focus is PaneFocus.Diff && ui.cursor == 3u64 && ui.scroll == 3u64
+        assert ui.status.contains("jumped to src/other/two.txt")
+        let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
+        assert ui.focus is PaneFocus.Sidebar && ui.sidebar_selected == "src/other/two.txt"
+        let _ = on_key(mut ui, 'm', 0u8, terminal.KEY_PRESS)
+        assert ui.review.files[1].reviewed
+        assert ui.status.contains("marked file reviewed: src/other/two.txt")
+        let _ = on_key(mut ui, 'm', 0u8, terminal.KEY_PRESS)
+        assert !ui.review.files[1].reviewed
+
+        // Moving to a directory and pressing m marks its whole subtree reviewed.
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+        assert ui.sidebar_selected == "src"
+        let _ = on_key(mut ui, 'm', 0u8, terminal.KEY_PRESS)
+        assert ui.review.files[0].reviewed && ui.review.files[1].reviewed
+        assert ui.status.contains("marked folder reviewed: src/ (2 files)")
+        let _ = on_key(mut ui, 'm', 0u8, terminal.KEY_PRESS)
+        assert !ui.review.files[0].reviewed && !ui.review.files[1].reviewed
+
+        // Diff-only commands are refused while the sidebar owns focus; Esc returns to diff.
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        assert ui.input is .None && ui.status.contains("sidebar focused")
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.focus is PaneFocus.Diff && ui.status.contains("focus: diff")
     }
 }
 
