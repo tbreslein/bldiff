@@ -629,6 +629,25 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
 @derive(Copy, std.Eq, std.Show)
 pub enum PrFilter { Mine, Review, Any }
 
+/// CLI argument spelling for a PR filter ("mine"/"review"/"any").
+pub fn pr_filter_arg(f: PrFilter) -> str {
+    match f {
+        PrFilter.Mine => "mine",
+        PrFilter.Review => "review",
+        PrFilter.Any => "any",
+    }
+}
+
+/// Parses the `--filter` value accepted by the `pr-list` child verb.
+pub fn parse_pr_filter(text: str) -> Option<PrFilter> {
+    match text.trim().clone() {
+        "mine" => .Some(PrFilter.Mine),
+        "review" => .Some(PrFilter.Review),
+        "any" => .Some(PrFilter.Any),
+        _ => .None,
+    }
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct PullRequest {
     pub id: str
@@ -890,6 +909,7 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
     }
 }
 
+@derive(std.Json, std.Eq, std.Show)
 pub struct PrListResult {
     pub items: Vec<PullRequest>
     pub error: str

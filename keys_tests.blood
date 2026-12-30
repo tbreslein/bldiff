@@ -28,9 +28,13 @@ test "keymap applies overrides as command chains and resolves labels" {
     }
     assert bindings_for(km.view_of(), "move_down") == "j, Down"
     assert bindings_for(km.view_of(), "sync_pr") == "Y"
+    assert bindings_for(km.view_of(), "toggle_collapse") == "Space"
     assert bindings_for(km.view_of(), "keybind_list") == ""
     assert command_title("center") == "Center selected line"
+    assert command_title("toggle_collapse") == "Collapse/expand file or hunk"
     let prefix: Vec<KeyChord> = parse_key_sequence("[")
     assert has_prefix_binding(km.view_of(), prefix.view_of())
     assert parse_key_sequence("q").len() == 1u64
+    let space: Vec<KeyChord> = parse_key_sequence("Space")
+    assert space.len() == 1u64 && space[0].code == 32u32
 }

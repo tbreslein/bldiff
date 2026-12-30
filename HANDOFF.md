@@ -20,6 +20,113 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
+## Latest — hunk-wide range movement + collapsed-comment summary box
+
+- Visual `v` range movement is now bounded by the anchor hunk body rather than
+  its side: starting on a `-` deletion row can move up/down across context,
+  deletions and additions (range selection still rejects crossing headers/folds
+  and other files; selection_target uses the cursor-end row's side/quote).
+- Comments hidden under a collapsed file/hunk are no longer rendered as
+  comment boxes or included in navigation/search while folded. `build_lines`
+  emits a comment-box-style `VClass.CollapseSummary` row immediately below the
+  folded file/hunk header with dynamically counted hidden comments by kind
+  (e.g. `hidden: 2x ask, 1x todo, 3x comments`), respecting `T` visibility;
+  `hidden_comment_owner`/`hunk_hidden_contains` map comments to the collapsed
+  owner (including expanded context ranges), and expanding restores the actual
+  boxes/exact lines. A selected comment hidden by collapse has its selection
+  cleared. Tests now 190 pass; added deterministic collapse/relocation and
+  hunk-wide range property tests, pure `blood bench bench_tests.blood`
+  benchmarks, and `tests/` scripts for fake forge CLI integration
+  (`fake_forge_cli.py`), real tmux PTY host-loop smoke (`pty_smoke.py`), and
+  local performance smoke (`perf_smoke.py`).
+
+## Most recent completed work — auto-refresh, async forge jobs, collapsible files/hunks
+
+Three agreed features landed together on `main` (not tagged):
+
+- **Auto-refresh / auto-reload** (`repo.blood` + `app.blood` + `main.blood`):
+  `repo.worktree_status_signature(root)` (bundled `pkg/git` status path+XY, no
+  subprocess, "" on error) and `repo.load_review_with_signature(root, scope,
+  use_tree_sitter)` (builds the same status signature from the entries already
+  read for Uncommitted/Unstaged, "" otherwise) so new/untracked/renamed files
+  are noticed. `reload` sets `ui.work_sig` from the scope-gated
+  `base_drift_signature` — `work_signature` (file stats + index) for
+  Uncommitted/Unstaged, index-only for Staged, and "" for commit/branch scopes
+  (worktree edits never move those diffs) — caches `ui.status_sig`/
+  `status_sig_known`, and schedules the next status re-scan at `now + 2s` (`0`
+  when `now_ns == 0` so tests still scan). `maybe_auto_refresh(mut ui)` runs on
+  the 500 ms drift poll: editor active -> false; a pending PR-choice picker
+  opens once no modal blocks it; always recomputes the cheap base signature,
+  and re-scans the status signature for Uncommitted/Unstaged only when unknown,
+  in a zero-time test, or past the 2 s throttle (base or status change =
+  dirty); no drift -> false (unless a deferred `dirty` reload is now allowed);
+  otherwise sets `dirty`/`work_sig`, reloads in place when idle, defers (dirty
+  badge stays) while `auto_reload_allowed` is false (composer/visual
+  range/reanchor/picker/submit-plan/search/editor/forge-busy/grammar-busy/
+  pending key chord/clear-confirm), and clears `dirty` if reload fails to avoid
+  a retry loop. On the first poll after startup (`status_next_ns == 0` with the
+  clock running) the throttle is armed without re-walking status. Manual `r`
+  still works.
+- **Async remote actions** (shared `ForgeJob`/`spawn_forge_child` child pattern;
+  `forge.blood` + `app.blood` + `main.blood`): `ForgeJobKind` gained
+  `ListPrs(PrFilter)` / `ResolvePr` / `Delete`; `ForgeJob` gained
+  `local_comment_id: u64 = 0`; `start_forge_job` gained a trailing
+  `local_comment_id` default param + busy labels. `PrListResult` derives
+  `std.Json`; `pr_filter_arg`/`parse_pr_filter` added. Internal CLI verbs
+  `pr-list <--gh|--glab|--tangled> --filter <mine|review|any>`,
+  `current-pr <--gh|--glab|--tangled>`, and
+  `forge-delete <--gh|--glab|--tangled> --pr-id ID --comment-id ID` write JSON
+  `PrListResult` / exit codes; `spawn_forge_child` passes their args. TUI:
+  `start_pr_scope`/forge-picker `ForgePending.Prs(filter)` queue `ListPrs`
+  (finish opens `PickKind.PullRequest` with the same labels, or "no pull
+  requests found"/"could not load PRs: …"); `start_sync` with no `ui.pull`
+  queues `ResolvePr` (finish sets `ui.pull` then `queue_sync_job`, or
+  "no open <forge> for the current branch"/"sync failed: …");
+  `delete_selected_draft` for an own synced comment queues `Delete` (local state
+  untouched until finish; success removes by `local_comment_id`, adjusts
+  `cursor_comment`, persists; failure keeps the comment + "delete failed: …").
+  Local/sealed deletion stays synchronous; `open_pr_picker` removed.
+- **Collapsible files/hunks** (`repo.blood` + `app.blood` + `keys.blood`):
+  `DiffHunk.collapsed` / `FilePatch.collapsed` flags; `rebuild_review_rows`
+  emits only the header for collapsed files/hunks and skips adjacent fold
+  markers; `capture_collapsed_files`/`capture_collapsed_hunks`/
+  `apply_collapsed_state` preserve state across reloads by path/content key;
+  `relocate_quote` falls back to the file header row when no visible same-side
+  row exists. `Ui.collapsed_files`/`collapsed_hunks`; `toggle_collapse` bound to
+  `Space` (refuses while a visual range is active); `build_lines` prefixes
+  headers with `▸`/`▾` combined with `✓`. Collapse state clears on scope switch
+  and clear-all.
+
+Validation: `blood check app.blood repo.blood keys.blood forge.blood main.blood`
+passes (`ok: check`) and `blood build` succeeds in the networked checkout; the
+full suite runs in the offline workspace (see below) at 187 tests, all pass.
+
+Round-3 local fixes: synced PR-comment quotes fall back to the file snapshot
+when visible rows are collapsed; `apply_collapsed_state` skips hunk-key work for
+files whose path prefix matches no stored key; sync idles through the shared
+`ui_modal_or_busy` predicate; base-drift and status scans enumerate every
+`ScopeMode` arm explicitly; the status rescan is skipped when a base change or
+dirty flag already reloads; collapse edge guards reject stale comments and
+collapsed-hunk context edits and open the editor at a comment's true line; and
+status/work signatures are length-prefixed.
+
+Review-fix guards (also in this section's code, covered by tests): `ResolvePr`
+finish re-checks branch/session/pull before applying so a background resolve
+can't clobber a PR selected meanwhile; `ListPrs` finish re-checks
+branch/session (not `ui.pull`) and cancels with "PR list cancelled — scope
+changed" on mismatch; `Delete` finish matches both the local id and the remote
+id so a reused local id is left untouched; the PR-choice picker defers when a
+modal/busy flow is open and reopens once idle (one shared `ui_modal_or_busy`
+predicate gates both the picker and auto-reload); a new PR list clears any
+stale `pr_choices`/`pr_picker_pending` first. Auto-refresh now re-uses the
+status signature captured during `load_review_with_signature` and re-scans it
+at most every 2 s (cheap file/index stats every poll, scope-gated so
+commit/branch scopes never reload on worktree mtimes), prunes collapsed
+file/hunk state whose keys vanished on reload, and `u`/`U` skip hunks hidden
+inside collapsed files via an O(1) per-file `collapsed` check. Collapsed-file
+comment relocation keeps a hidden true line over a nearer visible duplicate
+when the recorded line still holds in the snapshot.
+
 ## Most recent completed work — review-progress sidebar
 
 - `repo.blood`: `DiffHunk.reviewed`, `FilePatch.staged`/`unstaged`/`reviewed`,
@@ -101,7 +208,7 @@ discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
    reset; scope switch/clear-all clears; folded-line comments stay anchored;
    range/search/cursor navigation remains sound.
 2. Remaining backlog below (skill wording, forge refinements, grammar
-   follow-ups, file picker/collapsible files/hunks/sticky header/LSP).
+   follow-ups, file picker/sticky header/LSP).
 
 The remaining backlog below is still open.
 
@@ -655,15 +762,9 @@ Known behavior / constraints:
 
 ## Recorded future ideas / bugs (next)
 
-- **Async remote actions audit (stretch goal)**: already background/spinner:
-  forge preflight/send (`submit-plan`/`submit`), sync (`sync-plan`), reply/edit
-  (`forge-reply`/`forge-edit`), post-submit auto-sync, grammar installs/updates,
-  and editor hand-offs. Still synchronous on the TUI thread and candidates to
-  convert to background child jobs: PR listing in `open_pr_picker` /
-  `list_pull_requests` (including Tangled `current_login`), resolving the current
-  PR in `start_sync` when no PR is selected (`current_pull_request`), and
-  deleting your own synced comment (`delete_forge_comment` via `x`). Investigate
-  a shared pending-forge-job pattern/type and cancellation/reload behavior.
+- **Async remote actions (done)**: PR listing, current-PR resolution, and
+  own-comment deletion now run as background child jobs (`ListPrs`/`ResolvePr`/
+  `Delete`) via the shared forge child pattern; see the section above.
 - Hunk expansion/fold markers are implemented, including in-memory expansion
   persistence across reloads and hidden-by-default fold markers
   (`[ui] show_fold_markers`). Tying hunk expansion into review-progress marks
@@ -683,10 +784,10 @@ Rough priority (details in DESIGN §9, §11, §12, §13):
 3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
    built-in known grammars/tags, and tree-sitter syntax highlighting/structural
    movement using the same bridge/node stream.
-4. File picker through `Picker`/`open_picker`/`paint_picker`; collapsible
-   files/hunks; sticky file context in header; read-only LSP last.
-   (Review-progress sidebar with hunk/file reviewed marks is promoted to
-   `## Next steps` above.)
+4. File picker through `Picker`/`open_picker`/`paint_picker`; sticky file
+   context in header; read-only LSP last. (Collapsible files/hunks landed
+   above; the review-progress sidebar with hunk/file reviewed marks is
+   promoted to `## Next steps` above.)
 
 Do not widen `package.blood` dependencies without checking `package.lock`; the
 config parser is a deliberate TOML subset until settings grow. If adding

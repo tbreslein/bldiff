@@ -1,0 +1,71 @@
+/// Discoverable pure/poll benchmarks (`blood bench bench_tests.blood`) for the
+/// review loop's projection, collapse, relocation, and drift signatures.
+namespace bldiff
+
+priv fn bench_make_review() -> Review {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..301u64 {
+        old_text.push("line ${i}\n")
+        if i % 60u64 == 10u64 {
+            new_text.push("changed ${i}\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let a = Assembler.new()
+    for fi in 0..10u64 {
+        a.add_file("file${fi}.txt", "modified", std.bytes.of_str(old_text.clone()), std.bytes.of_str(new_text.clone()))
+    }
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc", summary: "bench",
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    rv
+}
+
+pub fn bench_rebuild_review_rows(mut b: std.perf.Bencher) -> u64 {
+    let rv = bench_make_review()
+    let acc: u64 = 0u64
+    while b.step() {
+        rebuild_review_rows(mut rv)
+        acc = acc.wrapping_add(rv.rows.len())
+    }
+    acc
+}
+
+pub fn bench_toggle_collapse_rebuild(mut b: std.perf.Bencher) -> u64 {
+    let rv = bench_make_review()
+    let acc: u64 = 0u64
+    while b.step() {
+        rv.files[0].collapsed = !rv.files[0].collapsed
+        for hi in 0..rv.files[1].hunks.len() {
+            rv.files[1].hunks[hi].collapsed = !rv.files[1].hunks[hi].collapsed
+        }
+        rebuild_review_rows(mut rv)
+        acc = acc.wrapping_add(rv.rows.len())
+    }
+    acc
+}
+
+pub fn bench_relocate_quote(mut b: std.perf.Bencher) -> u64 {
+    let rv = bench_make_review()
+    let comments: Vec<Comment> = []
+    for line in [10u64, 70, 130, 190, 250] {
+        comments.push(Comment {
+            id: line, file: "file0.txt", side: Side.New, start_line: line, end_line: line,
+            kind: Kind.Comment, body: "bench", quote: ["changed ${line}"], sealed: true,
+        })
+    }
+    let acc: u64 = 0u64
+    while b.step() {
+        for c in comments {
+            match relocate_quote(rv, c.clone()) {
+                .Some((row, _, _)) => acc = acc.wrapping_add(row),
+                .None => (),
+            }
+        }
+    }
+    acc
+}

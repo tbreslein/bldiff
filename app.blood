@@ -32,9 +32,9 @@ pub enum ForgePending { None, Prs(PrFilter), Submit, Sync }
 pub enum ForgeAction { Reply { comment: u64 }, Edit { comment: u64, reply: str } }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ForgeJobKind { Plan, Send, Sync, Reply, Edit }
+pub enum ForgeJobKind { Plan, Send, Sync, Reply, Edit, ListPrs(PrFilter), ResolvePr, Delete }
 
-/// A forge preflight, posting, reply/edit, or sync request queued for the host loop.
+/// A forge preflight, posting, reply/edit, list/resolve/delete, or sync request queued for the host loop.
 @derive(std.Eq, std.Show)
 pub struct ForgeJob {
     pub kind: ForgeJobKind
@@ -49,6 +49,8 @@ pub struct ForgeJob {
     pub thread_id: str = ""
     pub root_id: str = ""
     pub comment_id: str = ""
+    /// Local comment id targeted by a Delete job (so we can remove it after the child succeeds).
+    pub local_comment_id: u64 = 0u64
     /// State generation when the job was queued; stale results are ignored after clear-all.
     pub epoch: u64 = 0u64
 }
@@ -161,7 +163,7 @@ pub struct Picker {
     pub first: str
 }
 @derive(Copy, std.Eq, std.Show)
-pub enum VClass { File, Hunk, Ctx, Add, Del, Meta, CommentTodo, CommentAsk, CommentNote, CommentSealed, DiscussionHeader, DiscussionBody, DiscussionFooter, Composer }
+pub enum VClass { File, Hunk, Ctx, Add, Del, Meta, CommentTodo, CommentAsk, CommentNote, CommentSealed, DiscussionHeader, DiscussionBody, DiscussionFooter, CollapseSummary, Composer }
 
 pub struct VLine {
     pub row: u64
@@ -202,6 +204,10 @@ pub struct Ui {
     pub hunk_expansions: Vec<HunkExpansion> = [],
     /// In-memory hunk reviewed marks using the same content keys as expansion requests.
     pub hunk_reviews: Vec<HunkReview> = [],
+    /// Collapsed file paths (toggle state) preserved across reloads.
+    pub collapsed_files: Vec<str> = [],
+    /// Collapsed hunk content keys (toggle state) preserved across reloads.
+    pub collapsed_hunks: Vec<str> = [],
     /// In-memory explicit reviewed marks for zero-hunk (binary) files.
     pub file_reviews: Vec<FileReview> = [],
     /// Whether the review-progress sidebar is visible (b toggles).
@@ -248,6 +254,14 @@ pub struct Ui {
     pub sync_timer_armed: bool = false,
     /// An auto-sync request queued while a background job or modal was busy.
     pub sync_auto_pending: bool = false,
+    /// A PR-choice picker loaded while a modal was open, waiting to open once idle.
+    pub pr_picker_pending: bool = false,
+    /// Cached porcelain status signature (path + XY) from the last reload/scan.
+    pub status_sig: str = "",
+    /// Whether `status_sig` reflects the current worktree status.
+    pub status_sig_known: bool = false,
+    /// Next monotonic time (ns) at which the status signature may be re-scanned.
+    pub status_next_ns: u64 = 0u64,
     /// State generation; incremented by clear-all so in-flight forge results are ignored.
     pub state_epoch: u64 = 0u64,
     /// Whether `<git-dir>/bldiff` existed at the last check (for external clears).
@@ -525,7 +539,7 @@ pub fn take_forge_job(mut ui: Ui) -> Option<ForgeJob> {
 
 fn start_forge_job(
     mut ui: Ui, kind: ForgeJobKind, forge: Forge, state: ReviewState, body: str, pr_id: str,
-    periodic: bool = false, thread_id: str = "", root_id: str = "", comment_id: str = "",
+    periodic: bool = false, thread_id: str = "", root_id: str = "", comment_id: str = "", local_comment_id: u64 = 0u64,
 ) -> bool {
     if ui.forge_busy.len() > 0u64 || ui.grammar_busy.len() > 0u64 { return false }
     let consumer: str = forge_consumer(forge)
@@ -535,6 +549,9 @@ fn start_forge_job(
         ForgeJobKind.Sync => "Syncing PR comments from ${consumer}",
         ForgeJobKind.Reply => "Replying to PR discussion on ${consumer}",
         ForgeJobKind.Edit => "Updating PR comment on ${consumer}",
+        ForgeJobKind.ListPrs(_) => "Loading pull requests from ${consumer}",
+        ForgeJobKind.ResolvePr => "Resolving current PR on ${consumer}",
+        ForgeJobKind.Delete => "Deleting PR comment on ${consumer}",
     }
     ui.forge_job = .Some(ForgeJob {
         kind,
@@ -548,6 +565,7 @@ fn start_forge_job(
         thread_id: thread_id.clone(),
         root_id: root_id.clone(),
         comment_id: comment_id.clone(),
+        local_comment_id,
         epoch: ui.state_epoch,
     })
     ui.forge_busy = label
@@ -683,9 +701,9 @@ fn maybe_ask_grammar(mut ui: Ui) needs { std.sys.Env, std.sys.Fs } {
 
 pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     ui.forge_name = load_forge_choice(ui.git_dir.clone()) ?? "".clone()
-    let loaded: Option<Review> = try load_review_with(ui.root, ui.scope.clone(), ui.grammar.enabled)
+    let loaded: Option<(Review, str)> = try load_review_with_signature(ui.root, ui.scope.clone(), ui.grammar.enabled)
     match loaded {
-        .Some(rv) => {
+        .Some((rv, status_sig)) => {
             ui.hunk_expansions = apply_hunk_expansions_retain(mut rv, ui.hunk_expansions.view_of())
             let session: str = current_session_key(ui)
             let disk_progress: ProgressData = load_progress_key(ui.git_dir, rv.branch.clone(), session.clone())
@@ -700,6 +718,13 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
                 let pruned = ProgressData { hunk_reviews: ui.hunk_reviews.clone(), file_reviews: ui.file_reviews.clone() }
                 let _ = try { save_progress_key(ui.git_dir, rv.branch.clone(), session.clone(), pruned)?; true } catch { _ => false }
             }
+            let cf: Vec<str> = []
+            for f in ui.collapsed_files { cf.push(f.clone()) }
+            let ch: Vec<str> = []
+            for h in ui.collapsed_hunks { ch.push(h.clone()) }
+            let _ = apply_collapsed_state(mut rv, cf, ch)
+            ui.collapsed_files = capture_collapsed_files(rv)
+            ui.collapsed_hunks = capture_collapsed_hunks(rv)
             ui.review = rv
             ui.dirty = false
             ui.visual = .None
@@ -721,7 +746,11 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
                 .None => (),
             }
             normalize_cursor(mut ui)
-            ui.work_sig = work_signature(ui.root, ui.git_dir, ui.review.files.view_of())
+            clear_hidden_comment_selection(mut ui)
+            ui.work_sig = base_drift_signature(ui.scope.mode, ui.root, ui.git_dir, ui.review.files.view_of())
+            ui.status_sig = status_sig
+            ui.status_sig_known = true
+            ui.status_next_ns = if ui.now_ns > 0u64 { std.u64.saturating_add(ui.now_ns, 2_000_000_000u64) } else { 0u64 }
             let n: u64 = ui.review.files.len()
             if is_pr_scope(ui) {
                 if ui.pull is .Some(pr) {
@@ -767,14 +796,141 @@ pub fn work_signature(root: str, git_dir: str, files: [FilePatch]) -> str needs 
             let st = std.sys.Fs.stat(p)?
             "${st.modified.ns}:${st.len}"
         } catch { _ => "gone" }
-        out.push("${f.path}=${s};")
+        out.push("${f.path.len()}:${f.path}=${s};")
     }
-    let idx: str = try {
+    out.push(index_signature(git_dir))
+    out
+}
+
+/// Signature of the git index file only: what a `Staged` scope actually reads, so its worktree
+/// file mtimes never matter.
+fn index_signature(git_dir: str) -> str needs { std.sys.Fs } {
+    try {
         let st = std.sys.Fs.stat(std.path.join(git_dir, "index"))?
         "${st.modified.ns}:${st.len}"
     } catch { _ => "noindex" }
-    out.push("${idx}")
-    out
+}
+
+/// Base drift signature for a scope: worktree file+index mtimes for Uncommitted/Unstaged,
+/// index-only for Staged, and empty for commit/branch scopes (worktree edits cannot move those
+/// diffs, so they never auto-reload on file mtime drift).
+fn base_drift_signature(mode: ScopeMode, root: str, git_dir: str, files: [FilePatch]) -> str needs { std.sys.Fs } {
+    match mode {
+        ScopeMode.Uncommitted | ScopeMode.Unstaged => work_signature(root, git_dir, files),
+        ScopeMode.Staged => index_signature(git_dir),
+        ScopeMode.LastCommit | ScopeMode.HeadVsCommit | ScopeMode.CommitVsCommit
+            | ScopeMode.HeadVsBranch | ScopeMode.BranchVsBranch => "",
+    }
+}
+
+/// Whether the TUI is showing a modal/prompt, accumulating a key chord, or running a background
+/// job: state must not be mutated under the user, and a PR-choice picker must not open over it.
+fn ui_modal_or_busy(ui: Ui) -> bool {
+    if ui.pending_keys.len() > 0u64 { return true }
+    if ui.pending_clear { return true }
+    if ui.input is .Some(_) { return true }
+    if ui.visual is .Some(_) { return true }
+    if ui.reanchor is .Some(_) { return true }
+    if ui.picker is .Some(_) { return true }
+    if ui.submit_plan is .Some(_) { return true }
+    if ui.search is .Some(_) { return true }
+    if ui.editor is .Some(_) { return true }
+    if ui.forge_busy.len() > 0u64 { return true }
+    if ui.grammar_busy.len() > 0u64 { return true }
+    false
+}
+
+/// Whether opening the PR-choice picker must wait: a modal or prompt is currently active.
+fn pr_picker_blocked(ui: Ui) -> bool {
+    ui_modal_or_busy(ui)
+}
+
+/// Opens the PR-choice picker from `ui.pr_choices` and clears the pending flag.
+fn open_pr_choices_picker(mut ui: Ui) {
+    ui.pr_picker_pending = false
+    let items: Vec<PickerItem> = []
+    for pr in ui.pr_choices {
+        items.push(PickerItem {
+            label: "#${pr.id}  ${pr.title}  (${pr.source} → ${pr.target})  @${pr.author}",
+            value: pr.id.clone(),
+        })
+    }
+    open_picker(mut ui, PickKind.PullRequest, "Pull requests", items, ScopeMode.Uncommitted, "")
+}
+
+/// Whether a background auto-reload may run now, or must wait until the user closes the active
+/// modal/flow (deferred reload keeps the dirty badge but does not mutate state under the user).
+/// A pending multi-key chord or clear-all confirm also defers (reload clears both).
+fn auto_reload_allowed(ui: Ui) -> bool {
+    !ui_modal_or_busy(ui)
+}
+
+/// Re-scans the worktree status signature and re-arms the 2s throttle, returning whether it
+/// changed (shared by the status-drift paths in `maybe_auto_refresh`).
+fn rescan_status_signature(mut ui: Ui) -> bool needs { std.sys.Fs } {
+    let fresh: str = worktree_status_signature(ui.root)
+    let changed: bool = fresh != ui.status_sig
+    ui.status_sig = fresh
+    ui.status_sig_known = true
+    ui.status_next_ns = std.u64.saturating_add(ui.now_ns, 2_000_000_000u64)
+    changed
+}
+
+/// Ran on the 500ms drift poll. Returns true when the view changed (redraw). Reloads in place
+/// when idle; otherwise defers and leaves the dirty badge set, retrying once a modal closes.
+/// Clears the badge if reload fails to avoid retrying every tick (status is already "load failed").
+/// The status signature is only re-scanned for Uncommitted/Unstaged when unknown or past its 2s
+/// throttle, so the poll no longer walks git status every tick; a deferred PR-choice picker opens
+/// here once the modal blocking it is gone.
+pub fn maybe_auto_refresh(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+    if ui.editor is .Some(_) { return false }
+    // A PR-choice picker loaded while a modal was open opens once the modal is gone.
+    if ui.pr_picker_pending && !pr_picker_blocked(ui) {
+        open_pr_choices_picker(mut ui)
+        return true
+    }
+    let base: str = base_drift_signature(ui.scope.mode, ui.root, ui.git_dir, ui.review.files.view_of())
+    let base_changed: bool = base != ui.work_sig
+    let status_changed: bool = false
+    // A reload is already guaranteed (`base_changed`) or pending (`ui.dirty`), and it refreshes
+    // status_sig from load_review_with_signature, so skip the standalone status walk. Only re-scan
+    // when clean and due, so the poll no longer walks git status on a tick that cannot use it.
+    if !base_changed && !ui.dirty {
+        match ui.scope.mode {
+            ScopeMode.Uncommitted | ScopeMode.Unstaged => {
+                if !ui.status_sig_known {
+                    status_changed = rescan_status_signature(mut ui)
+                } else if ui.now_ns == 0u64 {
+                    // Zero-time contexts keep scanning so a new untracked file is still detected.
+                    status_changed = rescan_status_signature(mut ui)
+                } else if ui.status_next_ns == 0u64 {
+                    // The initial reload armed the signature before the clock started: arm the 2s
+                    // throttle now without re-walking git status on the first poll.
+                    ui.status_next_ns = std.u64.saturating_add(ui.now_ns, 2_000_000_000u64)
+                } else if ui.now_ns >= ui.status_next_ns {
+                    status_changed = rescan_status_signature(mut ui)
+                }
+            },
+            ScopeMode.Staged | ScopeMode.LastCommit | ScopeMode.HeadVsCommit | ScopeMode.CommitVsCommit
+                | ScopeMode.HeadVsBranch | ScopeMode.BranchVsBranch => (),
+        }
+    }
+    let drift: bool = base_changed || status_changed
+    if !drift {
+        // No new drift, but a deferred reload may now be allowed (a modal just closed).
+        if ui.dirty && auto_reload_allowed(ui) {
+            let ok: bool = reload(mut ui)
+            if !ok { ui.dirty = false }
+            return true
+        }
+        return false
+    }
+    ui.dirty = true
+    ui.work_sig = base
+    if !auto_reload_allowed(ui) { return true }
+    let ok: bool = reload(mut ui)
+    if !ok { ui.dirty = false }
+    true
 }
 
 pub fn visible_rows(ui: Ui) -> u64 {
@@ -1287,12 +1443,74 @@ fn push_local_lines(mut out: Vec<VLine>, c: Comment, k: u64, body_w: u64) {
     }
 }
 
+/// If a visible comment is currently hidden by an explicit file/hunk fold, return its owner:
+/// `(file_index, hunk_index)` where `hunk_index == NO_ROW` means the whole file is collapsed.
+fn hidden_comment_owner(ui: Ui, k: u64) -> Option<(u64, u64)> {
+    if k >= ui.state.comments.len() { return .None }
+    if !comment_visible(ui, k) { return .None }
+    if k >= ui.comment_rows.len() || ui.comment_rows[k] == NO_ROW { return .None }
+    let c = ui.state.comments[k]
+    let .Some(fi) = file_index(ui.review, c.file.clone()) else { return .None }
+    if fi >= ui.review.files.len() { return .None }
+    let fp = ui.review.files[fi]
+    if fp.collapsed { return .Some((fi, NO_ROW)) }
+    for hi in 0..fp.hunks.len() {
+        if fp.hunks[hi].collapsed && hunk_hidden_contains(fp, hi, c.side, c.start_line, c.end_line) {
+            return .Some((fi, hi))
+        }
+    }
+    .None
+}
+
+fn collapse_summary_text(ask: u64, todo: u64, comments: u64) -> str {
+    let parts: Vec<str> = []
+    if ask > 0u64 { parts.push("${ask}x ask".clone()) }
+    if todo > 0u64 { parts.push("${todo}x todo".clone()) }
+    if comments > 0u64 { parts.push("${comments}x comments".clone()) }
+    if parts.len() == 0u64 { return "".clone() }
+    "hidden: ${std.text.join(parts, ", ")}"
+}
+
+fn append_collapse_summary(mut out: Vec<VLine>, ui: Ui, fi: u64, owner_hunk: u64, body_w: u64) {
+    let ask: u64 = 0u64
+    let todo: u64 = 0u64
+    let comments: u64 = 0u64
+    for k in 0..ui.state.comments.len() {
+        let c = ui.state.comments[k]
+        match hidden_comment_owner(ui, k) {
+            .Some((of, oh)) => {
+                if of != fi || oh != owner_hunk { continue }
+                match c.kind {
+                    Kind.Question => ask += 1u64,
+                    Kind.Todo => todo += 1u64,
+                    Kind.Comment => comments += 1u64,
+                }
+            },
+            .None => (),
+        }
+    }
+    let text: str = collapse_summary_text(ask, todo, comments)
+    if text.len() == 0u64 { return }
+    let chunks: Vec<ChunkLine> = wrap_chunks(text, body_w, body_w, NO_ROW)
+    for ch in chunks {
+        out.push(VLine {
+            row: NO_ROW,
+            text: ch.text.clone(),
+            class: VClass.CollapseSummary,
+            cursor_col: NO_ROW,
+            comment: NO_ROW,
+            indent: 0u64,
+        })
+    }
+}
+
 /// Flattens the review plus in-place comment boxes, discussions, stale comments, and composer.
 fn comments_by_row(ui: Ui) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
     for _ in 0..ui.review.rows.len() { out.push(Vec.new<u64>()) }
     for k in 0..ui.state.comments.len() {
         if k >= ui.comment_rows.len() || !comment_visible(ui, k) { continue }
+        if hidden_comment_owner(ui, k) is .Some(_) { continue }
         let row: u64 = ui.comment_rows[k]
         if row < ui.review.rows.len() { out[row].push(k) }
     }
@@ -1328,10 +1546,16 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                 _ => "",
             }
             let text: str = "${prefix}${row.text}"
+            let summary_hunk: Option<u64> = .None
             if row.kind is RowKind.FileHeader {
                 hunk_no = 0u64
                 if row.file_index < ui.review.files.len() && file_reviewed(ui.review.files[row.file_index]) {
                     text = "✓ ${row.text}"
+                }
+                if row.file_index < ui.review.files.len() && ui.review.files[row.file_index].collapsed {
+                    text = "▸ ${text}"
+                } else {
+                    text = "▾ ${text}"
                 }
             }
             if row.kind is RowKind.HunkHeader {
@@ -1339,10 +1563,21 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                     if ui.review.files[row.file_index].hunks[hunk_no].reviewed {
                         text = "✓ ${row.text}"
                     }
+                    if ui.review.files[row.file_index].hunks[hunk_no].collapsed {
+                        text = "▸ ${text}"
+                        summary_hunk = .Some(hunk_no)
+                    } else {
+                        text = "▾ ${text}"
+                    }
                 }
                 hunk_no += 1u64
             }
             out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64 })
+            if row.kind is RowKind.FileHeader && row.file_index < ui.review.files.len() && ui.review.files[row.file_index].collapsed {
+                append_collapse_summary(mut out, ui, row.file_index, NO_ROW, body_w)
+            } else if summary_hunk is .Some(hi) {
+                append_collapse_summary(mut out, ui, row.file_index, hi, body_w)
+            }
         }
         // Comment boxes and discussions anchored to this row.
         for ci in 0..row_comments[r].len() {
@@ -1441,7 +1676,7 @@ fn ctrl(code: u32, mods: u8, ch: u32) -> bool {
 
 fn select_row(mut ui: Ui, row: u64) {
     if ui.visual is .Some(_) && !range_row_allowed(ui, row) {
-        set_status(mut ui, "range selection stays within one hunk and side")
+        set_status(mut ui, "range selection stays within one hunk")
         return
     }
     ui.cursor = row
@@ -1450,7 +1685,7 @@ fn select_row(mut ui: Ui, row: u64) {
 
 fn select_comment(mut ui: Ui, k: u64) {
     if ui.visual is .Some(_) {
-        set_status(mut ui, "range selection stays within one hunk and side")
+        set_status(mut ui, "range selection stays within one hunk")
         return
     }
     if k >= ui.comment_rows.len() { return }
@@ -1478,31 +1713,31 @@ fn comment_sort_row(ui: Ui, k: u64) -> u64 {
     if is_stale_comment(ui, k) { ui.review.rows.len() } else { ui.comment_rows[k] }
 }
 
-fn range_anchor(ui: Ui) -> Option<(u64, u64, Side)> {
+fn range_anchor(ui: Ui) -> Option<(u64, u64)> {
     let .Some(anchor_row) = ui.visual else { return .None }
     if anchor_row >= ui.review.rows.len() { return .None }
-    let .Some((fi, hi)) = hunk_at_row(ui.review, anchor_row) else { return .None }
-    match ui.review.rows[anchor_row].anchor() {
-        .Some((side, _)) => .Some((fi, hi, side)),
-        .None => .None,
+    match ui.review.rows[anchor_row].kind {
+        RowKind.Ctx | RowKind.Add | RowKind.Del => (),
+        _ => return .None,
     }
+    hunk_at_row(ui.review, anchor_row)
 }
 
 fn range_row_allowed(ui: Ui, row: u64) -> bool {
     if ui.visual is .None { return true }
-    let .Some((fi, hi, side)) = range_anchor(ui) else { return false }
+    let .Some((fi, hi)) = range_anchor(ui) else { return false }
     let .Some((rfi, rhi)) = hunk_at_row(ui.review, row) else { return false }
     if rfi != fi || rhi != hi { return false }
-    match ui.review.rows[row].anchor() {
-        .Some((s, _)) => s == side,
-        .None => false,
+    match ui.review.rows[row].kind {
+        RowKind.Ctx | RowKind.Add | RowKind.Del => true,
+        _ => false,
     }
 }
 
 fn all_stops(ui: Ui) -> Vec<Stop> {
     let out: Vec<Stop> = []
     if ui.visual is .Some(_) {
-        let .Some((fi, hi, side)) = range_anchor(ui) else { return out }
+        let .Some((fi, hi)) = range_anchor(ui) else { return out }
         let fp = ui.review.files[fi]
         let seen: u64 = 0u64
         let cur: Option<u64> = .None
@@ -1514,12 +1749,7 @@ fn all_stops(ui: Ui) -> Vec<Stop> {
                     seen += 1u64
                 },
                 RowKind.Ctx | RowKind.Add | RowKind.Del => {
-                    if cur == .Some(hi) {
-                        match ui.review.rows[r].anchor() {
-                            .Some((s, _)) => if s == side { out.push(Stop.Row(r)) },
-                            .None => (),
-                        }
-                    }
+                    if cur == .Some(hi) { out.push(Stop.Row(r)) }
                 },
                 _ => (),
             }
@@ -1762,9 +1992,9 @@ fn selection_target(ui: Ui) -> Option<AnchorTarget> {
     let start_row: u64 = ui.visual ?? row_idx
     if start_row != row_idx {
         if start_row >= n || ui.review.rows[start_row].file_index != r.file_index { return .None }
-        match ui.review.rows[start_row].anchor() {
-            .Some((ss, _)) => if ss != side { return .None },
-            .None => return .None,
+        match ui.review.rows[start_row].kind {
+            RowKind.Ctx | RowKind.Add | RowKind.Del => (),
+            _ => return .None,
         }
     }
     let (lo, hi) = if start_row <= row_idx { (start_row, row_idx) } else { (row_idx, start_row) }
@@ -2052,6 +2282,8 @@ fn next_unreviewed_hunk(ui: Ui, current: Option<(u64, u64)>) -> Option<(u64, u64
     for k in 0..n {
         let idx: u64 = (start + k) % n
         let (fi, hi) = refs[idx]
+        // Only a collapsed file hides hunk headers; a collapsed hunk still shows its header.
+        if ui.review.files[fi].collapsed { continue }
         if !ui.review.files[fi].hunks[hi].reviewed { return .Some((fi, hi)) }
     }
     .None
@@ -2226,6 +2458,8 @@ fn prev_unreviewed_hunk(ui: Ui, current: Option<(u64, u64)>) -> Option<(u64, u64
     for k in 0..n {
         let idx: u64 = (start + n - (k % n)) % n
         let (fi, hi) = refs[idx]
+        // Only a collapsed file hides hunk headers; a collapsed hunk still shows its header.
+        if ui.review.files[fi].collapsed { continue }
         if !ui.review.files[fi].hunks[hi].reviewed { return .Some((fi, hi)) }
     }
     .None
@@ -2255,6 +2489,10 @@ fn expand_hunk_command(mut ui: Ui, step: u64) {
         set_status(mut ui, "move to a hunk to expand context")
         return
     }
+    if ui.review.files[fi].hunks[hi].collapsed {
+        set_status(mut ui, "hunk is collapsed — press Space to expand")
+        return
+    }
     let saved = capture_row_cursor(ui)
     if !expand_hunk(mut ui.review, fi, hi, step) {
         set_status(mut ui, "no more context to expand around this hunk")
@@ -2274,6 +2512,10 @@ fn collapse_hunk_command(mut ui: Ui, step: u64) {
         set_status(mut ui, "move to a hunk to collapse context")
         return
     }
+    if ui.review.files[fi].hunks[hi].collapsed {
+        set_status(mut ui, "hunk is collapsed — press Space to expand")
+        return
+    }
     let saved = capture_row_cursor(ui)
     if !collapse_hunk(mut ui.review, fi, hi, step) {
         set_status(mut ui, "hunk is already at base context")
@@ -2289,8 +2531,12 @@ fn expand_all_hunks_command(mut ui: Ui) {
         set_status(mut ui, "finish range selection before expanding context")
         return
     }
-    let .Some((fi, _)) = target_hunk_for_cursor(ui) else {
+    let .Some((fi, hi)) = target_hunk_for_cursor(ui) else {
         set_status(mut ui, "move to a hunk to expand its file")
+        return
+    }
+    if ui.review.files[fi].hunks[hi].collapsed {
+        set_status(mut ui, "hunk is collapsed — press Space to expand")
         return
     }
     let saved = capture_row_cursor(ui)
@@ -2302,6 +2548,62 @@ fn expand_all_hunks_command(mut ui: Ui) {
     restore_row_cursor(mut ui, saved)
     ui.hunk_expansions = capture_hunk_expansions(ui.review)
     set_status(mut ui, "expanded all hunks in ${path}")
+}
+
+fn clear_hidden_comment_selection(mut ui: Ui) {
+    match ui.cursor_comment {
+        .Some(k) => if hidden_comment_owner(ui, k) is .Some(_) { ui.cursor_comment = .None },
+        .None => (),
+    }
+}
+
+/// Space: collapses/expands the file header under the cursor, or the hunk under the cursor.
+/// Rebuilds the row projection and re-anchors the cursor/comments after the toggle.
+fn toggle_collapse_command(mut ui: Ui) {
+    if ui.visual is .Some(_) {
+        set_status(mut ui, "finish range selection before collapsing")
+        return
+    }
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n {
+        set_status(mut ui, "move to a file or hunk to collapse")
+        return
+    }
+    let row = ui.review.rows[ui.cursor]
+    let saved = capture_row_cursor(ui)
+    if row.kind is RowKind.FileHeader {
+        if selected_is_stale(ui) {
+            set_status(mut ui, "stale comment selected — move to a file or hunk to collapse")
+            return
+        }
+        let fi: u64 = row.file_index
+        if fi >= ui.review.files.len() {
+            set_status(mut ui, "move to a file or hunk to collapse")
+            return
+        }
+        let path: str = ui.review.files[fi].path.clone()
+        let want: bool = !ui.review.files[fi].collapsed
+        ui.review.files[fi].collapsed = want
+        rebuild_review_rows(mut ui.review)
+        restore_row_cursor(mut ui, saved)
+        ui.collapsed_files = capture_collapsed_files(ui.review)
+        ui.collapsed_hunks = capture_collapsed_hunks(ui.review)
+        clear_hidden_comment_selection(mut ui)
+        if want { set_status(mut ui, "collapsed file: ${path}") } else { set_status(mut ui, "expanded file: ${path}") }
+        return
+    }
+    let .Some((fi, hi)) = target_hunk_for_cursor(ui) else {
+        set_status(mut ui, "move to a file or hunk to collapse")
+        return
+    }
+    let want: bool = !ui.review.files[fi].hunks[hi].collapsed
+    ui.review.files[fi].hunks[hi].collapsed = want
+    rebuild_review_rows(mut ui.review)
+    restore_row_cursor(mut ui, saved)
+    ui.collapsed_files = capture_collapsed_files(ui.review)
+    ui.collapsed_hunks = capture_collapsed_hunks(ui.review)
+    clear_hidden_comment_selection(mut ui)
+    if want { set_status(mut ui, "collapsed hunk") } else { set_status(mut ui, "expanded hunk") }
 }
 
 fn open_composer(mut ui: Ui, kind: Kind) {
@@ -2647,7 +2949,7 @@ fn edit_selected_comment(mut ui: Ui) {
     set_status(mut ui, "editing ${c.kind.role_label()} on ${c.file}:${c.start_line} — Ctrl-s saves, Esc cancels")
 }
 
-fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
+fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs } {
     let sel: u64 = ui.cursor_comment ?? NO_ROW
     if sel == NO_ROW || sel >= ui.state.comments.len() {
         set_status(mut ui, "move to a comment to delete it")
@@ -2669,13 +2971,16 @@ fn delete_selected_draft(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
             set_status(mut ui, "no PR/MR selected to delete PR comment")
             return
         }
-        match delete_forge_comment(forge, ui.root.clone(), pr, c.remote_id.clone()) {
-            .Some(err) => {
-                set_status(mut ui, "delete failed: ${err}")
-                return
-            },
-            .None => (),
+        if !start_forge_job(mut ui, ForgeJobKind.Delete, forge, ReviewState.Comment, "", pr.id.clone(), false, "", "", c.remote_id.clone(), c.id) {
+            set_status(mut ui, "another operation is in progress")
+            return
         }
+        ui.picker = .None
+        ui.visual = .None
+        ui.pending_keys.clear()
+        ui.pending_clear = false
+        set_status(mut ui, "")
+        return
     }
     let cs: Vec<Comment> = []
     let rs: Vec<u64> = []
@@ -2738,6 +3043,8 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.hunk_expansions.clear()
     ui.hunk_reviews.clear()
     ui.file_reviews.clear()
+    ui.collapsed_files.clear()
+    ui.collapsed_hunks.clear()
     ui.reanchor = .None
     ui.submit_plan = .None
     ui.picker = .None
@@ -2751,6 +3058,7 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.forge_frame = 0u64
     ui.forge_pending = ForgePending.None
     ui.sync_auto_pending = false
+    ui.pr_picker_pending = false
     ui.sync_timer_armed = false
     ui.sync_last_ns = 0u64
     ui.scope = Scope.default()
@@ -2987,30 +3295,23 @@ fn open_forge_picker(mut ui: Ui, pending: ForgePending) needs { std.sys.Fs } {
     open_picker(mut ui, PickKind.Forge, title, items, ScopeMode.Uncommitted, "")
 }
 
-fn open_pr_picker(mut ui: Ui, forge: Forge, filter: PrFilter) needs { std.sys.Process } {
-    let res = list_pull_requests(forge, ui.root.clone(), filter)
-    if res.error.len() > 0u64 {
-        set_status(mut ui, "could not load PRs: ${res.error}")
+fn queue_list_prs(mut ui: Ui, forge: Forge, filter: PrFilter) {
+    if !start_forge_job(mut ui, ForgeJobKind.ListPrs(filter), forge, ReviewState.Comment, "", "") {
+        set_status(mut ui, "another operation is in progress")
         return
     }
-    if res.items.len() == 0u64 {
-        set_status(mut ui, "no pull requests found")
-        return
-    }
-    ui.pr_choices = res.items
-    let items: Vec<PickerItem> = []
-    for pr in ui.pr_choices {
-        items.push(PickerItem {
-            label: "#${pr.id}  ${pr.title}  (${pr.source} → ${pr.target})  @${pr.author}",
-            value: pr.id.clone(),
-        })
-    }
-    open_picker(mut ui, PickKind.PullRequest, "Pull requests", items, ScopeMode.Uncommitted, "")
+    ui.pr_picker_pending = false
+    ui.pr_choices.clear()
+    ui.picker = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    set_status(mut ui, "")
 }
 
-fn start_pr_scope(mut ui: Ui, filter: PrFilter) needs { std.sys.Fs, std.sys.Process } {
+fn start_pr_scope(mut ui: Ui, filter: PrFilter) needs { std.sys.Fs } {
     match configured_forge(ui) {
-        .Some(f) => open_pr_picker(mut ui, f, filter),
+        .Some(f) => queue_list_prs(mut ui, f, filter),
         .None => open_forge_picker(mut ui, ForgePending.Prs(filter)),
     }
 }
@@ -3246,26 +3547,26 @@ fn maybe_auto_sync_scope(mut ui: Ui) needs { std.sys.Fs } {
     }
 }
 
-fn start_sync(mut ui: Ui, forge: Forge) needs { std.sys.Fs, std.sys.Process } {
-    let pr: PullRequest = match ui.pull.clone() {
-        .Some(p) => p,
-        .None => match current_pull_request(forge, ui.root.clone()) {
-            .Some(found) => {
-                ui.pull = .Some(found.clone())
-                found
-            },
-            .None => {
-                set_status(mut ui, "no open ${forge_label(forge)} for the current branch")
-                return
-            },
-        },
+fn start_sync(mut ui: Ui, forge: Forge) needs { std.sys.Fs } {
+    if ui.pull is .Some(pr) {
+        if !queue_sync_job(mut ui, forge, pr.id.clone(), false, true) {
+            set_status(mut ui, "another operation is in progress")
+        }
+        return
     }
-    if !queue_sync_job(mut ui, forge, pr.id.clone(), false, true) {
+    // No selected PR: resolve the current PR in a background child, then queue a Sync.
+    if !start_forge_job(mut ui, ForgeJobKind.ResolvePr, forge, ReviewState.Comment, "", "") {
         set_status(mut ui, "another operation is in progress")
+        return
     }
+    ui.picker = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    set_status(mut ui, "")
 }
 
-fn sync_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
+fn sync_command(mut ui: Ui) needs { std.sys.Fs } {
     match configured_forge(ui) {
         .Some(f) => start_sync(mut ui, f),
         .None => open_forge_picker(mut ui, ForgePending.Sync),
@@ -3273,11 +3574,7 @@ fn sync_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Process } {
 }
 
 fn sync_layer_idle(ui: Ui) -> bool {
-    if ui.forge_busy.len() > 0u64 || ui.forge_job is .Some(_) { return false }
-    if ui.grammar_busy.len() > 0u64 || ui.grammar_job is .Some(_) { return false }
-    if ui.picker is .Some(_) || ui.input is .Some(_) || ui.search is .Some(_)
-        || ui.submit_plan is .Some(_) || ui.editor is .Some(_) { return false }
-    true
+    !ui_modal_or_busy(ui) && ui.forge_job is .None && ui.grammar_job is .None
 }
 
 /// Periodic sync scheduler: PR scope + configured forge + interval > 0, idle (no
@@ -3319,6 +3616,18 @@ fn quote_from_review(rv: Review, file: str, side: Side, start_line: u64, end_lin
             },
             .None => (),
         }
+    }
+    if out.len() > 0u64 { return out }
+    // Collapsed rows hide the quoted lines: fall back to the full snapshot so a synced remote
+    // comment keeps its quote while collapsed (and re-anchors on expand).
+    let lines: [str] = match side {
+        Side.Old => fp.old_lines,
+        Side.New => fp.new_lines,
+    }
+    let lo: u64 = std.num.max<u64>(start_line, 1u64)
+    let hi: u64 = std.num.min<u64>(end_line, lines.len())
+    for i in lo..=hi {
+        out.push(lines[i - 1u64].clone())
     }
     out
 }
@@ -3469,6 +3778,130 @@ pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr
                 set_status(mut ui, msg)
             }
         },
+        ForgeJobKind.ListPrs(_) => {
+            if !ok {
+                let msg: str = if detail.len() > 0u64 { detail } else { "could not load pull requests".clone() }
+                set_status(mut ui, "could not load PRs: ${msg}")
+                return
+            }
+            let res_opt: Option<PrListResult> = try { .Some(std.json.decode<PrListResult>(stdout)?) } catch { _ => .None }
+            let .Some(res) = res_opt else {
+                set_status(mut ui, "could not load PRs: could not parse output")
+                return
+            }
+            if res.error.len() > 0u64 {
+                set_status(mut ui, "could not load PRs: ${res.error}")
+                return
+            }
+            if res.items.len() == 0u64 {
+                set_status(mut ui, "no pull requests found")
+                return
+            }
+            // The list ran in the background: only apply it if the user is still on the same
+            // branch/session, so a stale completion cannot swap the picker under a moved user.
+            if job.branch != ui.review.branch || job.session != current_session_key(ui) {
+                set_status(mut ui, "PR list cancelled — scope changed")
+                return
+            }
+            ui.pr_choices = res.items
+            if pr_picker_blocked(ui) {
+                ui.pr_picker_pending = true
+                set_status(mut ui, "PR list loaded — close the current prompt to pick")
+            } else {
+                open_pr_choices_picker(mut ui)
+            }
+        },
+        ForgeJobKind.ResolvePr => {
+            if !ok {
+                let msg: str = if detail.len() > 0u64 { detail } else { "could not resolve current PR".clone() }
+                set_status(mut ui, "sync failed: ${msg}")
+                return
+            }
+            let res_opt: Option<PrListResult> = try { .Some(std.json.decode<PrListResult>(stdout)?) } catch { _ => .None }
+            let .Some(res) = res_opt else {
+                set_status(mut ui, "sync failed: could not resolve current PR")
+                return
+            }
+            if res.error.len() > 0u64 {
+                set_status(mut ui, "sync failed: ${res.error}")
+                return
+            }
+            if res.items.len() == 0u64 {
+                set_status(mut ui, "no open ${forge_label(job.forge)} for the current branch")
+                return
+            }
+            let pr: PullRequest = res.items[0].clone()
+            // The resolve ran in the background: only apply it if the user is still on the same
+            // branch/session and has not selected a PR meanwhile.
+            if job.branch != ui.review.branch || job.session != current_session_key(ui) || ui.pull is .Some(_) {
+                set_status(mut ui, "sync cancelled — scope changed")
+                return
+            }
+            ui.pull = .Some(pr.clone())
+            if !queue_sync_job(mut ui, job.forge, pr.id.clone(), false, true) {
+                set_status(mut ui, "another operation is in progress")
+            }
+        },
+        ForgeJobKind.Delete => {
+            if !ok {
+                let msg: str = if detail.len() > 0u64 { detail } else { "forge command failed".clone() }
+                set_status(mut ui, "delete failed: ${msg}")
+                return
+            }
+            remove_local_comment(mut ui, job)
+        },
+    }
+}
+
+/// Removes the locally-stored synced comment after its remote delete succeeded, from the live
+/// session when it still matches, otherwise from that stored session on disk.
+fn remove_local_comment(mut ui: Ui, job: ForgeJob) needs { std.sys.Fs } {
+    let current: bool = current_session_key(ui) == job.session && ui.review.branch == job.branch
+    if current {
+        let idx: u64 = NO_ROW
+        for i in 0..ui.state.comments.len() {
+            let c = ui.state.comments[i]
+            if c.id == job.local_comment_id && c.remote_id == job.comment_id { idx = i; break }
+        }
+        if idx == NO_ROW {
+            // The id was reused for a new local draft (or vanished) since the job queued; the
+            // remote delete already succeeded, so leave the new draft untouched.
+            set_status(mut ui, "deleted PR comment ${job.comment_id}")
+            return
+        }
+        let cs: Vec<Comment> = []
+        let rs: Vec<u64> = []
+        for i in 0..ui.state.comments.len() {
+            if i != idx {
+                cs.push(ui.state.comments[i].clone())
+                rs.push(ui.comment_rows[i])
+            }
+        }
+        ui.state.comments = cs
+        ui.comment_rows = rs
+        match ui.cursor_comment {
+            .Some(k) => {
+                if k == idx { ui.cursor_comment = .None }
+                else if k > idx { ui.cursor_comment = .Some(k - 1u64) }
+            },
+            .None => (),
+        }
+        if persist(mut ui) {
+            set_status(mut ui, "deleted PR comment ${job.comment_id}")
+        }
+        return
+    }
+    let existing: StateData = load_state_key(ui.git_dir, job.branch.clone(), job.session.clone())
+    let cs: Vec<Comment> = []
+    for c in existing.comments {
+        if c.id != job.local_comment_id || c.remote_id != job.comment_id { cs.push(c.clone()) }
+    }
+    let filtered = StateData { next_id: existing.next_id, comments: cs }
+    let saved: bool = try { save_state_key(ui.git_dir, job.branch.clone(), job.session.clone(), filtered)?; true } catch { _ => false }
+    if saved {
+        set_status(mut ui, "deleted PR comment ${job.comment_id}")
+    } else {
+        set_status(mut ui, "deleted PR comment ${job.comment_id} — could not save state")
     }
 }
 
@@ -3638,6 +4071,9 @@ fn finish_scope_with_pull(mut ui: Ui, move scope: Scope, pull: Option<PullReques
     ui.hunk_expansions.clear()
     ui.hunk_reviews.clear()
     ui.file_reviews.clear()
+    ui.collapsed_files.clear()
+    ui.collapsed_hunks.clear()
+    ui.pr_picker_pending = false
     ui.pending_keys.clear()
     ui.pending_clear = false
     ui.pull = pull.clone()
@@ -3699,7 +4135,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             let pending: ForgePending = ui.forge_pending
             ui.forge_pending = ForgePending.None
             match pending {
-                ForgePending.Prs(filter) => open_pr_picker(mut ui, f, filter),
+                ForgePending.Prs(filter) => queue_list_prs(mut ui, f, filter),
                 ForgePending.Submit => start_submit(mut ui, f),
                 ForgePending.Sync => start_sync(mut ui, f),
                 ForgePending.None => {
@@ -3821,9 +4257,22 @@ fn request_editor_at_cursor(mut ui: Ui) {
         return
     }
     let path: str = ui.review.files[r.file_index].path.clone()
-    let line: u64 = match r.anchor() {
-        .Some((_, ln)) => ln,
-        .None => 0u64,
+    // A selected comment opens at its true line, not the cursor's collapsed-file/hunk anchor.
+    let line: u64 = match ui.cursor_comment {
+        .Some(k) => {
+            if k < ui.comment_rows.len() && k < ui.state.comments.len() && ui.comment_rows[k] != NO_ROW {
+                ui.state.comments[k].start_line
+            } else {
+                match r.anchor() {
+                    .Some((_, ln)) => ln,
+                    .None => 0u64,
+                }
+            }
+        },
+        .None => match r.anchor() {
+            .Some((_, ln)) => ln,
+            .None => 0u64,
+        },
     }
     ui.editor = .Some(EditorJob.Open { path, line })
 }
@@ -4150,6 +4599,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "expand_hunk" => expand_hunk_command(mut ui, HUNK_EXPAND_STEP),
         "collapse_hunk" => collapse_hunk_command(mut ui, HUNK_EXPAND_STEP),
         "expand_all_hunks" => expand_all_hunks_command(mut ui),
+        "toggle_collapse" => toggle_collapse_command(mut ui),
         "toggle_sidebar" => toggle_sidebar_command(mut ui),
         "mark_reviewed" => mark_reviewed_command(mut ui),
         "mark_file_reviewed" => mark_file_reviewed_command(mut ui),
@@ -4328,6 +4778,7 @@ fn style_class(pal: Palette, c: VClass) -> terminal.Style {
         VClass.DiscussionHeader => make_style(pal.discussion, terminal.Color.Default, terminal.ATTR_BOLD),
         VClass.DiscussionBody => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.DiscussionFooter => make_style(pal.discussion, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.CollapseSummary => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.Composer => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
     }
 }
@@ -4339,6 +4790,7 @@ fn border_color(pal: Palette, c: VClass) -> terminal.Color {
         VClass.CommentNote => pal.comment,
         VClass.CommentSealed => pal.sent,
         VClass.DiscussionHeader | VClass.DiscussionBody | VClass.DiscussionFooter => pal.discussion,
+        VClass.CollapseSummary => pal.muted,
         VClass.Composer => pal.editing,
         _ => pal.muted,
     }
@@ -4834,7 +5286,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     while y < body_h && i < lines.len() {
         let ln = lines[i]
         let y_abs: u64 = body_top + y
-        let is_comment: bool = ln.class is .CommentTodo || ln.class is .CommentAsk || ln.class is .CommentNote || ln.class is .CommentSealed || ln.class is .DiscussionHeader || ln.class is .DiscussionBody || ln.class is .DiscussionFooter || ln.class is .Composer
+        let is_comment: bool = ln.class is .CommentTodo || ln.class is .CommentAsk || ln.class is .CommentNote || ln.class is .CommentSealed || ln.class is .DiscussionHeader || ln.class is .DiscussionBody || ln.class is .DiscussionFooter || ln.class is .CollapseSummary || ln.class is .Composer
         if is_comment {
             let content: str = ln.text.clone()
             let shown: str = std.text.escape_term_hazards(content.clone())
@@ -4842,7 +5294,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             let is_composer: bool = ln.class is .Composer
             let is_discussion: bool = ln.class is .DiscussionHeader || ln.class is .DiscussionBody || ln.class is .DiscussionFooter
             let bcol: terminal.Color = if is_selected { pal.comment_selected_border } else { border_color(pal, ln.class) }
-            let text_fg: terminal.Color = if ln.class is .CommentSealed {
+            let text_fg: terminal.Color = if ln.class is .CommentSealed || ln.class is .CollapseSummary {
                 pal.muted
             } else if ln.class is .DiscussionHeader || ln.class is .DiscussionFooter {
                 pal.discussion

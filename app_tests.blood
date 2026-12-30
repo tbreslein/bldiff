@@ -2626,7 +2626,7 @@ test "hunk expand/collapse/expand-all commands and fold-skipping navigation" {
     }
 }
 
-test "range selection constrains the cursor to its hunk and side" {
+test "range selection constrains the cursor to its hunk, including deletions" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
     let rows: Vec<Row> = [
         Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
@@ -2649,7 +2649,9 @@ test "range selection constrains the cursor to its hunk and side" {
     ui.cursor = 2u64
     let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
     assert ui.visual == .Some(2u64)
-    // New-side stops only (skip Del row 3), all within hunk 0.
+    // Movement covers the whole hunk body (context, deletions, additions), not just one side.
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 3u64 && ui.review.rows[ui.cursor].kind is RowKind.Del
     let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
     assert ui.cursor == 4u64
     let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
@@ -2666,9 +2668,27 @@ test "range selection constrains the cursor to its hunk and side" {
     assert ui.cursor == 2u64
     let _ = on_key(mut ui, 'G', 0u8, terminal.KEY_PRESS)
     assert ui.cursor == 5u64
+    // Starting on a deletion row can move both up and down across the hunk body.
+    let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
+    assert ui.visual is .None
+    ui.cursor = 3u64
+    let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
+    assert ui.visual == .Some(3u64)
+    let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 2u64
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 3u64
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 4u64
+    let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+    assert ui.cursor == 5u64
+    // A mixed-side range is still anchorable: the cursor row's side is used.
+    let tgt = selection_target(ui) ?? { assert false; AnchorTarget { row: 0u64, file: "".clone(), side: Side.New, start_line: 0u64, end_line: 0u64, quote: [] } }
+    assert tgt.side is Side.New && tgt.start_line == 2u64 && tgt.end_line == 3u64
     // Exiting range mode restores normal navigation across the fold/hunks.
     let _ = on_key(mut ui, 'v', 0u8, terminal.KEY_PRESS)
     assert ui.visual is .None
+    ui.cursor = 5u64
     let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
     assert ui.cursor == 7u64
     // A hunk header cannot start a range.
@@ -3382,7 +3402,7 @@ test "paint shows staged sidebar badges, escapes paths, and hides sidebar on tog
     paint(mut g2, ui, lines2.view_of())
     let row1b: str = grid_row_text(g2, 1u64)
     assert !row1b.contains("Review 0/2")
-    assert terminal.cell_text(g2, 0u64, 1u64) == "m"
+    assert terminal.cell_text(g2, 0u64, 1u64) == "▾"
 
     // Too-narrow terminals hide the sidebar even when open.
     ui.sidebar_open = true
@@ -3566,4 +3586,956 @@ test "sidebar tree groups directories, puts review state below names, and colors
     assert terminal.cell_style(g, 1u64, 6u64).fg == pal.add
     assert terminal.cell_style(g, 1u64, 7u64).fg == pal.add
     assert terminal.cell_style(g, 1u64, 9u64).fg == pal.fg
+}
+
+test "auto-refresh reloads on a new untracked file in uncommitted scope" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-autorefresh")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root, ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        assert ui.review.files.len() == 0u64 && !ui.dirty
+        let _ = try { std.sys.write_text(std.path.join(root, "new.txt"), "hi\n")? } catch { _ => assert false }
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty
+        assert ui.review.files.len() == 1u64 && ui.review.files[0].path == "new.txt"
+    }
+}
+
+test "auto-refresh defers while a modal is open and reloads once allowed" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-autorefresh-defer")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root, ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        let _ = try { std.sys.write_text(std.path.join(root, "new.txt"), "hi\n")? } catch { _ => assert false }
+        // A search modal defers the reload; the dirty badge stays and the diff is unchanged.
+        ui.search = .Some(tui.TextInputState.single_line())
+        assert maybe_auto_refresh(mut ui)
+        assert ui.dirty
+        assert ui.review.files.len() == 0u64
+        // Once the modal closes, the deferred reload happens.
+        ui.search = .None
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty
+        assert ui.review.files.len() == 1u64
+    }
+}
+
+test "PR scope selection queues a list job and finish opens the picker or reports" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-prlist")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [] }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        start_pr_scope(mut ui, PrFilter.Any)
+        assert ui.forge_busy.contains("Loading pull requests from gh")
+        assert ui.picker is .None
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.ListPrs(PrFilter.Any) && job.forge is Forge.GitHub
+        let res = PrListResult {
+            items: [
+                PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() },
+                PullRequest { id: "9".clone(), title: "Other".clone(), source: "b".clone(), target: "main".clone(), author: "bob".clone() },
+            ],
+            error: "",
+        }
+        finish_forge_job(mut ui, job, true, std.json.encode(res), "")
+        assert ui.pr_choices.len() == 2u64
+        if ui.picker is .Some(p) { assert p.kind is PickKind.PullRequest && p.items.len() == 2u64 } else { assert false }
+
+        // Empty result reports and leaves no picker.
+        ui.picker = .None
+        start_pr_scope(mut ui, PrFilter.Mine)
+        let job2 = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        finish_forge_job(mut ui, job2, true, std.json.encode(PrListResult { items: [], error: "" }), "")
+        assert ui.status.contains("no pull requests found") && ui.picker is .None
+
+        // Error result reports.
+        ui.picker = .None
+        start_pr_scope(mut ui, PrFilter.Review)
+        let job3 = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        finish_forge_job(mut ui, job3, true, std.json.encode(PrListResult { items: [], error: "boom".clone() }), "")
+        assert ui.status.contains("could not load PRs: boom")
+    }
+}
+
+test "manual sync without a selected PR resolves current PR and queues a sync" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-resolvepr")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [] }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        ui.pull = .None
+        start_sync(mut ui, Forge.GitHub)
+        assert ui.forge_busy.contains("Resolving current PR on gh")
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.ResolvePr && job.forge is Forge.GitHub
+        let pr = PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() }
+        finish_forge_job(mut ui, job, true, std.json.encode(PrListResult { items: [pr], error: "" }), "")
+        if ui.pull is .Some(p) { assert p.id == "7" } else { assert false }
+        let queued = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Plan, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert queued.kind is ForgeJobKind.Sync && queued.pr_id == "7" && !queued.periodic
+
+        // Empty: no open PR status.
+        ui.forge_busy = ""
+        ui.pull = .None
+        start_sync(mut ui, Forge.GitHub)
+        let job2 = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        finish_forge_job(mut ui, job2, true, std.json.encode(PrListResult { items: [], error: "" }), "")
+        assert ui.status.contains("no open GitHub PR for the current branch")
+
+        // Error result reports a sync failure.
+        ui.forge_busy = ""
+        ui.pull = .None
+        start_sync(mut ui, Forge.GitHub)
+        let job3 = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        finish_forge_job(mut ui, job3, true, std.json.encode(PrListResult { items: [], error: "denied".clone() }), "")
+        assert ui.status.contains("sync failed: denied")
+    }
+}
+
+test "own synced comment deletion queues a Delete job and removes it on success" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-delete-sync")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 3u64 }],
+            rows,
+        }
+        let synced = Comment {
+            id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+            kind: Kind.Comment, body: "posted".clone(), quote: ["one".clone()], sealed: true,
+            remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "me".clone(), remote_mine: true,
+        }
+        let other = Comment {
+            id: 2u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+            kind: Kind.Todo, body: "local".clone(), quote: ["one".clone()], sealed: false,
+        }
+        let state = StateData { next_id: 3u64, comments: [synced.clone(), other.clone()] }
+        let _ = try { save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), state.clone())?; true } catch { _ => false }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, state, [2u64, 2u64])
+        ui.pull = .Some(PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() })
+        ui.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.Delete && job.comment_id == "r1" && job.local_comment_id == 1u64 && job.pr_id == "7"
+        assert ui.state.comments.len() == 2u64
+        assert ui.cursor_comment is .Some(0u64)
+        finish_forge_job(mut ui, job, true, "", "")
+        assert ui.state.comments.len() == 1u64 && ui.state.comments[0].id == 2u64
+        assert ui.cursor_comment is .None
+        assert ui.status.contains("deleted PR comment r1")
+        assert load_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone()).comments.len() == 1u64
+
+        // Failure keeps the comment and reports.
+        let ui2 = make_test_ui(root, git_dir, rv, StateData { next_id: 3u64, comments: [synced.clone(), other.clone()] }, [2u64, 2u64])
+        ui2.pull = .Some(PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() })
+        ui2.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui2, 'x', 0u8, terminal.KEY_PRESS)
+        let job2 = take_forge_job(mut ui2) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        finish_forge_job(mut ui2, job2, false, "", "boom")
+        assert ui2.state.comments.len() == 2u64
+        assert ui2.status.contains("delete failed")
+    }
+}
+
+test "Space toggles file and hunk collapse with arrows and refuses visual range" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let old: [u8] = std.bytes.of_str("one\ntwo\nthree\n")
+        let new: [u8] = std.bytes.of_str("one\nTWO\nthree\n")
+        let a = Assembler.new()
+        a.add_file("a.txt", "modified", old, new)
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: a.files, rows: [], contexts: a.contexts }
+        rebuild_review_rows(mut rv)
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        // File header starts expanded with a down arrow.
+        let l0: Vec<VLine> = build_lines(ui)
+        assert l0[0].text.starts_with("▾ ")
+        // Collapse the file.
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("collapsed file: a.txt")
+        assert ui.review.rows.len() == 1u64
+        assert ui.cursor == 0u64
+        assert ui.collapsed_files.len() == 1u64
+        let l1: Vec<VLine> = build_lines(ui)
+        assert l1[0].text.starts_with("▸ ")
+        // Search skips hidden rows: the changed line is gone from the projection.
+        assert ui.review.rows.len() == 1u64
+        // Expand the file back.
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("expanded file: a.txt")
+        assert ui.collapsed_files.len() == 0u64
+        // Collapse the hunk under the hunk header.
+        let hunk_header: u64 = 0u64
+        let hi: u64 = 0u64
+        let i = 0u64
+        while i < ui.review.rows.len() {
+            if ui.review.rows[i].kind is RowKind.HunkHeader { hunk_header = i; hi = 1u64; break }
+            i += 1u64
+        }
+        assert hi == 1u64
+        ui.cursor = hunk_header
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("collapsed hunk")
+        assert ui.collapsed_hunks.len() == 1u64
+        let l2: Vec<VLine> = build_lines(ui)
+        let hunk_text: str = l2[1].text
+        assert hunk_text.starts_with("▸ ")
+        // Visual range refuses collapse.
+        ui.visual = .Some(0u64)
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("finish range selection before collapsing")
+    }
+}
+
+test "collapsed state clears on scope switch" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-collapse-clear")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\nTWO\n")? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root, ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.collapsed_files.len() == 1u64
+        assert finish_scope(mut ui, Scope { mode: ScopeMode.LastCommit, a: "", b: "" })
+        assert ui.collapsed_files.len() == 0u64 && ui.collapsed_hunks.len() == 0u64
+    }
+}
+
+test "resolve-PR finish ignores a changed scope/session or a PR selected meanwhile" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-resolvepr-scope")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [] }
+        let pr = PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() }
+        // The user switched scope while the resolve ran: the result must not apply.
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        ui.pull = .None
+        start_sync(mut ui, Forge.GitHub)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.ResolvePr
+        ui.scope = Scope { mode: ScopeMode.Staged, a: "", b: "" }
+        finish_forge_job(mut ui, job, true, std.json.encode(PrListResult { items: [pr.clone()], error: "" }), "")
+        assert ui.pull is .None && ui.forge_job is .None
+        assert ui.status.contains("sync cancelled")
+
+        // A PR selected meanwhile also cancels without clobbering it.
+        let ui2 = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        ui2.pull = .None
+        start_sync(mut ui2, Forge.GitHub)
+        let job2 = take_forge_job(mut ui2) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        let other = PullRequest { id: "9".clone(), title: "Other".clone(), source: "b".clone(), target: "main".clone(), author: "bob".clone() }
+        ui2.pull = .Some(other.clone())
+        finish_forge_job(mut ui2, job2, true, std.json.encode(PrListResult { items: [pr], error: "" }), "")
+        if ui2.pull is .Some(p) { assert p.id == "9" } else { assert false }
+        assert ui2.forge_job is .None
+        assert ui2.status.contains("sync cancelled")
+    }
+}
+
+test "delete of a reused local id leaves the new draft untouched" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-delete-reuse")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(),
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 3u64 }],
+            rows,
+        }
+        let synced = Comment {
+            id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+            kind: Kind.Comment, body: "posted".clone(), quote: ["one".clone()], sealed: true,
+            remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "me".clone(), remote_mine: true,
+        }
+        let state = StateData { next_id: 2u64, comments: [synced.clone()] }
+        let _ = try { save_state_key(git_dir.clone(), "main".clone(), "uncommitted".clone(), state.clone())?; true } catch { _ => false }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, state, [2u64])
+        ui.pull = .Some(PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() })
+        ui.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui, 'x', 0u8, terminal.KEY_PRESS)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.Delete && job.local_comment_id == 1u64 && job.comment_id == "r1"
+        // Replace the live state with a brand-new draft that reuses id 1 (remote_id "").
+        let new_draft = Comment {
+            id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+            kind: Kind.Todo, body: "fresh draft".clone(), quote: ["one".clone()], sealed: false,
+        }
+        ui.state = StateData { next_id: 2u64, comments: [new_draft] }
+        ui.comment_rows = [2u64]
+        finish_forge_job(mut ui, job, true, "", "")
+        assert ui.status.contains("deleted PR comment r1")
+        assert ui.state.comments.len() == 1u64
+        assert ui.state.comments[0].id == 1u64 && ui.state.comments[0].remote_id == "" && ui.state.comments[0].body == "fresh draft"
+    }
+}
+
+test "PR list finish defers the picker while a modal is open and opens when allowed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-prlist-defer")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [] }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        // A search modal is open before the list finishes.
+        ui.search = .Some(tui.TextInputState.single_line())
+        start_pr_scope(mut ui, PrFilter.Any)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        let res = PrListResult {
+            items: [ PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() } ],
+            error: "",
+        }
+        finish_forge_job(mut ui, job, true, std.json.encode(res), "")
+        assert ui.pr_choices.len() == 1u64
+        assert ui.pr_picker_pending && ui.picker is .None
+        assert ui.status.contains("PR list loaded")
+
+        // Once the modal closes, the next auto-refresh poll opens the picker.
+        ui.search = .None
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.pr_picker_pending
+        if ui.picker is .Some(p) { assert p.kind is PickKind.PullRequest && p.items.len() == 1u64 } else { assert false }
+    }
+}
+
+test "stale PR list finish is cancelled when the scope or session changed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-prlist-stale")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [] }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        start_pr_scope(mut ui, PrFilter.Any)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.ListPrs(_)
+        // The user moved to another scope while the list was in flight.
+        ui.scope = Scope { mode: ScopeMode.Staged }
+        let res = PrListResult {
+            items: [ PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() } ],
+            error: "",
+        }
+        finish_forge_job(mut ui, job, true, std.json.encode(res), "")
+        assert ui.status.contains("PR list cancelled")
+        assert ui.pr_choices.len() == 0u64
+        assert ui.picker is .None
+        assert !ui.pr_picker_pending
+    }
+}
+
+test "a new PR list clears pending picker state and stale choices" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-prlist-requeue")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => false }
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let rv = Review { branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc".clone(), summary: "uncommitted".clone(), files: [], rows: [] }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, default_state(), [])
+        // First list finishes under an open search modal, so the picker is deferred.
+        ui.search = .Some(tui.TextInputState.single_line())
+        start_pr_scope(mut ui, PrFilter.Any)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        finish_forge_job(mut ui, job, true, std.json.encode(PrListResult {
+            items: [ PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() } ],
+            error: "",
+        }), "")
+        assert ui.pr_choices.len() == 1u64 && ui.pr_picker_pending
+        // Re-listing clears the deferred picker and stale choices before the new job starts.
+        start_pr_scope(mut ui, PrFilter.Mine)
+        assert !ui.pr_picker_pending
+        assert ui.pr_choices.len() == 0u64
+        assert ui.forge_busy.contains("Loading pull requests from gh")
+    }
+}
+
+test "deferred PR picker stays blocked by a pending chord or clear-confirm" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-prlist-block")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { save_forge_choice(git_dir.clone(), "gh".clone())?; true } catch { _ => false }
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        let res = PrListResult {
+            items: [ PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() } ],
+            error: "",
+        }
+
+        // A list finishing under a pending key chord defers the picker until the chord clears.
+        start_pr_scope(mut ui, PrFilter.Any)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        ui.pending_keys.push(KeyChord { code: 'C', mods: 0u8 })
+        finish_forge_job(mut ui, job, true, std.json.encode(res), "")
+        assert ui.pr_picker_pending && ui.picker is .None
+        assert !maybe_auto_refresh(mut ui)
+        assert ui.pr_picker_pending && ui.picker is .None
+        ui.pending_keys.clear()
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.pr_picker_pending && ui.picker is .Some(_)
+
+        // A clear-confirm pending when the next list finishes also defers.
+        ui.picker = .None
+        start_pr_scope(mut ui, PrFilter.Mine)
+        let job2 = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
+        ui.pending_clear = true
+        finish_forge_job(mut ui, job2, true, std.json.encode(res), "")
+        assert ui.pr_picker_pending && ui.picker is .None
+        assert !maybe_auto_refresh(mut ui)
+        assert ui.pr_picker_pending && ui.picker is .None
+        ui.pending_clear = false
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.pr_picker_pending && ui.picker is .Some(_)
+    }
+}
+
+test "forge_busy blocks the deferred PR picker" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-prlist-busy")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        ui.pr_choices = [ PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() } ]
+        ui.pr_picker_pending = true
+        ui.forge_busy = "Syncing PR comments from gh"
+        assert !maybe_auto_refresh(mut ui)
+        assert ui.pr_picker_pending && ui.picker is .None
+        ui.forge_busy = ""
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.pr_picker_pending && ui.picker is .Some(_)
+    }
+}
+
+test "u/U skip hunks hidden inside a collapsed file" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let a = Assembler.new()
+        a.add_file("a.txt", "modified", std.bytes.of_str("one\ntwo\n"), std.bytes.of_str("ONE\ntwo\n"))
+        a.add_file("b.txt", "modified", std.bytes.of_str("one\ntwo\n"), std.bytes.of_str("one\nTWO\n"))
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc", summary: "uncommitted",
+            files: a.files, rows: [], contexts: a.contexts,
+        }
+        rebuild_review_rows(mut rv)
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        // Collapse the first file (a.txt), leaving b.txt expanded.
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.review.files[0].collapsed && !ui.review.files[1].collapsed
+        // u from the top must land on b.txt's hunk, not the hidden a.txt hunk.
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, 'u', 0u8, terminal.KEY_PRESS)
+        assert ui.status.contains("unreviewed hunk in b.txt")
+        assert ui.review.rows[ui.cursor].file_index == 1u64
+    }
+}
+
+test "collapse state prunes vanished hunk keys on reload" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-collapse-prune")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let old_text = ""
+        let new_text = ""
+        for i in 1..101u64 {
+            old_text.push("line ${i}\n")
+            if i == 20u64 { new_text.push("line twenty\n") }
+            else if i == 80u64 { new_text.push("line eighty\n") }
+            else { new_text.push("line ${i}\n") }
+        }
+        let path: str = std.path.join(root, "a.txt")
+        let _ = try { std.sys.write_text(path.clone(), old_text)? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let _ = try { std.sys.write_text(path.clone(), new_text.clone())? } catch { _ => assert false }
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        // Collapse the second hunk (change at line 80).
+        let h1 = hunk_header_row(ui.review, 0u64, 1u64) ?? 0u64
+        ui.cursor = h1
+        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        assert ui.collapsed_hunks.len() == 1u64
+        assert ui.review.files[0].hunks[1].collapsed
+
+        // Edit the second hunk's changed text: its key changes, so reload prunes the key and the
+        // hunk expands.
+        let edited = ""
+        for i in 1..101u64 {
+            if i == 20u64 { edited.push("line twenty\n") }
+            else if i == 80u64 { edited.push("line EIGHTY\n") }
+            else { edited.push("line ${i}\n") }
+        }
+        let _ = try { std.sys.write_text(path.clone(), edited)? } catch { _ => assert false }
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.collapsed_hunks.len() == 0u64
+        assert !ui.review.files[0].hunks[1].collapsed
+
+        // Reverting the content keeps the hunk expanded (the pruned key is gone).
+        let _ = try { std.sys.write_text(path.clone(), new_text.clone())? } catch { _ => assert false }
+        let _ = on_key(mut ui, 'r', 0u8, terminal.KEY_PRESS)
+        assert ui.collapsed_hunks.len() == 0u64
+        assert !ui.review.files[0].hunks[1].collapsed
+    }
+}
+
+test "auto-refresh defers while a pending chord or clear-confirm is active" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-autorefresh-pending")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root, ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        let _ = try { std.sys.write_text(std.path.join(root, "new.txt"), "hi\n")? } catch { _ => assert false }
+        // A pending clear-confirm defers the reload.
+        ui.pending_clear = true
+        assert maybe_auto_refresh(mut ui)
+        assert ui.dirty && ui.review.files.len() == 0u64
+        ui.pending_clear = false
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty && ui.review.files.len() == 1u64
+
+        // A pending key chord also defers.
+        let _ = try { std.sys.write_text(std.path.join(root, "new2.txt"), "hi\n")? } catch { _ => assert false }
+        ui.pending_keys.push(KeyChord { code: 'C', mods: 0u8 })
+        assert maybe_auto_refresh(mut ui)
+        assert ui.dirty && ui.review.files.len() == 1u64
+        ui.pending_keys.clear()
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty && ui.review.files.len() == 2u64
+    }
+}
+
+test "commit scopes ignore worktree drift; uncommitted still auto-refreshes" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-lastcommit-drift")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root.clone(), git_dir.clone(), Scope { mode: ScopeMode.LastCommit }, default_palette())
+        assert ui.work_sig == ""
+        assert ui.review.files.len() > 0u64
+        // Editing a worktree file must not reload a commit scope.
+        let _ = try { std.sys.write_text(std.path.join(root.clone(), "a.txt"), "one\ntwo\nthree\n")? } catch { _ => assert false }
+        assert !maybe_auto_refresh(mut ui)
+        assert !ui.dirty && ui.work_sig == ""
+
+        // The same worktree edit still auto-refreshes the default uncommitted scope.
+        let ui2 = open(root, git_dir, Scope.default(), default_palette())
+        let _ = try { std.sys.write_text(std.path.join(t.path(), "new.txt"), "hi\n")? } catch { _ => assert false }
+        assert maybe_auto_refresh(mut ui2)
+        assert !ui2.dirty
+        let saw_new: bool = false
+        for f in ui2.review.files { if f.path == "new.txt" { saw_new = true } }
+        assert saw_new
+    }
+}
+
+test "startup arms the status throttle without an immediate status walk" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-status-arm")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        let git_dir: str = std.path.join(root, ".git")
+        let ui = open(root, git_dir, Scope.default(), default_palette())
+        assert ui.status_sig_known && ui.status_next_ns == 0u64 && ui.now_ns == 0u64
+        // An untracked file appears before the clock starts; the first poll must not scan for it.
+        let _ = try { std.sys.write_text(std.path.join(t.path(), "new.txt"), "hi\n")? } catch { _ => assert false }
+        ui.now_ns = 1_000_000_000u64
+        assert !maybe_auto_refresh(mut ui)
+        assert !ui.dirty && ui.review.files.len() == 0u64
+        assert ui.status_next_ns == 3_000_000_000u64
+        // Past the throttle, the status walk now picks up the untracked file.
+        ui.now_ns = 4_000_000_000u64
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty && ui.review.files.len() == 1u64
+    }
+}
+
+test "synced PR comment quote is filled from the snapshot while its file is collapsed" {
+    let a = Assembler.new()
+    a.add_file("a.txt", "modified", std.bytes.of_str("one\ntwo\nthree\nfour\nfive\n"), std.bytes.of_str("one\ntwo\nthree\nfour\nFIVE\n"))
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc", summary: "uncommitted",
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    rv.files[0].collapsed = true
+    rebuild_review_rows(mut rv)
+    let c = Comment {
+        id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 5u64, end_line: 5u64,
+        kind: Kind.Comment, body: "posted".clone(), quote: [], sealed: true,
+        remote_id: "r1".clone(), remote_thread: "t1".clone(), remote_author: "me".clone(), remote_mine: true,
+    }
+    let state = StateData { next_id: 2u64, comments: [c.clone()] }
+    // While collapsed the visible scan finds no rows, so the quote is filled from the snapshot.
+    let filled: StateData = fill_synced_quotes(rv.clone(), state)
+    assert filled.comments[0].quote.len() == 1u64
+    assert filled.comments[0].quote[0] == "FIVE"
+    let ui = make_test_ui(".", ".", rv, filled, [])
+    relocate_all(mut ui)
+    assert ui.comment_rows.len() == 1u64
+    assert ui.comment_rows[0] != NO_ROW
+    // Expanding returns the comment to its true line.
+    ui.review.files[0].collapsed = false
+    rebuild_review_rows(mut ui.review)
+    relocate_all(mut ui)
+    assert ui.comment_rows[0] != NO_ROW
+    assert ui.review.rows[ui.comment_rows[0]].text == "FIVE"
+}
+
+test "collapse toggle refuses a stale comment selection on a file header" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,2 +1,2 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "ONE", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc", summary: "uncommitted",
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 3u64 }],
+        rows,
+    }
+    let state = StateData { next_id: 1u64, comments: [
+        Comment { id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 99u64, end_line: 99u64, kind: Kind.Todo, body: "stale".clone(), quote: ["gone".clone()], sealed: false },
+    ] }
+    let ui = make_test_ui(".", ".", rv, state, [NO_ROW])
+    ui.cursor = 0u64
+    ui.cursor_comment = .Some(0u64)
+    toggle_collapse_command(mut ui)
+    assert ui.status.contains("stale comment selected")
+    assert !ui.review.files[0].collapsed
+}
+
+test "expand/collapse/expand-all context refuse a collapsed hunk" {
+    let a = Assembler.new()
+    a.add_file("a.txt", "modified",
+        std.bytes.of_str("l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n"),
+        std.bytes.of_str("l1\nl2\nl3\nl4\nCHANGED\nl6\nl7\nl8\nl9\nl10\n"))
+    let rv = Review {
+        branch: "main", base: "HEAD", head: "worktree", head_short: "abc", summary: "uncommitted",
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    rv.files[0].hunks[0].collapsed = true
+    rebuild_review_rows(mut rv)
+    let header = hunk_header_row(rv, 0u64, 0u64) ?? NO_ROW
+    assert header != NO_ROW
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.cursor = header
+    expand_hunk_command(mut ui, HUNK_EXPAND_STEP)
+    assert ui.status.contains("hunk is collapsed")
+    collapse_hunk_command(mut ui, HUNK_EXPAND_STEP)
+    assert ui.status.contains("hunk is collapsed")
+    expand_all_hunks_command(mut ui)
+    assert ui.status.contains("hunk is collapsed")
+    assert ui.hunk_expansions.len() == 0u64
+}
+
+test "a failed auto-reload clears the dirty badge and does not retry" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-autorefresh-fail")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        // root is not a git repo, so the reload fails while the file signature still drifts.
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 0u64 }],
+            rows: [],
+        }
+        let ui = make_test_ui(root.clone(), std.path.join(root.clone(), ".git"), rv, default_state(), [])
+        ui.status_sig_known = true
+        assert maybe_auto_refresh(mut ui)
+        assert ui.status.contains("load failed")
+        assert !ui.dirty
+        assert ui.work_sig.len() > 0u64
+        // Unchanged state: no retry, and the badge stays clear.
+        assert !maybe_auto_refresh(mut ui)
+        assert !ui.dirty
+    }
+}
+
+test "staged scope gates drift on the index, not the worktree" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-staged-gate")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        run_git_ok(root, ["init", "-q", "-b", "main"])
+        run_git_ok(root, ["config", "user.email", "t@example.test"])
+        run_git_ok(root, ["config", "user.name", "tester"])
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\ntwo\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        run_git_ok(root, ["commit", "-qm", "init"])
+        // Stage a change so the index differs from HEAD.
+        let _ = try { std.sys.write_text(std.path.join(root, "a.txt"), "one\nTWO\n")? } catch { _ => assert false }
+        run_git_ok(root, ["add", "-A"])
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let ui = open(root, git_dir, Scope { mode: ScopeMode.Staged, a: "", b: "" }, default_palette())
+        assert ui.review.files.len() == 1u64
+        // An untracked worktree file leaves the index alone: no reload.
+        let _ = try { std.sys.write_text(std.path.join(t.path(), "new.txt"), "hi\n")? } catch { _ => assert false }
+        assert !maybe_auto_refresh(mut ui)
+        assert !ui.dirty
+        assert ui.review.files.len() == 1u64
+        // Staging it changes the index, which the Staged scope watches: reload.
+        run_git_ok(root, ["add", "-A"])
+        assert maybe_auto_refresh(mut ui)
+        assert !ui.dirty
+        let saw_new: bool = false
+        for f in ui.review.files { if f.path == "new.txt" { saw_new = true } }
+        assert saw_new
+    }
+}
+
+test "collapsed hunk and file hide comment boxes and show dynamic hidden summary" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..41u64 {
+        old_text.push("line ${i}\n")
+        if i == 5u64 {
+            new_text.push("changed five\n")
+        } else if i == 30u64 {
+            new_text.push("changed thirty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let a = Assembler.new()
+    a.add_file("a.txt", "modified", std.bytes.of_str(old_text), std.bytes.of_str(new_text))
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: a.files, rows: [], contexts: a.contexts,
+    }
+    rebuild_review_rows(mut rv)
+    assert rv.files[0].hunks.len() == 2u64
+    let state = StateData {
+        next_id: 5u64,
+        comments: [
+            Comment { id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 5u64, end_line: 5u64, kind: Kind.Question, body: "ask five".clone(), quote: ["changed five".clone()], sealed: false },
+            Comment { id: 2u64, file: "a.txt".clone(), side: Side.New, start_line: 5u64, end_line: 5u64, kind: Kind.Todo, body: "todo five".clone(), quote: ["changed five".clone()], sealed: false },
+            Comment { id: 3u64, file: "a.txt".clone(), side: Side.New, start_line: 5u64, end_line: 5u64, kind: Kind.Comment, body: "comment five".clone(), quote: ["changed five".clone()], sealed: false },
+            Comment { id: 4u64, file: "a.txt".clone(), side: Side.New, start_line: 30u64, end_line: 30u64, kind: Kind.Comment, body: "comment thirty".clone(), quote: ["changed thirty".clone()], sealed: false },
+        ],
+    }
+    let ui = make_test_ui(".", ".", rv, state, [0u64, 0u64, 0u64, 0u64])
+    relocate_all(mut ui)
+    assert ui.comment_rows.len() == 4u64 && ui.comment_rows[0] != NO_ROW && ui.comment_rows[3] != NO_ROW
+
+    // Collapse hunk 0: its three comments disappear into a summary box under that hunk header.
+    let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+    ui.cursor = h0
+    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    assert ui.status.contains("collapsed hunk")
+    let lines1: Vec<VLine> = build_lines(ui)
+    let hdr1: u64 = NO_ROW
+    let summary1: u64 = NO_ROW
+    let saw_comment_thirty: bool = false
+    for i in 0..lines1.len() {
+        if lines1[i].text.contains("▸ @@") { hdr1 = i }
+        if lines1[i].class is .CollapseSummary {
+            summary1 = i
+            assert lines1[i].text == "hidden: 1x ask, 1x todo, 1x comments"
+        }
+        if lines1[i].text.contains("comment thirty") { saw_comment_thirty = true }
+        assert !lines1[i].text.contains("ask five")
+        assert !lines1[i].text.contains("todo five")
+        assert !lines1[i].text.contains("comment five")
+    }
+    assert hdr1 != NO_ROW && summary1 == hdr1 + 1u64
+    assert saw_comment_thirty
+    // The summary paints as a comment-style box (bar border) under the folded header.
+    ui.height = 20u64
+    let g: terminal.Grid = terminal.new_grid(80u64, 20u64)
+    paint(mut g, ui, lines1.view_of())
+    let saw_summary_box: bool = false
+    for rr in 0..20u64 {
+        let t: str = grid_row_text(g, rr)
+        if t.contains("▌") && t.contains("hidden: 1x ask, 1x todo, 1x comments") { saw_summary_box = true }
+    }
+    assert saw_summary_box
+    // Hidden comments are skipped by navigation; only hunk 1's comment remains a stop.
+    let hidden_stops: u64 = 0u64
+    for st in all_stops(ui) {
+        match st {
+            Stop.Comment(k) => if k == 3u64 { assert true } else { hidden_stops += 1u64 },
+            _ => (),
+        }
+    }
+    assert hidden_stops == 0u64
+
+    // Expanding hunk 0 restores its comment boxes and removes the summary.
+    ui.cursor = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
+    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    let lines2: Vec<VLine> = build_lines(ui)
+    let saw_summary2: bool = false
+    let saw_ask_five: bool = false
+    for ln in lines2 {
+        if ln.class is .CollapseSummary { saw_summary2 = true }
+        if ln.text.contains("ask five") { saw_ask_five = true }
+    }
+    assert !saw_summary2 && saw_ask_five
+
+    // Collapsing the whole file counts every hidden comment under the file header.
+    ui.cursor = 0u64
+    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    assert ui.status.contains("collapsed file")
+    let lines3: Vec<VLine> = build_lines(ui)
+    assert lines3.len() == 2u64
+    assert lines3[0].text.contains("▸ modified  a.txt")
+    assert lines3[1].class is .CollapseSummary
+    assert lines3[1].text == "hidden: 1x ask, 1x todo, 2x comments"
+    // Expanding the file restores all comments.
+    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    let lines4: Vec<VLine> = build_lines(ui)
+    let saw_all_comments: u64 = 0u64
+    for ln in lines4 {
+        if ln.text.contains("ask five") || ln.text.contains("todo five") || ln.text.contains("comment five") || ln.text.contains("comment thirty") {
+            saw_all_comments += 1u64
+        }
+    }
+    assert saw_all_comments == 4u64
+    }
+}
+
+test "property: visual ranges allow every source row within one hunk" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1,4 +1,4 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "a", old_no: 1u64, new_no: 1u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "old1", old_no: 2u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "old2", old_no: 3u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "new1", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "new2", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "b", old_no: 4u64, new_no: 4u64, file_index: 0u64 },
+        Row { kind: RowKind.Fold, text: "⋯ 4 lines hidden — + expand · O all", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -9,1 +9,1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Ctx, text: "c", old_no: 9u64, new_no: 9u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 11u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    let sources: Vec<u64> = [2u64, 3u64, 4u64, 5u64, 6u64, 7u64]
+    for anchor in sources.clone() {
+        ui.visual = .Some(anchor)
+        for r in 0..11u64 {
+            let expected: bool = sources.contains(r)
+            assert range_row_allowed(ui, r) == expected
+        }
+        let stops: Vec<Stop> = all_stops(ui)
+        assert stops.len() == sources.len()
+        for i in 0..stops.len() {
+            match stops[i] {
+                Stop.Row(r) => assert r == sources[i],
+                _ => assert false,
+            }
+        }
+        for cursor in sources.clone() {
+            ui.cursor = cursor
+            let tgt = selection_target(ui) ?? { assert false; AnchorTarget { row: 0u64, file: "".clone(), side: Side.New, start_line: 0u64, end_line: 0u64, quote: [] } }
+            let expected_side: Side = match ui.review.rows[cursor].kind {
+                RowKind.Del => Side.Old,
+                _ => Side.New,
+            }
+            assert tgt.side == expected_side
+            assert tgt.quote.len() >= 1u64
+            assert tgt.start_line <= tgt.end_line
+        }
+    }
 }

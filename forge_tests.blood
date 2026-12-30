@@ -460,3 +460,23 @@ test "gitlab discussions parse with replies whose position is null" {
     assert parsed[0].comments.len() == 2u64
     assert parsed[0].comments[1].id == "12" && parsed[0].comments[1].body == "reply"
 }
+
+test "pr filter argument and PrListResult JSON roundtrip" {
+    assert pr_filter_arg(PrFilter.Mine) == "mine"
+    assert pr_filter_arg(PrFilter.Review) == "review"
+    assert pr_filter_arg(PrFilter.Any) == "any"
+    assert parse_pr_filter("mine") == .Some(PrFilter.Mine)
+    assert parse_pr_filter("review") == .Some(PrFilter.Review)
+    assert parse_pr_filter("any") == .Some(PrFilter.Any)
+    assert parse_pr_filter("bogus") is .None
+    let res = PrListResult {
+        items: [
+            PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone() },
+        ],
+        error: "",
+    }
+    let encoded = std.json.encode(res)
+    let decoded: PrListResult = std.json.decode<PrListResult>(encoded) ?? { assert false; PrListResult { items: [], error: "x".clone() } }
+    assert decoded.items.len() == 1u64 && decoded.items[0].id == "7"
+    assert decoded.error == ""
+}

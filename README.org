@@ -80,6 +80,14 @@ Works today:
 - Agent control: =bldiff show <path[:line]>= moves the running TUI,
   =bldiff next= jumps to the next file, =bldiff wait= blocks for the next
   submission.
+- Auto-refresh: while idle, the TUI reloads when the scope's base drifts —
+  worktree/index mtimes for uncommitted/unstaged (including new/untracked
+  files), the index only for staged, and nothing for commit/branch scopes —
+  defers the reload while a modal or background job is active, and re-runs it
+  once the modal closes. =Space= collapses/expands a file or hunk to its
+  header row, with state that survives reloads and clears on scope switch/
+  clear-all. PR listing, current-PR resolution, and own-comment deletion all
+  run as background child jobs.
 - Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
   and an example config.
 
@@ -159,6 +167,12 @@ The loop:
 5. The agent edits again; bldiff shows a dirty badge. =r= reloads and
    relocates comments inside their enclosing semantic node (tree-sitter plugin
    or built-in scanner) when possible, otherwise by their quoted lines.
+   While idle (no composer/picker/visual range/re-anchor/submit-plan/search/
+   editor, pending key chord or clear-confirm, and no forge/grammar job),
+   bldiff also auto-reloads when the scope's base drifts — worktree/index
+   mtimes for the uncommitted/unstaged scopes (including new or untracked
+   files), the index only for staged, and nothing for commit/branch scopes —
+   and defers the reload (keeping the dirty badge) until the modal closes.
 6. Optionally, =bldiff submit= (or =S= / the =:= command palette's
    =Submit PR comments= commands in the TUI) opens the master-stack floating
    review widget: summary on the left, review-state radio buttons top right,
@@ -179,6 +193,7 @@ The loop:
 | =[= then =h= / =]= then =h= | previous / next hunk (change block) |
 | =+= / =-= | expand / collapse the current hunk's hidden context by 10 lines per side |
 | =O= | expand all hidden context in the current file's hunks |
+| =Space= | collapse/expand the file header or hunk under the cursor (header rows prefix with =▸= collapsed / =▾= expanded) |
 | =b= | toggle the review-progress sidebar |
 | =m= | mark the current hunk reviewed (advance to next unreviewed) or unmark it; on a file header mark/unmark the whole file |
 | =M= | mark/unmark the whole current file reviewed from anywhere in it |
@@ -226,14 +241,29 @@ context in the current file while keeping each hunk header. Expansion requests
 survive `r` reloads for unchanged hunk content (keyed by the changed lines, not
 line numbers) and reset on scope changes or when a hunk's changed content
 changes. Hunk header ranges update with the visible context, and visual `v`
-ranges are limited to one contiguous hunk body and side (no crossing headers or
-fold markers); while selecting a range the cursor is constrained to that
-hunk/side (j/k, page, and g/G clamp; hunk/file jumps cannot leave it), and
-`+`/`-`/`O` are refused until the range is finished. Collapsing context that
+ranges are limited to one contiguous hunk body — context, deletions and
+additions together (no crossing headers or fold markers); while selecting a
+range the cursor is constrained to that hunk (j/k, page, and g/G clamp;
+hunk/file jumps cannot leave it), and `+`/`-`/`O` are refused until the range
+is finished. A range comment uses the cursor-end row's side and quotes the
+selected rows on that side. Collapsing context that
 hides the selected row moves the cursor to that hunk's header; reload never
 leaves the cursor on a fold marker. A comment placed on expanded context stays
 anchored when that context collapses (relocating to the nearest visible line)
 and returns to its exact line when you expand again.
+
+Beyond the context folds, =Space= collapses a whole file or a single hunk to
+just its header row (header lines prefix with =▸= when collapsed, =▾= when
+expanded, combined with the =✓= reviewed mark as =▸ ✓ …=). Collapsed rows are
+absent from the projection, so navigation, search and =all_stops= naturally
+skip them. Comments hidden under a collapsed file or hunk are not rendered or
+selectable while folded; instead a comment-box-style summary row just below
+the folded header shows the hidden counts (e.g. =hidden: 2x ask, 1x todo, 3x
+comments=; grouped by ask/todo/comments, respecting =T= discussion visibility).
+Expanding the fold restores the actual comment boxes at their exact lines; an
+open selection on a comment hidden by the fold is cleared. File and hunk
+collapse state is kept in memory per view, survives =r= reloads by
+path/content key, and clears on scope switch or clear-all.
 
 The review-progress sidebar sits on the left of the diff body (hidden
 automatically on narrow terminals below 48 columns). Its title shows reviewed
@@ -586,12 +616,16 @@ local bodies, remote reply additions/edits/deletions update persisted
 pending copies of synced comments are retired. GitLab =line_range= metadata
 is parsed so multi-line discussions keep their range, and login detection
 parses the GitLab API JSON (works without glab's optional =--jq=). Deleting
-your own synced comment with =x= deletes it on the forge; another author's
+your own synced comment with =x= deletes it on the forge in the background
+(local state is removed only after the delete succeeds); another author's
 synced comment is refused. Sync also runs automatically after
 selecting a PR scope, when restoring a saved PR scope on startup, and
 immediately after a successful forge submission/review from the TUI, and
 periodically when =[forge] sync_interval > 0= (idle PR scopes only; no status
-churn when nothing changed).
+churn when nothing changed). When =Y= is pressed without a selected PR, bldiff
+resolves the current branch's PR in the background before syncing, and PR
+listing for the =My pull requests= / =My reviews= / =Any pull request= scopes
+also runs as a background child job (spinner status, picker opens on success).
 
 *Known limitations:* Tangled comments have no file/line positions, and
 GitLab retry after a midway failure can still duplicate draft notes. Clipboard
@@ -685,6 +719,12 @@ blood check
 blood test        # headless; no terminal or pty needed
 blood lint
 blood build -o bldiff
+
+# Extra integration/performance checks (built binary + python3; pty/perf use tmux)
+python3 tests/fake_forge_cli.py   # stub gh/glab CLI args, JSON, errors
+python3 tests/pty_smoke.py        # real tmux host loop: collapse, auto-refresh, resize, async job, editor
+python3 tests/perf_smoke.py       # launch, auto-reload latency, collapse response
+blood bench bench_tests.blood     # pure projection/collapse/relocation microbenchmarks
 #+end_src
 
 The suite covers markdown rendering, JSON round-trips (including old comment
@@ -707,7 +747,11 @@ color key and default keybind), the agent skill text, forge
 payload/argv/review-state mapping, PR and thread JSON parsers, Tangled
 ticket parsing, persisted discussion rendering/collapse/reply-edit/indent
 visibility, sync reconciliation of roots and replies, the periodic/auto sync
-scheduler and config, and the TUI key flow headlessly through =Ui=.
+scheduler and config, deterministic collapse/relocation and hunk-wide range
+property loops, and the TUI key flow headlessly through =Ui=. The scripts under
+=tests/= add fake forge CLI integration, a real tmux PTY host-loop smoke test,
+and local performance measurements; =blood bench= runs the pure benchmarks in
+=bench_tests.blood=.
 
 | File | Role |
 |------+------|

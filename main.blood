@@ -367,6 +367,91 @@ fn run_client(git_dir: str, line: str) -> u8 needs { std.sys.Stdio, std.os.Libc,
     }
 }
 
+fn run_pr_list(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    let forge_opt: Option<Forge> = .None
+    let filter_opt: Option<PrFilter> = .None
+    let i = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        match a.clone() {
+            "--gh" => { forge_opt = .Some(Forge.GitHub); i += 1u64 },
+            "--glab" => { forge_opt = .Some(Forge.GitLab); i += 1u64 },
+            "--tangled" => { forge_opt = .Some(Forge.Tangled); i += 1u64 },
+            "--filter" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: pr-list --filter needs a value"); return 2 }
+                let .Some(f) = parse_pr_filter(args[i + 1u64].clone()) else {
+                    eprint("bldiff: pr-list --filter must be mine, review, or any")
+                    return 2
+                }
+                filter_opt = .Some(f)
+                i += 2u64
+            },
+            _ => { eprint("bldiff: pr-list accepts --gh, --glab, --tangled, and --filter"); return 2 },
+        }
+    }
+    let .Some(forge) = forge_opt else { eprint("bldiff: pr-list needs --gh, --glab, or --tangled"); return 2 }
+    let .Some(filter) = filter_opt else { eprint("bldiff: pr-list needs --filter"); return 2 }
+    let res = list_pull_requests(forge, root, filter)
+    write_out("${std.json.encode(res)}\n")
+    0
+}
+
+fn run_current_pr(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    let forge_opt: Option<Forge> = .None
+    let i = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        match a.clone() {
+            "--gh" => { forge_opt = .Some(Forge.GitHub); i += 1u64 },
+            "--glab" => { forge_opt = .Some(Forge.GitLab); i += 1u64 },
+            "--tangled" => { forge_opt = .Some(Forge.Tangled); i += 1u64 },
+            _ => { eprint("bldiff: current-pr accepts --gh, --glab, or --tangled"); return 2 },
+        }
+    }
+    let .Some(forge) = forge_opt else { eprint("bldiff: current-pr needs --gh, --glab, or --tangled"); return 2 }
+    let items: Vec<PullRequest> = []
+    match current_pull_request(forge, root.clone()) {
+        .Some(pr) => items.push(pr),
+        .None => (),
+    }
+    write_out("${std.json.encode(PrListResult { items, error: "" })}\n")
+    0
+}
+
+fn run_forge_delete(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Process } {
+    let forge_opt: Option<Forge> = .None
+    let pr_id: str = "".clone()
+    let comment_id: str = "".clone()
+    let i = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        match a.clone() {
+            "--gh" => { forge_opt = .Some(Forge.GitHub); i += 1u64 },
+            "--glab" => { forge_opt = .Some(Forge.GitLab); i += 1u64 },
+            "--tangled" => { forge_opt = .Some(Forge.Tangled); i += 1u64 },
+            "--pr-id" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: forge-delete --pr-id needs a value"); return 2 }
+                pr_id = args[i + 1u64].clone()
+                i += 2u64
+            },
+            "--comment-id" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: forge-delete --comment-id needs a value"); return 2 }
+                comment_id = args[i + 1u64].clone()
+                i += 2u64
+            },
+            _ => { eprint("bldiff: forge-delete accepts --gh, --glab, --tangled, --pr-id, and --comment-id"); return 2 },
+        }
+    }
+    let .Some(forge) = forge_opt else { eprint("bldiff: forge-delete needs --gh, --glab, or --tangled"); return 2 }
+    if pr_id.len() == 0u64 { eprint("bldiff: forge-delete needs --pr-id"); return 2 }
+    if comment_id.len() == 0u64 { eprint("bldiff: forge-delete needs --comment-id"); return 2 }
+    let pr = PullRequest { id: pr_id, title: "".clone(), source: "".clone(), target: "".clone(), author: "".clone() }
+    match delete_forge_comment(forge, root, pr, comment_id) {
+        .Some(err) => { eprint("bldiff: ${err}"); return 1 },
+        .None => 0,
+    }
+}
+
 fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
     let verb: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
     if verb == "--help" || verb == "-h" || verb == "help" {
@@ -411,6 +496,9 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         return 2
     }
     let (root, git_dir) = rp
+    if verb == "pr-list" { return run_pr_list(root, args) }
+    if verb == "current-pr" { return run_current_pr(root, args) }
+    if verb == "forge-delete" { return run_forge_delete(root, args) }
     if verb == "submit-plan" {
         let chosen_opt: Option<Forge> = .None
         let branch: str = "".clone()
@@ -871,6 +959,24 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
             std.sys.arg(mut cmd, "--body".clone())
             std.sys.arg(mut cmd, job.body.clone())
         },
+        ForgeJobKind.ListPrs(filter) => {
+            std.sys.arg(mut cmd, "pr-list".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--filter".clone())
+            std.sys.arg(mut cmd, pr_filter_arg(filter))
+        },
+        ForgeJobKind.ResolvePr => {
+            std.sys.arg(mut cmd, "current-pr".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+        },
+        ForgeJobKind.Delete => {
+            std.sys.arg(mut cmd, "forge-delete".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--pr-id".clone())
+            std.sys.arg(mut cmd, job.pr_id.clone())
+            std.sys.arg(mut cmd, "--comment-id".clone())
+            std.sys.arg(mut cmd, job.comment_id.clone())
+        },
     }
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null,
@@ -1076,16 +1182,11 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 }
             }
             if served { redraw = true }
-            // 3. Notice worktree/index drift occasionally (dirty badge only; reload is explicit).
+            // 3. Notice worktree/index drift occasionally (auto-reload when idle, else dirty badge).
             let now: u64 = host.now()
             if now >= last_check_ns {
                 last_check_ns = std.u64.saturating_add(now, 500_000_000u64)
-                let sig: str = work_signature(ui.root, ui.git_dir, ui.review.files.view_of())
-                if sig != ui.work_sig {
-                    ui.dirty = true
-                    ui.work_sig = sig
-                    redraw = true
-                }
+                if maybe_auto_refresh(mut ui) { redraw = true }
             }
             // 4. Draw only when input, spinner, socket, or drift changed the view.
             if rt.modes.want != 0u8 {

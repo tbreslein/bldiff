@@ -858,3 +858,259 @@ test "origin_remote_url parses quoted origin and ignores other remotes and comme
         assert origin_remote_url(dir) == ""
     }
 }
+
+test "collapsing a hunk keeps its header and skips adjacent fold markers" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..21u64 {
+        old_text.push("line ${i}\n")
+        if i == 3u64 { new_text.push("changed three\n") }
+        else if i == 11u64 { new_text.push("changed eleven\n") }
+        else { new_text.push("line ${i}\n") }
+    }
+    let rv = review_from(old_text, new_text)
+    assert rv.files[0].hunks.len() == 2u64
+    let before: u64 = rv.rows.len()
+    assert before > 3u64
+    rv.files[0].hunks[0].collapsed = true
+    rebuild_review_rows(mut rv)
+    let h0: u64 = hunk_header_row(rv, 0u64, 0u64) ?? 0u64
+    let h1: u64 = hunk_header_row(rv, 0u64, 1u64) ?? 0u64
+    assert rv.rows[h0].kind is RowKind.HunkHeader
+    // Only the header remains: no body rows or fold markers between the two headers.
+    assert h1 == h0 + 1u64
+    assert hunk_at_row(rv, h0) == .Some((0u64, 0u64))
+    assert hunk_at_row(rv, h1) == .Some((0u64, 1u64))
+    assert rv.rows.len() < before
+    // Re-expanding restores the full projection.
+    rv.files[0].hunks[0].collapsed = false
+    rebuild_review_rows(mut rv)
+    assert rv.rows.len() == before
+}
+
+test "collapsed file and hunk state captures and re-applies by path/key" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..21u64 {
+        old_text.push("line ${i}\n")
+        if i == 3u64 { new_text.push("changed three\n") }
+        else if i == 11u64 { new_text.push("changed eleven\n") }
+        else { new_text.push("line ${i}\n") }
+    }
+    let rv = review_from(old_text, new_text)
+    rv.files[0].hunks[1].collapsed = true
+    rebuild_review_rows(mut rv)
+    let files: Vec<str> = capture_collapsed_files(rv)
+    let hunks: Vec<str> = capture_collapsed_hunks(rv)
+    assert files.len() == 0u64
+    assert hunks.len() == 1u64
+    // A fresh (uncollapsed) review applies the captured hunk key without touching the sibling.
+    let fresh = review_from(old_text, new_text)
+    assert !fresh.files[0].hunks[1].collapsed
+    assert apply_collapsed_state(mut fresh, files.clone(), hunks.clone())
+    assert fresh.files[0].hunks[1].collapsed
+    assert !fresh.files[0].hunks[0].collapsed
+
+    // File collapse captures by path and re-applies.
+    let rv2 = review_from(old_text, new_text)
+    rv2.files[0].collapsed = true
+    rebuild_review_rows(mut rv2)
+    let files2: Vec<str> = capture_collapsed_files(rv2)
+    assert files2.len() == 1u64 && files2[0] == "a.txt"
+    let fresh2 = review_from(old_text, new_text)
+    assert apply_collapsed_state(mut fresh2, files2.clone(), [])
+    assert fresh2.files[0].collapsed
+}
+
+test "collapsed file keeps a comment anchored on its header and re-expands to its line" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..11u64 {
+        old_text.push("line ${i}\n")
+        if i == 5u64 { new_text.push("changed five\n") } else { new_text.push("line ${i}\n") }
+    }
+    let rv = review_from(old_text, new_text)
+    rv.files[0].collapsed = true
+    rebuild_review_rows(mut rv)
+    assert rv.files[0].row_end == rv.files[0].row_start + 1u64
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 5u64, end_line: 5u64,
+        kind: Kind.Todo, body: "check", quote: ["changed five"], sealed: false,
+    }
+    let found = relocate(rv, c.clone())
+    assert found is .Some(_)
+    let (row, sl, el) = found ?? (NO_ROW, 0u64, 0u64)
+    assert row == rv.files[0].row_start
+    assert sl == 5u64 && el == 5u64
+    // Re-expanding relocates back to the exact changed line.
+    rv.files[0].collapsed = false
+    rebuild_review_rows(mut rv)
+    let found2 = relocate(rv, c.clone())
+    assert found2 is .Some(_)
+    let (row2, sl2, el2) = found2 ?? (NO_ROW, 0u64, 0u64)
+    assert sl2 == 5u64 && el2 == 5u64
+    assert rv.rows[row2].text == "changed five"
+}
+
+test "comment on a collapsed hunk in a two-hunk file stays anchored and returns to its line" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..21u64 {
+        old_text.push("line ${i}\n")
+        if i == 3u64 { new_text.push("changed three\n") }
+        else if i == 11u64 { new_text.push("changed eleven\n") }
+        else { new_text.push("line ${i}\n") }
+    }
+    let rv = review_from(old_text, new_text)
+    assert rv.files[0].hunks.len() == 2u64
+    // Collapse only the second hunk (changed eleven).
+    rv.files[0].hunks[1].collapsed = true
+    rebuild_review_rows(mut rv)
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 11u64, end_line: 11u64,
+        kind: Kind.Todo, body: "check", quote: ["changed eleven"], sealed: false,
+    }
+    let found = relocate(rv, c.clone())
+    assert found is .Some(_)
+    let (row, sl, el) = found ?? (NO_ROW, 0u64, 0u64)
+    // Still anchored on a visible row, with the true line numbers preserved.
+    assert sl == 11u64 && el == 11u64
+    assert row < rv.rows.len()
+    // Re-expanding returns to the exact changed line.
+    rv.files[0].hunks[1].collapsed = false
+    rebuild_review_rows(mut rv)
+    let found2 = relocate(rv, c.clone())
+    assert found2 is .Some(_)
+    let (row2, sl2, el2) = found2 ?? (NO_ROW, 0u64, 0u64)
+    assert sl2 == 11u64 && el2 == 11u64
+    assert rv.rows[row2].text == "changed eleven"
+}
+
+test "collapsed duplicate line keeps its true line rather than a nearer visible duplicate" {
+    // Two hunks both change a line to the same text "dup" (lines 3 and 11). A comment anchored to
+    // line 11 must not be rewritten onto the visible line 3 while its hunk is collapsed.
+    let old_text = ""
+    let new_text = ""
+    for i in 1..21u64 {
+        old_text.push("line ${i}\n")
+        if i == 3u64 { new_text.push("dup\n") }
+        else if i == 11u64 { new_text.push("dup\n") }
+        else { new_text.push("line ${i}\n") }
+    }
+    let rv = review_from(old_text, new_text)
+    assert rv.files[0].hunks.len() == 2u64
+    let c = Comment {
+        id: 1u64, file: "a.txt", side: Side.New, start_line: 11u64, end_line: 11u64,
+        kind: Kind.Comment, body: "check", quote: ["dup"], sealed: false,
+    }
+    // Collapse only the second hunk (line 11), leaving line 3's duplicate visible.
+    rv.files[0].hunks[1].collapsed = true
+    rebuild_review_rows(mut rv)
+    let folded = relocate_quote(rv, c.clone())
+    let (row, sl, el) = folded ?? (NO_ROW, 0u64, 0u64)
+    assert sl == 11u64 && el == 11u64
+    assert row < rv.rows.len()
+    // Re-expanding returns to the exact line 11 row, not the line 3 duplicate.
+    rv.files[0].hunks[1].collapsed = false
+    rebuild_review_rows(mut rv)
+    let exact = relocate_quote(rv, c.clone())
+    let (row2, sl2, el2) = exact ?? (NO_ROW, 0u64, 0u64)
+    assert sl2 == 11u64 && el2 == 11u64
+    assert rv.rows[row2].text == "dup" && rv.rows[row2].new_no == 11u64
+}
+
+priv fn prop_lcg(seed: u64) -> u64 {
+    (seed * 1103515245u64 + 12345u64) % 2147483648u64
+}
+
+test "property: collapse state re-applies and relocation round-trips across generated diffs" {
+    let seed: u64 = 42u64
+    for case in 0..24u64 {
+        seed = prop_lcg(seed)
+        let n_lines: u64 = 20u64 + (seed % 25u64)
+        let mod_a: u64 = 3u64 + (seed % 7u64)
+        let mod_b: u64 = 5u64 + ((seed / 7u64) % 9u64)
+        let old_text = ""
+        let new_text = ""
+        for i in 1..n_lines + 1u64 {
+            let line: str = "line ${i}"
+            old_text.push("${line}\n")
+            if i == mod_a || i == mod_b || i == mod_a + mod_b + 4u64 {
+                new_text.push("changed ${case}-${i}\n")
+            } else {
+                new_text.push("${line}\n")
+            }
+        }
+        let rv = review_from(old_text.clone(), new_text.clone())
+        if rv.files.len() == 0u64 || rv.files[0].hunks.len() == 0u64 { continue }
+        // Pick one changed (Add) row from each hunk as a comment anchor.
+        let comments: Vec<Comment> = []
+        for hi in 0..rv.files[0].hunks.len() {
+            let h = rv.files[0].hunks[hi]
+            let row: Option<(Side, u64, str)> = .None
+            for r in h.rows {
+                if r.kind is RowKind.Add { row = .Some((Side.New, r.new_no, r.text.clone())); break }
+            }
+            match row {
+                .Some((side, line, text)) => {
+                    comments.push(Comment {
+                        id: comments.len() + 1u64,
+                        file: "a.txt".clone(),
+                        side,
+                        start_line: line,
+                        end_line: line,
+                        kind: Kind.Todo,
+                        body: "prop",
+                        quote: [text],
+                        sealed: false,
+                    })
+                },
+                .None => (),
+            }
+        }
+        // Randomly collapse file, first hunk, every hunk, or nothing.
+        let mode: u64 = case % 4u64
+        let collapsed = review_from(old_text.clone(), new_text.clone())
+        if mode == 0u64 {
+            collapsed.files[0].collapsed = true
+        } else if mode == 1u64 {
+            collapsed.files[0].hunks[0].collapsed = true
+        } else if mode == 2u64 {
+            for hi in 0..collapsed.files[0].hunks.len() {
+                collapsed.files[0].hunks[hi].collapsed = true
+            }
+        }
+        rebuild_review_rows(mut collapsed)
+        let files: Vec<str> = capture_collapsed_files(collapsed)
+        let hunks: Vec<str> = capture_collapsed_hunks(collapsed)
+        // Re-apply captured state onto a fresh review; projection/flags must match.
+        let fresh = review_from(old_text.clone(), new_text.clone())
+        let changed: bool = apply_collapsed_state(mut fresh, files.clone(), hunks.clone())
+        if mode != 3u64 { assert changed }
+        assert fresh.rows.len() == collapsed.rows.len()
+        assert capture_collapsed_files(fresh) == files
+        assert capture_collapsed_hunks(fresh) == hunks
+        // Collapsed files project exactly one header row; no row is ever a Fold.
+        if mode == 0u64 {
+            assert fresh.files[0].row_end == fresh.files[0].row_start + 1u64
+        }
+        // Comments stay live with true line numbers while collapsed, then return to their lines.
+        for c in comments.clone() {
+            let found = relocate_quote(fresh, c.clone())
+            assert found is .Some(_)
+            let (row, sl, el) = found ?? (NO_ROW, 0u64, 0u64)
+            assert sl == c.start_line && el == c.end_line
+            assert row < fresh.rows.len() && !(fresh.rows[row].kind is RowKind.Fold)
+        }
+        // Expand everything: every comment relocates to an exact visible Add row with its quote.
+        let expanded = review_from(old_text, new_text)
+        for c in comments {
+            let found = relocate_quote(expanded, c.clone())
+            assert found is .Some(_)
+            let (row, sl, el) = found ?? (NO_ROW, 0u64, 0u64)
+            assert sl == c.start_line && el == c.end_line
+            assert expanded.rows[row].kind is RowKind.Add
+            assert expanded.rows[row].text == c.quote[0]
+        }
+    }
+}

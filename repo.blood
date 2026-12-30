@@ -71,6 +71,8 @@ pub struct DiffHunk {
     pub expand_below: u64 = 0u64
     /// Human review mark, keyed by the same content key as hunk expansion across reloads.
     pub reviewed: bool = false
+    /// Whether this hunk is collapsed to just its HunkHeader (toggle, Space).
+    pub collapsed: bool = false
 }
 
 @derive(std.Show)
@@ -91,6 +93,8 @@ pub struct FilePatch {
     pub unstaged: bool = false
     /// Explicit review mark for files with no hunks (binary diffs); hunk files derive it.
     pub reviewed: bool = false
+    /// Whether this file is collapsed to just its FileHeader (toggle, Space).
+    pub collapsed: bool = false
 }
 
 pub struct Review {
@@ -401,6 +405,7 @@ pub fn rebuild_review_rows(mut rv: Review) {
         out.push(Row {
             kind: RowKind.FileHeader, text: fp.header_text.clone(), old_no: 0u64, new_no: 0u64, file_index: fi,
         })
+        if fp.collapsed { continue }
         let hn: u64 = fp.hunks.len()
         if hn == 0u64 {
             if fp.binary {
@@ -412,7 +417,7 @@ pub fn rebuild_review_rows(mut rv: Review) {
         } else {
             let (above, below) = hunk_allocations(fp.hunks, fp.old_lines.len(), fp.new_lines.len())
             let top_hidden: u64 = hunk_top_gap(fp.hunks[0]) - above[0]
-            if top_hidden > 0u64 { out.push(fold_row(fi, top_hidden)) }
+            if top_hidden > 0u64 && !fp.hunks[0].collapsed { out.push(fold_row(fi, top_hidden)) }
             for i in 0..hn {
                 let h = fp.hunks[i]
                 let old_start: u64 = if h.old_start >= above[i] { h.old_start - above[i] } else { 0u64 }
@@ -424,6 +429,7 @@ pub fn rebuild_review_rows(mut rv: Review) {
                     text: hunk_header_text(old_start, old_count, new_start, new_count),
                     old_no: 0u64, new_no: 0u64, file_index: fi,
                 })
+                if h.collapsed { continue }
                 let old_first: u64 = if h.old_start >= above[i] { h.old_start - above[i] } else { 1u64 }
                 let new_first: u64 = if h.new_start >= above[i] { h.new_start - above[i] } else { 1u64 }
                 for j in 0..above[i] {
@@ -453,7 +459,7 @@ pub fn rebuild_review_rows(mut rv: Review) {
                 if i + 1u64 < hn {
                     let gap: u64 = hunk_between_gap(h, fp.hunks[i + 1u64])
                     let hidden: u64 = gap - below[i] - above[i + 1u64]
-                    if hidden > 0u64 { out.push(fold_row(fi, hidden)) }
+                    if hidden > 0u64 && !fp.hunks[i + 1u64].collapsed { out.push(fold_row(fi, hidden)) }
                 } else {
                     let hidden: u64 = hunk_bottom_gap(fp.old_lines.len(), fp.new_lines.len(), h) - below[i]
                     if hidden > 0u64 { out.push(fold_row(fi, hidden)) }
@@ -830,6 +836,90 @@ pub fn apply_hunk_reviews(mut rv: Review, records: [HunkReview]) {
     let _ = apply_hunk_reviews_retain(mut rv, records)
 }
 
+/// Paths of every collapsed file in order, for preserving toggle state across reloads.
+pub fn capture_collapsed_files(rv: Review) -> Vec<str> {
+    let out: Vec<str> = []
+    for fp in rv.files {
+        if fp.collapsed { out.push(fp.path.clone()) }
+    }
+    out
+}
+
+/// Content keys of every collapsed hunk in order, using cached keys when present.
+pub fn capture_collapsed_hunks(rv: Review) -> Vec<str> {
+    let out: Vec<str> = []
+    for fi in 0..rv.files.len() {
+        let fp = rv.files[fi]
+        let hn: u64 = fp.hunks.len()
+        let have_cache: bool = fp.hunk_keys.len() == hn && hn > 0u64
+        let keys: Vec<str> = if have_cache { [] } else { file_hunk_keys(fp) }
+        for i in 0..hn {
+            if fp.hunks[i].collapsed {
+                let key: str = if have_cache { fp.hunk_keys[i].clone() } else { keys[i].clone() }
+                out.push(key)
+            }
+        }
+    }
+    out
+}
+
+/// Whether `[start_line, end_line]` on `side` falls inside the hidden visible span of a collapsed
+/// hunk (its baseline range plus requested expansion context above/below).
+pub fn hunk_hidden_contains(fp: FilePatch, hunk_idx: u64, side: Side, start_line: u64, end_line: u64) -> bool {
+    if hunk_idx >= fp.hunks.len() { return false }
+    let h = fp.hunks[hunk_idx]
+    let (above, below) = hunk_allocations(fp.hunks, fp.old_lines.len(), fp.new_lines.len())
+    let (start, count) = match side {
+        Side.Old => (h.old_start, h.old_count),
+        Side.New => (h.new_start, h.new_count),
+    }
+    if count == 0u64 { return false }
+    let up: u64 = above[hunk_idx]
+    let down: u64 = below[hunk_idx]
+    let first: u64 = if start > up { start - up } else { 1u64 }
+    let last: u64 = start + count + down - 1u64
+    let lo: u64 = std.num.min<u64>(start_line, end_line)
+    let hi: u64 = std.num.max<u64>(start_line, end_line)
+    hi >= first && lo <= last
+}
+
+/// Re-applies collapsed file paths and hunk keys onto a freshly loaded review; rebuilds the
+/// row projection only when at least one flag changed.
+pub fn apply_collapsed_state(mut rv: Review, files: Vec<str>, hunks: Vec<str>) -> bool {
+    if files.len() == 0u64 && hunks.len() == 0u64 { return false }
+    let changed: bool = false
+    let file_set: Map<str, bool> = Map.new<str, bool>()
+    for f in files { file_set.insert(f.clone(), true) }
+    let hunk_set: Map<str, bool> = Map.new<str, bool>()
+    for h in hunks { hunk_set.insert(h.clone(), true) }
+    for fi in 0..rv.files.len() {
+        let want_file: bool = file_set.contains(rv.files[fi].path.clone())
+        if rv.files[fi].collapsed != want_file { rv.files[fi].collapsed = want_file; changed = true }
+        if hunks.len() == 0u64 { continue }
+        // Hunk keys are length-prefixed `${path.len()}:${path}...`, so a file whose prefix matches
+        // no stored key can never match one; skip deriving/checking its keys.
+        let prefix: str = "${rv.files[fi].path.len()}:${rv.files[fi].path}"
+        let any_key: bool = false
+        for h in hunks {
+            if h.starts_with(prefix) { any_key = true; break }
+        }
+        if !any_key { continue }
+        let hn: u64 = rv.files[fi].hunks.len()
+        let have_cache: bool = rv.files[fi].hunk_keys.len() == hn && hn > 0u64
+        let keys: Vec<str> = if have_cache { [] } else { file_hunk_keys(rv.files[fi]) }
+        for hi in 0..hn {
+            let key: str = if have_cache { rv.files[fi].hunk_keys[hi].clone() } else { keys[hi].clone() }
+            let want_hunk: bool = hunk_set.contains(key.clone())
+            if rv.files[fi].hunks[hi].collapsed != want_hunk {
+                rv.files[fi].hunks[hi].collapsed = want_hunk
+                changed = true
+            }
+        }
+    }
+    if changed { rebuild_review_rows(mut rv) }
+    changed
+}
+
 /// shortcut: binary file identity is path + header (no content snapshot), so editing binary
 /// bytes keeps its reviewed mark; upgrade if binary snapshots are retained on FilePatch.
 fn file_review_key(fp: FilePatch) -> str {
@@ -936,6 +1026,22 @@ pub fn head_branch(root: str) -> str needs { std.sys.Fs } {
     try { git.refs.head_branch(repo)? ?? "".clone() } catch { _ => "".clone() }
 }
 
+/// One status entry's porcelain chunk (`path=XY;`), shared by the drift signature and reload.
+fn status_entry_signature(e: git.status.Entry) -> str {
+    "${e.path.len()}:${e.path}=${e.xy()};"
+}
+
+/// Porcelain status signature (path + XY code per entry, from the bundled `pkg/git`, no subprocess)
+/// so new/untracked/renamed files are noticed by the auto-refresh drift check. Empty on any error
+/// so callers fall back to the file-stat signature only.
+pub fn worktree_status_signature(root: str) -> str needs { std.sys.Fs } {
+    let repo: git.Repo = try { git.open(root)? } catch { _ => return "".clone() }
+    let entries = try { git.status.status(repo, git.status.Options.default())? } catch { _ => return "".clone() }
+    let out = ""
+    for e in entries { out.push(status_entry_signature(e)) }
+    out
+}
+
 priv fn bytes_slice_str(data: [u8], from: u64, to: u64) -> str {
     let v: Vec<u8> = []
     for i in from..to { v.push(data[i]) }
@@ -1017,14 +1123,23 @@ pub fn load_review(root: str, scope: Scope) -> Review needs { std.sys.Fs, std.sy
 
 /// Loads the review, optionally skipping tree-sitter grammar enrichment.
 pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Review needs { std.sys.Fs, std.sys.Env, TsPluginSys } fails { git.Error, std.sys.IoError, git.index.Error } {
+    let (rv, _sig) = load_review_with_signature(root, scope, use_tree_sitter)?
+    rv
+}
+
+/// Loads the review plus the porcelain status signature (path + XY per entry) built from the same
+/// `git.status` entries already read for Uncommitted/Unstaged (empty for other scopes), so the
+/// auto-refresh scheduler can avoid a second status walk. Bundled `pkg/git`; no subprocess.
+pub fn load_review_with_signature(root: str, scope: Scope, use_tree_sitter: bool) -> (Review, str) needs { std.sys.Fs, std.sys.Env, TsPluginSys } fails { git.Error, std.sys.IoError, git.index.Error } {
     let repo: git.Repo = git.open(root)?
     let store: git.object.Store = git.object.Store.open(repo)?
     let branch: str = git.refs.head_branch(repo)? ?? ""
     let head_opt: Option<git.Oid> = git.refs.resolve_head(repo)?
     let a: Assembler = Assembler.new()
+    let status_sig: str = ""
     let head_oid: Option<git.Oid> = match scope.mode {
         ScopeMode.LastCommit => {
-            let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
+            let .Some(h) = head_opt else { return (empty_review(branch, scope, "HEAD"), "") }
             let commit: git.object.Commit = store.read_commit(h)?
             let old_tree: Option<git.Oid> = if commit.parents.len() > 0u64 { .Some(store.peel_to_tree(commit.parents[0])?) } else { .None }
             let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
@@ -1032,7 +1147,7 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             .Some(h)
         },
         ScopeMode.HeadVsCommit => {
-            let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
+            let .Some(h) = head_opt else { return (empty_review(branch, scope, "HEAD"), "") }
             let c: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
             let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(c)?)
             let new_tree: Option<git.Oid> = .Some(store.peel_to_tree(h)?)
@@ -1048,7 +1163,7 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             .Some(cb)
         },
         ScopeMode.HeadVsBranch => {
-            let .Some(h) = head_opt else { return empty_review(branch, scope, "HEAD") }
+            let .Some(h) = head_opt else { return (empty_review(branch, scope, "HEAD"), "") }
             let b: git.Oid = git.rev.rev_parse(repo, mut store, scope.a)?
             let mb: git.Oid = git.rev.merge_base(mut store, h, b)? ?? h
             let old_tree: Option<git.Oid> = .Some(store.peel_to_tree(mb)?)
@@ -1086,6 +1201,7 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             }
             let entries = git.status.status(repo, git.status.Options.default())?
             for e in entries {
+                status_sig.push(status_entry_signature(e))
                 if e.index is .Unchanged && e.worktree is .Untracked {
                     let new = worktree_bytes(root, e.path)?
                     a.add_file(e.path.clone(), "untracked", [], new, false, true)
@@ -1097,6 +1213,7 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             let head_tree: Option<git.Oid> = match head_opt { .Some(h) => .Some(store.peel_to_tree(h)?), .None => .None }
             let entries = git.status.status(repo, git.status.Options.default())?
             for e in entries {
+                status_sig.push(status_entry_signature(e))
                 if e.index is .Unchanged && e.worktree is .Unchanged { continue }
                 let old = tree_blob(mut store, head_tree, e.path)?
                 let new = worktree_bytes(root, e.path)?
@@ -1139,7 +1256,7 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             .None => (),
         }
     }
-    rv
+    (rv, status_sig)
 }
 
 priv fn empty_review(branch: str, scope: Scope, head_short: str) -> Review {
@@ -1190,6 +1307,22 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     let fi: Option<u64> = file_index(rv, c.file.clone())
     let .Some(f) = fi else { return .None }
     let fp = rv.files[f]
+    // If the recorded start line still holds in the full snapshot (and, for multi-line, its
+    // expected end too) but no visible row shows that exact line, the line is hidden behind a
+    // fold. The visible scan below could rewrite the comment onto a nearer duplicate with
+    // dist > 0, so go straight to the snapshot fallback to preserve the true coordinates.
+    let lines: [str] = match c.side {
+        Side.Old => fp.old_lines,
+        Side.New => fp.new_lines,
+    }
+    if recorded_line_holds(lines, c.quote, c.start_line, c.end_line)
+        && !visible_exact_start(rv, fp, c.side, c.start_line, c.quote[0]) {
+        let .Some((sl, el)) = quote_lines_in_snapshot(lines, c.quote, c.start_line, c.end_line) else { return .None }
+        return match nearest_visible_side_row(rv, f, c.side, sl) {
+            .Some(row) => .Some((row, sl, el)),
+            .None => if fp.row_start < rv.rows.len() { .Some((fp.row_start, sl, el)) } else { .None },
+        }
+    }
     let last: str = c.quote[c.quote.len() - 1u64]
     let span: u64 = if c.quote.len() <= 1u64 {
         0u64
@@ -1282,15 +1415,35 @@ pub fn relocate_quote(rv: Review, c: Comment) -> Option<(u64, u64, u64)> {
     // No visible match: the quoted line may simply be hidden behind a fold. If it still
     // exists in the file snapshot, anchor on the nearest visible same-side row while
     // keeping the true line numbers so re-expanding returns to the actual line.
-    let lines: [str] = match c.side {
-        Side.Old => fp.old_lines,
-        Side.New => fp.new_lines,
-    }
     let .Some((sl, el)) = quote_lines_in_snapshot(lines, c.quote, c.start_line, c.end_line) else { return .None }
     match nearest_visible_side_row(rv, f, c.side, sl) {
         .Some(row) => .Some((row, sl, el)),
-        .None => .None,
+        // No visible same-side row (e.g. the file or its only hunk is collapsed): anchor on the
+        // file header so the comment stays selectable, keeping true line numbers for re-expand.
+        .None => if fp.row_start < rv.rows.len() { .Some((fp.row_start, sl, el)) } else { .None },
     }
+}
+
+/// Whether the recorded start line still holds the quote in the full snapshot, and for multi-line
+/// quotes whether the recorded end line still holds the last quoted line (the true range is intact).
+fn recorded_line_holds(lines: [str], quote: [str], start_line: u64, end_line: u64) -> bool {
+    if quote.len() == 0u64 || start_line < 1u64 || start_line > lines.len() { return false }
+    if lines[start_line - 1u64] != quote[0] { return false }
+    if quote.len() == 1u64 { return true }
+    let span: u64 = if end_line >= start_line { end_line - start_line } else { quote.len() - 1u64 }
+    let expected: u64 = start_line + span
+    expected <= lines.len() && lines[expected - 1u64] == quote[quote.len() - 1u64]
+}
+
+/// Whether a visible row in this file shows the exact recorded start line with the quote's text.
+fn visible_exact_start(rv: Review, fp: FilePatch, side: Side, start_line: u64, text: str) -> bool {
+    let i = fp.row_start
+    while i < fp.row_end {
+        let r = rv.rows[i]
+        if r.text == text && row_line_on_side(r, side) is .Some(ln) && ln == start_line { return true }
+        i += 1u64
+    }
+    false
 }
 
 /// Matches a comment's quoted lines against a full snapshot line list (used when the lines are
