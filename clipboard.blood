@@ -36,30 +36,7 @@ pub fn clipboard_candidates() -> Vec<Vec<str>> needs { std.sys.Env } {
 }
 
 pub fn base64_encode(bytes: [u8]) -> str {
-    let table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    let out = ""
-    let i = 0u64
-    let n = bytes.len()
-    while i < n {
-        let b0: u64 = bytes[i].to_u64()
-        let has1: bool = i + 1u64 < n
-        let has2: bool = i + 2u64 < n
-        let b1: u64 = if has1 { bytes[i + 1u64].to_u64() } else { 0u64 }
-        let b2: u64 = if has2 { bytes[i + 2u64].to_u64() } else { 0u64 }
-        let triple: u64 = (b0 << 16u64) | (b1 << 8u64) | b2
-        let pad_from: u64 = if !has1 { 2u64 } else if !has2 { 3u64 } else { 4u64 }
-        for k in 0..4u64 {
-            if k >= pad_from {
-                out.push("=".clone())
-            } else {
-                let shift: u64 = (3u64 - k) * 6u64
-                let idx: u64 = (triple >> shift) & 63u64
-                out.push(table[idx..idx + 1u64].clone())
-            }
-        }
-        i += 3u64
-    }
-    out
+    std.enc.base64_str(bytes, std.enc.Base64.Standard)
 }
 
 pub fn osc52_sequence(text: str) -> str {

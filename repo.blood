@@ -769,23 +769,75 @@ pub fn head_branch(root: str) -> str needs { std.sys.Fs } {
     try { git.refs.head_branch(repo)? ?? "".clone() } catch { _ => "".clone() }
 }
 
+priv fn bytes_slice_str(data: [u8], from: u64, to: u64) -> str {
+    let v: Vec<u8> = []
+    for i in from..to { v.push(data[i]) }
+    std.text.from_utf8(v) ?? ""
+}
+
+priv fn section_matches_remote_origin(data: [u8], sec: git.config.Section, header_end: u64) -> bool {
+    if !sec.has_subsection { return false }
+    let base = std.text.ascii_lower_str(bytes_slice_str(data, sec.from, sec.to))
+    if base != "remote" { return false }
+    let close = header_end - 1u64
+    let i = sec.to
+    while i < close && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r') { i += 1 }
+    let sub: Vec<u8> = []
+    if i < close && data[i] == '"' {
+        i += 1
+        while i < close {
+            let c = data[i]
+            if c == '"' { break }
+            if c == '\\' && i + 1u64 < close {
+                i += 1
+                let e = data[i]
+                let d: u8 = match e {
+                    '\\' => '\\',
+                    '"' => '"',
+                    'n' => '\n',
+                    't' => '\t',
+                    'b' => 0x08,
+                    _ => e,
+                }
+                sub.push(d)
+                i += 1
+            } else {
+                sub.push(c)
+                i += 1
+            }
+        }
+    } else {
+        if i < close && data[i] == '.' { i += 1 }
+        while i < close && data[i] != ']' {
+            sub.push(data[i])
+            i += 1
+        }
+    }
+    (std.text.from_utf8(sub) ?? "") == "origin"
+}
+
 /// Configured `remote.origin.url` from <git_dir>/config, or empty when absent.
 pub fn origin_remote_url(git_dir: str) -> str needs { std.sys.Fs } {
-    let text: str = try { std.sys.Fs.read_text(std.path.join(git_dir, "config"))? } catch { _ => return "".clone() }
+    let bytes: Vec<u8> = try { std.sys.Fs.read(std.path.join(git_dir, "config"))? } catch { _ => return "".clone() }
+    let data = bytes.view_of()
+    let at = 0u64
     let in_origin = false
-    for raw in text.split("\n") {
-        let line: str = raw.trim().clone()
-        if line.len() == 0u64 || std.text.starts_with(line.clone(), "#") || std.text.starts_with(line.clone(), ";") { continue }
-        if std.text.starts_with(line.clone(), "[") {
-            in_origin = std.text.lower(line) == "[remote \"origin\"]"
-            continue
-        }
-        if in_origin && std.text.starts_with(std.text.lower(line.clone()), "url") {
-            let eq: Option<u64> = try { .Some(line.find("=")?) } catch { _ => .None }
-            if eq is .Some(pos) {
-                let val: str = line[pos + 1u64..line.len()].trim().clone()
-                if val.len() > 0u64 { return val }
-            }
+    while true {
+        let item: Option<git.config.Item> = try { git.config.next_item(data, mut at)? } catch { _ => return "".clone() }
+        let .Some(entry) = item else { break }
+        match entry {
+            .Section(sec) => {
+                in_origin = section_matches_remote_origin(data, sec, at)
+            },
+            .Key { from, to } => {
+                if in_origin && std.text.ascii_lower_str(bytes_slice_str(data, from, to)) == "url" {
+                    let val: Vec<u8> = []
+                    try { git.config.scan_value_into(data, mut at, mut val)? } catch { _ => return "".clone() }
+                    return std.text.from_utf8(val) ?? ""
+                }
+                try { git.config.skip_value(data, mut at)? } catch { _ => return "".clone() }
+            },
+            .BareKey { .. } => {},
         }
     }
     "".clone()

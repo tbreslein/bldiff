@@ -3347,18 +3347,9 @@ pub fn apply_submit_body_edit(mut ui: Ui, edited: Option<str>) {
     }
 }
 
-fn fold_ascii(s: str) -> str {
-    let out = ""
-    for c in s.chars() {
-        let lc: u32 = if c >= 'A' && c <= 'Z' { c + 32u32 } else { c }
-        std.text.push_scalar(mut out, lc)
-    }
-    out
-}
-
 fn row_matches(ui: Ui, row: u64, q_fold: str) -> bool {
     if ui.review.rows[row].kind is RowKind.Fold { return false }
-    fold_ascii(ui.review.rows[row].text.clone()).contains(q_fold.clone())
+    std.text.ascii_lower_str(ui.review.rows[row].text.clone()).contains(q_fold.clone())
 }
 
 fn find_match_row(ui: Ui, q_fold: str, start: u64, forward: bool) -> Option<u64> {
@@ -3377,7 +3368,7 @@ fn find_match_row(ui: Ui, q_fold: str, start: u64, forward: bool) -> Option<u64>
 fn search_from(mut ui: Ui, start: u64, forward: bool) -> bool {
     let q: str = ui.search_query.clone()
     if q.len() == 0u64 { return false }
-    let q_fold: str = fold_ascii(q.clone())
+    let q_fold: str = std.text.ascii_lower_str(q.clone())
     match find_match_row(ui, q_fold, start, forward) {
         .Some(idx) => {
             select_row(mut ui, idx)
@@ -4225,6 +4216,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         let is_comment: bool = ln.class is .CommentTodo || ln.class is .CommentAsk || ln.class is .CommentNote || ln.class is .CommentSealed || ln.class is .DiscussionHeader || ln.class is .DiscussionBody || ln.class is .DiscussionFooter || ln.class is .Composer
         if is_comment {
             let content: str = ln.text.clone()
+            let shown: str = std.text.escape_term_hazards(content.clone())
             let is_selected: bool = selected_comment != NO_ROW && ln.comment != NO_ROW && ln.comment == selected_comment
             let is_composer: bool = ln.class is .Composer
             let is_discussion: bool = ln.class is .DiscussionHeader || ln.class is .DiscussionBody || ln.class is .DiscussionFooter
@@ -4247,7 +4239,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             let ind: u64 = ln.indent
             if dim {
                 let pad: str = repeat_text(" ", ind)
-                let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${pad}${content}", muted_style(pal))
+                let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${pad}${shown}", muted_style(pal))
             } else {
                 // The comment box is an overlay on the diff: lift the row's background.
                 if w > ind {
@@ -4260,7 +4252,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 }
                 if cx < w {
                     let cw: u64 = w - cx
-                    let _ = terminal.put_str_clipped(mut g, cx, y_abs, cw, content.clone(), make_style(text_fg, bg, text_attr))
+                    let _ = terminal.put_str_clipped(mut g, cx, y_abs, cw, shown.clone(), make_style(text_fg, bg, text_attr))
                 }
                 if ln.class is .Composer && ln.cursor_col != NO_ROW {
                     let x: u64 = cx + ln.cursor_col

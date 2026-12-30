@@ -2,7 +2,7 @@
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
-(pinned at **0.0.25** via flake + `package.lock`). The repo is at
+(pinned at **0.0.28** via flake + `package.lock`). The repo is at
 `/Users/tommy/Projects/bldiff` on `main`; latest work builds on `d64935a`
 (check `git log -1`). It includes tree-sitter grammar plugins/background
 grammar jobs, manual stale-draft re-anchoring, semantic anchors, scoped/PR

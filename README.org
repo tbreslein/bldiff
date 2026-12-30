@@ -88,8 +88,8 @@ posting is not retry-idempotent after a midway failure.
 * Requirements
 
 - Nix with flakes (recommended). [[file:flake.nix][flake.nix]] pins the Blood
-  0.0.25 toolchain and a dev shell with git/curl/Clang.
-- Or Blood 0.0.25 on your PATH with Clang 16+ for native builds.
+  0.0.28 toolchain and a dev shell with git/curl/Clang.
+- Or Blood 0.0.28 on your PATH with Clang 16+ for native builds.
 - A C compiler (=cc= or =$CC=) for the optional grammar compiler; =git= only
   for installing known grammar names; =tree-sitter= CLI only to auto-generate
   source-only grammar checkouts. None are needed at TUI runtime.
@@ -105,8 +105,8 @@ blood test
 blood build -o bldiff
 #+end_src
 
-=package.lock= pins Blood's bundled packages (=tui=, =fuzzy=, =git= and
-their transitive dependencies) to tag =v0.0.25=.
+=package.lock= pins Blood's bundled packages (=tui=, =terminal=, =ui.tokens=, =fuzzy=, =diff=, =git=, =git.config= and
+their transitive dependencies) to tag =v0.0.28=.
 
 * Use
 

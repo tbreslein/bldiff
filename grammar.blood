@@ -173,25 +173,10 @@ pub fn symbol_for_name(name: str) -> str {
     out
 }
 
-priv fn grammar_lower(s: str) -> str {
-    let letters = "abcdefghijklmnopqrstuvwxyz"
-    let out: str = ""
-    for i in 0..s.len() {
-        let b = s.byte(i)
-        if b >= 'A' && b <= 'Z' {
-            let k: u64 = (b - 'A').to_u64()
-            out.push(letters[k..k + 1u64])
-        } else {
-            out.push(s[i..i + 1u64])
-        }
-    }
-    out
-}
-
 priv fn normalize_file_types(types: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for t in types {
-        let trimmed = grammar_lower(t.trim().clone())
+        let trimmed = std.text.ascii_lower_str(t.trim().clone())
         let norm: str = if trimmed.starts_with(".") && trimmed.len() > 1u64 {
             trimmed[1u64..].clone()
         } else {
@@ -203,7 +188,7 @@ priv fn normalize_file_types(types: Vec<str>) -> Vec<str> {
 }
 
 priv fn package_grammar_name(pkg_name: str) -> str {
-    let n = grammar_lower(pkg_name.trim().clone())
+    let n = std.text.ascii_lower_str(pkg_name.trim().clone())
     if n.starts_with("tree-sitter-") { return n[12u64..].clone() }
     if n.starts_with("tree_sitter_") { return n[12u64..].clone() }
     n
@@ -311,10 +296,10 @@ pub fn installed_grammars(root: str) -> Vec<GrammarMeta> needs { std.sys.Fs } {
 }
 
 pub fn find_grammar_for_ext(grammars: [GrammarMeta], ext: str) -> Option<GrammarMeta> {
-    let key = grammar_lower(ext.trim().clone())
+    let key = std.text.ascii_lower_str(ext.trim().clone())
     for g in grammars {
         for t in g.file_types {
-            if grammar_lower(t.trim().clone()) == key { return .Some(g.clone()) }
+            if std.text.ascii_lower_str(t.trim().clone()) == key { return .Some(g.clone()) }
         }
     }
     .None
@@ -1104,7 +1089,7 @@ fn configured_source_types_with(src: GrammarSourceConfig, known: [KnownGrammar])
             return k.file_types.clone()
         }
     }
-    let one: Vec<str> = [grammar_lower(src.name.trim().clone())]
+    let one: Vec<str> = [std.text.ascii_lower_str(src.name.trim().clone())]
     normalize_file_types(one)
 }
 
@@ -1113,7 +1098,7 @@ pub fn configured_source_types(src: GrammarSourceConfig) -> Vec<str> {
 }
 
 pub fn configured_grammar_for_ext(settings: GrammarSettings, ext: str) -> Option<str> {
-    let key = grammar_lower(ext.trim().clone())
+    let key = std.text.ascii_lower_str(ext.trim().clone())
     let known = known_grammars()
     for src in settings.sources {
         if configured_source_types_with(src, known).contains(key.clone()) { return .Some(src.name.clone()) }
@@ -1132,18 +1117,18 @@ priv fn str_slice_contains(items: [str], value: str) -> bool {
 }
 
 pub fn grammar_meta_has_type(g: GrammarMeta, ext: str) -> bool {
-    let key = grammar_lower(ext.trim().clone())
+    let key = std.text.ascii_lower_str(ext.trim().clone())
     for t in g.file_types {
-        if grammar_lower(t.trim().clone()) == key { return true }
+        if std.text.ascii_lower_str(t.trim().clone()) == key { return true }
     }
     false
 }
 
 pub fn grammar_type_installed(installed: [GrammarMeta], ext: str) -> bool {
-    let key = grammar_lower(ext.trim().clone())
+    let key = std.text.ascii_lower_str(ext.trim().clone())
     for g in installed {
         for t in g.file_types {
-            if grammar_lower(t.trim().clone()) == key { return true }
+            if std.text.ascii_lower_str(t.trim().clone()) == key { return true }
         }
     }
     false

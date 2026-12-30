@@ -681,3 +681,17 @@ test "duplicate-signature hunks stay distinct by ordinal; expand-all persists bo
     assert fresh_all.rows.len() == all_rows
     for row in fresh_all.rows { assert !(row.kind is RowKind.Fold) }
 }
+
+test "origin_remote_url parses quoted origin and ignores other remotes and comments" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-config")?
+        defer t.close_quiet()
+        let dir: str = t.path()
+        write_text_file(std.path.join(dir, "config"), "# comment\n[core]\n\trepositoryformatversion = 0\n[remote \"upstream\"]\n\turl = https://wrong.example/y.git\n[remote \"origin\"]\n\turl = \"https://example.test/x.git\" ; inline\n")
+        assert origin_remote_url(dir) == "https://example.test/x.git"
+        write_text_file(std.path.join(dir, "config"), "[remote.origin]\nurl = git@example.test:a.git\n")
+        assert origin_remote_url(dir) == "git@example.test:a.git"
+        write_text_file(std.path.join(dir, "config"), "[core]\n\tbare = false\n")
+        assert origin_remote_url(dir) == ""
+    }
+}
