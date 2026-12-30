@@ -50,6 +50,13 @@ test "command metadata and prefix hints drive discovery surfaces" {
         .None => assert false,
     }
     assert primary_binding(km.view_of(), "toggle_collapse") == "Space"
+    match find_exact_binding(km.view_of(), parse_key_sequence("f").view_of()) {
+        .Some(idx) => {
+            assert km[idx].commands.len() == 2u64
+            assert km[idx].commands[0] == "file_picker" && km[idx].commands[1] == "center"
+        },
+        .None => assert false,
+    }
     assert primary_binding(km.view_of(), "keybind_list") == ""
     let prefix: Vec<KeyChord> = parse_key_sequence("[")
     assert sequence_label(km.view_of(), prefix.view_of()) == "["

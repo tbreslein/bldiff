@@ -175,6 +175,7 @@ ref = "v0.5.0"
 "G" = ["bottom"]
 "[ f" = ["prev_file", "center"]
 "] f" = ["next_file", "center"]
+"f" = ["file_picker", "center"]
 "[ h" = ["prev_hunk", "center"]
 "] h" = ["next_hunk", "center"]
 "+" = ["expand_hunk"]

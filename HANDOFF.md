@@ -20,7 +20,30 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Latest — discoverability, contextual footer, two-line header
+## Latest — CI wiring, sticky file header, file picker
+
+- CI (`.github/workflows/check.yml`) now runs `blood check`, `blood test`,
+  builds `bldiff` and runs `tests/fake_forge_cli.py`, `tests/pty_smoke.py`,
+  `tests/perf_smoke.py`, plus a `blood bench bench_tests.blood` smoke run;
+  `flake.nix` devShell provides `python3` and `tmux`.
+- Header row 0 remains the scope/PR title and row 1 is the left-aligned
+  forge/origin indicator. Inside the diff viewport, when the top visible line
+  belongs to a file whose `FileHeader` scrolled off, `sticky_file_text` paints
+  that file's marked header as a pinned row at the top of the body and renders
+  one fewer diff line (`diff_viewport_rows` keeps cursor follow/centering
+  aligned); real visible headers suppress it.
+- `f` (`file_picker`, also in the palette/help/example config) opens the shared
+  floating picker over changed files in diff order, marks the current file and
+  reviewed files, fuzzy filters, and jumps to the chosen `FileHeader` clearing
+  visual range; allowed during stale-draft re-anchor. Default binding is
+  `["file_picker", "center"]`: `run_binding` defers chain steps after a picker
+  in `Ui.after_picker` until the picker closes, so `center` applies to the
+  chosen file. Tests now 196 pass.
+- Help picker now word-wraps header/detail rows across the actual window width
+  (big up to 140 cols on wide terminals) with visual-row scrolling and
+  scrollbar, fixing clipping on narrow terminals.
+
+## Previous — discoverability, contextual footer, two-line header
 
 - `keys.blood` `CommandInfo` now carries `group`, `description`, and `aliases`
   for every command, plus `command_info`, `primary_binding`, `sequence_label`,
@@ -800,10 +823,10 @@ Rough priority (details in DESIGN §9, §11, §12, §13):
 3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
    built-in known grammars/tags, and tree-sitter syntax highlighting/structural
    movement using the same bridge/node stream.
-4. File picker through `Picker`/`open_picker`/`paint_picker`; sticky file
-   context in header; read-only LSP last. (Collapsible files/hunks landed
-   above; the review-progress sidebar with hunk/file reviewed marks is
-   promoted to `## Next steps` above.)
+4. ~~File picker through `Picker`/`open_picker`/`paint_picker`; sticky file
+   context in header~~ (done; see Latest). Read-only LSP last.
+   (Collapsible files/hunks landed above; the review-progress sidebar with
+   hunk/file reviewed marks is promoted to `## Next steps` above.)
 
 Do not widen `package.blood` dependencies without checking `package.lock`; the
 config parser is a deliberate TOML subset until settings grow. If adding

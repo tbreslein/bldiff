@@ -672,6 +672,102 @@ test "paint uses a two-line header, contextual footer, and which-key prompt" {
     }
 }
 
+test "file picker filters changed files and jumps to the chosen header" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt  +1 -0", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.FileHeader, text: "modified  src/b.txt  +1 -0", old_no: 0u64, new_no: 0u64, file_index: 1u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 1u64, file_index: 1u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [
+                FilePatch { path: "a.txt", row_start: 0u64, row_end: 2u64, header_text: "modified  a.txt  +1 -0" },
+                FilePatch { path: "src/b.txt", row_start: 2u64, row_end: 4u64, header_text: "modified  src/b.txt  +1 -0" },
+            ],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.height = 6u64
+        ui.cursor = 1u64
+        ui.visual = .Some(1u64)
+        let _ = on_key(mut ui, 'f', 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.FilePicker && p.shown.len() == 2u64
+            assert p.items[0].label.contains("a.txt") && p.items[0].label.contains("(current)")
+            assert p.items[1].label.contains("src/b.txt")
+        } else { assert false }
+        press_text(mut ui, "b.txt")
+        if ui.picker is .Some(p) {
+            assert p.shown.len() == 1u64 && p.items[p.shown[0]].value == "src/b.txt"
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert ui.cursor == 2u64 && ui.cursor_comment is .None && ui.visual is .None
+        assert ui.scroll == 1u64
+        assert ui.status.contains("jumped to src/b.txt")
+    }
+}
+
+test "sticky file header shows the scrolled-out top file and yields to visible headers" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = []
+        rows.push(Row { kind: RowKind.FileHeader, text: "modified  a.txt  +8 -0", old_no: 0u64, new_no: 0u64, file_index: 0u64 })
+        for i in 0..8u64 {
+            rows.push(Row { kind: RowKind.Add, text: "a${i}", old_no: 0u64, new_no: i + 1u64, file_index: 0u64 })
+        }
+        rows.push(Row { kind: RowKind.FileHeader, text: "modified  b.txt  +8 -0", old_no: 0u64, new_no: 0u64, file_index: 1u64 })
+        for i in 0..8u64 {
+            rows.push(Row { kind: RowKind.Add, text: "b${i}", old_no: 0u64, new_no: i + 1u64, file_index: 1u64 })
+        }
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [
+                FilePatch { path: "a.txt", row_start: 0u64, row_end: 9u64, header_text: "modified  a.txt  +8 -0" },
+                FilePatch { path: "b.txt", row_start: 9u64, row_end: 18u64, header_text: "modified  b.txt  +8 -0" },
+            ],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.width = 80u64
+        ui.height = 8u64
+        ui.forge_name = "gh"
+        ui.origin = "https://github.com/org/repo"
+        let lines: Vec<VLine> = build_lines(ui)
+
+        ui.scroll = 3u64
+        let g: terminal.Grid = terminal.new_grid(80u64, 8u64)
+        paint(mut g, ui, lines.view_of())
+        assert grid_row_text(g, 1u64).starts_with(" forge: gh") && !grid_row_text(g, 1u64).contains("a.txt")
+        assert grid_row_text(g, 2u64).contains("a.txt")
+        assert grid_row_text(g, 3u64).contains("+ a2")
+
+        // Once the real FileHeader is at the top, it is not duplicated by a sticky row.
+        ui.scroll = 9u64
+        let g2: terminal.Grid = terminal.new_grid(80u64, 8u64)
+        paint(mut g2, ui, lines.view_of())
+        assert grid_row_text(g2, 2u64).contains("b.txt")
+        assert grid_row_text(g2, 3u64).contains("+ b0")
+
+        // Inside b.txt with its header scrolled off, the sticky row pins b.txt to the top.
+        ui.scroll = 12u64
+        let g3: terminal.Grid = terminal.new_grid(80u64, 8u64)
+        paint(mut g3, ui, lines.view_of())
+        assert grid_row_text(g3, 2u64).contains("b.txt") && !grid_row_text(g3, 2u64).contains("a.txt")
+        assert grid_row_text(g3, 3u64).contains("+ b2")
+
+        // Cursor tracking accounts for the sticky row so the last diff line stays visible.
+        ui.scroll = 3u64
+        ui.cursor = 7u64
+        fit_scroll(mut ui, lines.view_of())
+        assert ui.scroll == 4u64
+        let g4: terminal.Grid = terminal.new_grid(80u64, 8u64)
+        paint(mut g4, ui, lines.view_of())
+        assert grid_row_text(g4, 6u64).contains("+ a6")
+    }
+}
+
 test "command palette opens grammar catalog with current file language first" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let rows: Vec<Row> = [

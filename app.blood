@@ -145,7 +145,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, Forge, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm }
 
 pub struct PickerItem { pub label: str, pub value: str, pub detail: str = "" }
 
@@ -267,6 +267,8 @@ pub struct Ui {
     pub state_present: bool = false,
     /// Command ids most recently run from the command palette (newest first).
     pub recent_commands: Vec<str> = [],
+    /// Remaining command-chain steps deferred until an opened picker closes.
+    pub after_picker: Vec<str> = [],
 }
 
 pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: GrammarSettings = GrammarSettings {}, defer_auto: bool = false) -> Ui needs { std.sys.Fs, std.sys.Env, std.sys.Process, TsPluginSys } {
@@ -1248,7 +1250,7 @@ fn follow_cursor(mut ui: Ui, lines: [VLine]) {
             (cur, cur)
         },
     }
-    let h: u64 = visible_rows(ui)
+    let h: u64 = diff_viewport_rows(ui, lines)
     if lo < ui.scroll { ui.scroll = lo }
     if hi >= ui.scroll + h { ui.scroll = hi + 1u64 - h }
     let total: u64 = lines.len()
@@ -2735,7 +2737,7 @@ fn confirm_reanchor(mut ui: Ui) needs { std.sys.Fs } {
 fn reanchor_allows(id: str) -> bool {
     id == "move_down" || id == "move_up" || id == "page_down" || id == "page_up"
         || id == "top" || id == "bottom" || id == "prev_file" || id == "next_file"
-        || id == "prev_hunk" || id == "next_hunk" || id == "center" || id == "toggle_range"
+        || id == "prev_hunk" || id == "next_hunk" || id == "file_picker" || id == "center" || id == "toggle_range"
         || id == "edit_draft" || id == "reanchor_stale" || id == "cancel"
         || id == "help" || id == "quit"
 }
@@ -4132,6 +4134,31 @@ fn handle_submit_widget(mut ui: Ui, code: u32, mods: u8, kind: u8) {
     }
 }
 
+fn open_file_picker(mut ui: Ui) {
+    if ui.review.files.len() == 0u64 {
+        set_status(mut ui, "no files")
+        return
+    }
+    let cur: u64 = current_file_index(ui) ?? NO_ROW
+    let items: Vec<PickerItem> = []
+    for fi in 0..ui.review.files.len() {
+        let fp = ui.review.files[fi]
+        let label: str = if fp.header_text.len() > 0u64 { fp.header_text.clone() } else { fp.path.clone() }
+        if file_reviewed(fp) { label = "✓ ${label}" }
+        if fi == cur { label = "${label}  (current)" }
+        items.push(PickerItem { label, value: fp.path.clone() })
+    }
+    open_picker(mut ui, PickKind.FilePicker, "Files", items, ScopeMode.Uncommitted, "")
+}
+
+fn file_header_row_for(ui: Ui, fi: u64) -> Option<u64> {
+    for r in 0..ui.review.rows.len() {
+        let row = ui.review.rows[r]
+        if row.file_index == fi && row.kind is RowKind.FileHeader { return .Some(r) }
+    }
+    .None
+}
+
 fn open_scope_picker(mut ui: Ui) {
     let items: Vec<PickerItem> = []
     for kv in SCOPE_LABELS {
@@ -4232,6 +4259,28 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
         },
         PickKind.Help => {
             ui.picker = .None
+            return Outcome.Stay
+        },
+        PickKind.FilePicker => {
+            ui.picker = .None
+            match file_index(ui.review, value.clone()) {
+                .Some(fi) => match file_header_row_for(ui, fi) {
+                    .Some(row) => {
+                        ui.visual = .None
+                        ui.pending_keys.clear()
+                        ui.pending_clear = false
+                        ui.cursor = row
+                        ui.cursor_comment = .None
+                        if ui.reanchor is .Some(_) {
+                            set_status(mut ui, "re-anchor in progress — Enter confirms, Esc cancels")
+                        } else {
+                            set_status(mut ui, "jumped to ${ui.review.files[fi].path.clone()}")
+                        }
+                    },
+                    .None => set_status(mut ui, "file not in diff"),
+                },
+                .None => set_status(mut ui, "file not in diff"),
+            }
             return Outcome.Stay
         },
         PickKind.Forge => {
@@ -4338,8 +4387,24 @@ fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { s
     let action = edit_key(mut p.query, mut ui.kill_ring, code, mods, kind)
     let changed: bool = p.query.rev() != before
     match action {
-        .Cancel => { ui.picker = .None; Outcome.Stay },
-        .Submit => { ui.picker = .Some(p); choose_picker(mut ui) },
+        .Cancel => {
+            ui.picker = .None
+            ui.after_picker.clear()
+            Outcome.Stay
+        },
+        .Submit => {
+            ui.picker = .Some(p)
+            let out: Outcome = choose_picker(mut ui)
+            if out is Outcome.Quit { return Outcome.Quit }
+            if ui.picker is .None {
+                let after: Vec<str> = move ui.after_picker
+                ui.after_picker = []
+                for c in after {
+                    if run_command(mut ui, c) is Outcome.Quit { return Outcome.Quit }
+                }
+            }
+            Outcome.Stay
+        },
         _ => {
             ui.picker = .Some(p)
             if changed { refilter(mut ui) }
@@ -4541,7 +4606,7 @@ fn center_on_selection(mut ui: Ui) {
     let lines: Vec<VLine> = build_lines(ui)
     if lines.len() == 0u64 { return }
     let cur: u64 = line_of_selection(lines.view_of(), ui)
-    let h: u64 = visible_rows(ui)
+    let h: u64 = diff_viewport_rows(ui, lines.view_of())
     if lines.len() <= h {
         ui.scroll = 0u64
         return
@@ -4822,6 +4887,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         },
         "prev_file" => jump_file(mut ui, false),
         "next_file" => jump_file(mut ui, true),
+        "file_picker" => open_file_picker(mut ui),
         "prev_hunk" => jump_hunk(mut ui, false),
         "next_hunk" => jump_hunk(mut ui, true),
         "expand_hunk" => expand_hunk_command(mut ui, HUNK_EXPAND_STEP),
@@ -4931,8 +4997,20 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
 
 fn run_binding(mut ui: Ui, idx: u64) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let to_run: Vec<str> = ui.keymap[idx].commands.clone()
-    for c in to_run {
-        if run_command(mut ui, c) is Outcome.Quit { return Outcome.Quit }
+    let i = 0u64
+    while i < to_run.len() {
+        if run_command(mut ui, to_run[i].clone()) is Outcome.Quit { return Outcome.Quit }
+        if ui.picker is .Some(_) {
+            let rest: Vec<str> = []
+            let j = i + 1u64
+            while j < to_run.len() {
+                rest.push(to_run[j].clone())
+                j += 1u64
+            }
+            ui.after_picker = rest
+            return Outcome.Stay
+        }
+        i += 1u64
     }
     Outcome.Stay
 }
@@ -5223,6 +5301,7 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
         PickKind.Command => " type to filter · ↑↓ move · Enter run · Esc close ",
         PickKind.Keybinds => " ↑↓ scroll · Esc close ",
         PickKind.Help => " type to filter · ↑↓ scroll · Esc close ",
+        PickKind.FilePicker => " type to filter · ↑↓ move · Enter jump · Esc cancel ",
         _ => " ↑↓ move · Enter pick · Esc cancel ",
     }
     paint_float_window(mut g, win, p.title.clone(), hint, pal)
@@ -5659,6 +5738,60 @@ fn context_footer(ui: Ui, width: u64) -> str {
     fit_hint_line(parts.view_of(), suffix, width)
 }
 
+fn sticky_line_file_index(ui: Ui, ln: VLine) -> Option<u64> {
+    if ln.row != NO_ROW && ln.row < ui.review.rows.len() {
+        let fi: u64 = ui.review.rows[ln.row].file_index
+        if fi < ui.review.files.len() { return .Some(fi) }
+    }
+    if ln.comment != NO_ROW && ln.comment < ui.state.comments.len()
+        && ln.comment < ui.comment_rows.len() && ui.comment_rows[ln.comment] != NO_ROW {
+        return file_index(ui.review, ui.state.comments[ln.comment].file.clone())
+    }
+    .None
+}
+
+/// File header text for the file occupying the top of the viewport when its own
+/// FileHeader line has scrolled above the visible body.
+fn sticky_file_text(ui: Ui, lines: [VLine]) -> str {
+    let total: u64 = lines.len()
+    if total == 0u64 || ui.scroll >= total || visible_rows(ui) <= 1u64 { return "".clone() }
+    let start: u64 = ui.scroll
+    let end_raw: u64 = start + visible_rows(ui)
+    let end: u64 = if end_raw > total { total } else { end_raw }
+    let fi_opt: Option<u64> = match sticky_line_file_index(ui, lines[start]) {
+        .Some(fi) => .Some(fi),
+        .None => {
+            let found: Option<u64> = .None
+            for i in start..end {
+                match sticky_line_file_index(ui, lines[i]) {
+                    .Some(fi) => { found = .Some(fi); break },
+                    .None => (),
+                }
+            }
+            found
+        },
+    }
+    let .Some(fi) = fi_opt else { return "".clone() }
+    if fi >= ui.review.files.len() { return "".clone() }
+    if file_header_row_for(ui, fi) is .None { return "".clone() }
+    for i in start..end {
+        let ln = lines[i]
+        if ln.row != NO_ROW && ln.row < ui.review.rows.len() {
+            let r = ui.review.rows[ln.row]
+            if r.file_index == fi && r.kind is RowKind.FileHeader { return "".clone() }
+        }
+    }
+    let fp = ui.review.files[fi]
+    let base: str = if fp.header_text.len() > 0u64 { fp.header_text.clone() } else { fp.path.clone() }
+    let marked: str = if file_reviewed(fp) { "✓ ${base}" } else { base }
+    if fp.collapsed { "▸ ${marked}" } else { "▾ ${marked}" }
+}
+
+fn diff_viewport_rows(ui: Ui, lines: [VLine]) -> u64 {
+    let full: u64 = visible_rows(ui)
+    if full > 1u64 && sticky_file_text(ui, lines).len() > 0u64 { full - 1u64 } else { full }
+}
+
 pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     terminal.clear(mut g)
     let w: u64 = g.cols
@@ -5700,8 +5833,17 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let body_x: u64 = if sw > 0u64 { sw + 1u64 } else { 0u64 }
     let body_w: u64 = if w > body_x { w - body_x } else { 0u64 }
     if sw > 0u64 { paint_sidebar(mut g, ui, body_top, body_h, pal, dim) }
+    let sticky: str = sticky_file_text(ui, lines)
+    let sticky_h: u64 = if sticky.len() > 0u64 && body_h > 1u64 {
+        let s_text: str = std.text.escape_term_hazards(sticky)
+        let s_style: terminal.Style = if dim { muted_style(pal) } else { style_class(pal, VClass.File) }
+        let _ = terminal.put_str_clipped(mut g, body_x, body_top, body_w, s_text, s_style)
+        1u64
+    } else {
+        0u64
+    }
     let i: u64 = ui.scroll
-    let y: u64 = 0u64
+    let y: u64 = sticky_h
     while y < body_h && i < lines.len() {
         let ln = lines[i]
         let y_abs: u64 = body_top + y

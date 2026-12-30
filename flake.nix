@@ -149,6 +149,8 @@
               pkgs.git
               pkgs.curl
               pkgs.cacert
+              pkgs.python3
+              pkgs.tmux
             ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
               pkgs.clang
