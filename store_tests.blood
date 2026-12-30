@@ -187,3 +187,35 @@ test "pending submission retirement and session filtering" {
         assert immutable.comments.len() == 1u64
     }
 }
+
+
+test "review progress persists per branch/session and corrupt files fall back empty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-progress")?
+        defer t.close_quiet()
+        let git_dir: str = t.path()
+        let pr_session = "pr:7:feat:main"
+        let initial = load_progress_key(git_dir, "feature/x", pr_session)
+        assert initial.hunk_reviews.len() == 0u64 && initial.file_reviews.len() == 0u64
+        let progress = ProgressData {
+            hunk_reviews: [HunkReview { key: "hunk-key".clone(), path: "src/a.ts".clone() }],
+            file_reviews: [FileReview { key: "file-key".clone(), path: "bin/blob".clone() }],
+        }
+        let ok: bool = try { save_progress_key(git_dir, "feature/x", pr_session, progress.clone())?; true } catch { _ => false }
+        assert ok
+        let back = load_progress_key(git_dir, "feature/x", pr_session)
+        assert back.hunk_reviews.len() == 1u64 && back.hunk_reviews[0].key == "hunk-key"
+        assert back.file_reviews.len() == 1u64 && back.file_reviews[0].path == "bin/blob"
+        // Different branch/session resolves to a distinct file and stays empty.
+        let other = load_progress_key(git_dir, "feature/x", "uncommitted")
+        assert other.hunk_reviews.len() == 0u64 && other.file_reviews.len() == 0u64
+        let other_branch = load_progress_key(git_dir, "main", pr_session)
+        assert other_branch.hunk_reviews.len() == 0u64
+        // Still intact after reading other scopes.
+        assert load_progress_key(git_dir, "feature/x", pr_session).hunk_reviews.len() == 1u64
+        // Corrupt progress files fall back to empty instead of failing the TUI.
+        std.sys.write_text(progress_path_key(git_dir, "feature/x", pr_session), "{bad")?
+        let corrupt = load_progress_key(git_dir, "feature/x", pr_session)
+        assert corrupt.hunk_reviews.len() == 0u64 && corrupt.file_reviews.len() == 0u64
+    }
+}

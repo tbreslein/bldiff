@@ -69,6 +69,8 @@ pub struct DiffHunk {
     /// Extra visible equal lines requested beyond baseline context on each side.
     pub expand_above: u64 = 0u64
     pub expand_below: u64 = 0u64
+    /// Human review mark, keyed by the same content key as hunk expansion across reloads.
+    pub reviewed: bool = false
 }
 
 @derive(std.Show)
@@ -84,6 +86,11 @@ pub struct FilePatch {
     pub old_lines: Vec<str> = []
     pub new_lines: Vec<str> = []
     pub binary: bool = false
+    /// Staged/unstaged participation in the worktree review (sidebar badges).
+    pub staged: bool = false
+    pub unstaged: bool = false
+    /// Explicit review mark for files with no hunks (binary diffs); hunk files derive it.
+    pub reviewed: bool = false
 }
 
 pub struct Review {
@@ -248,7 +255,7 @@ pub struct Assembler {
 pub fn Assembler.new() -> Assembler { Assembler { files: [], contexts: [] } }
 
 /// Adds one changed file. Unchanged files (no hunks) are skipped.
-pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u8], new_data: [u8]) {
+pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u8], new_data: [u8], staged: bool = false, unstaged: bool = false) {
     let fi: u64 = a.files.len()
     let BuiltPatch { rows: _, added, deleted, binary, changed, old_lines, new_lines, hunks } = diff_file(old_data, new_data, fi, 3u64)
     if !changed { return }
@@ -268,6 +275,8 @@ pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u
         old_lines,
         new_lines,
         binary,
+        staged,
+        unstaged,
     })
 }
 
@@ -701,6 +710,164 @@ pub fn apply_hunk_expansions(mut rv: Review, records: [HunkExpansion]) {
     let _ = apply_hunk_expansions_retain(mut rv, records)
 }
 
+/// A hunk's reviewed mark, stored by the same content key as its expansion request so
+/// unchanged hunks keep both across reloads and edited hunks reset both.
+@derive(std.Json, std.Eq, std.Show)
+pub struct HunkReview {
+    pub key: str = ""
+    pub path: str = ""
+}
+
+/// Explicit reviewed mark for a zero-hunk (binary) file, keyed by path + header summary.
+@derive(std.Json, std.Eq, std.Show)
+pub struct FileReview {
+    pub key: str = ""
+    pub path: str = ""
+}
+
+/// A file is reviewed when every hunk is marked, or (for a binary/no-hunk file) its explicit
+/// file mark is set.
+pub fn file_reviewed(fp: FilePatch) -> bool {
+    if fp.hunks.len() == 0u64 { return fp.reviewed }
+    for h in fp.hunks {
+        if !h.reviewed { return false }
+    }
+    true
+}
+
+/// `(reviewed_hunks, total_hunks)` for the sidebar; a zero-hunk file reports (1, 1) once
+/// explicitly reviewed and (0, 0) before that.
+pub fn file_review_counts(fp: FilePatch) -> (u64, u64) {
+    let total: u64 = fp.hunks.len()
+    if total == 0u64 {
+        if fp.reviewed { return (1u64, 1u64) }
+        return (0u64, 0u64)
+    }
+    let done: u64 = 0u64
+    for h in fp.hunks {
+        if h.reviewed { done += 1u64 }
+    }
+    (done, total)
+}
+
+pub fn mark_hunk_reviewed(mut rv: Review, file_idx: u64, hunk_idx: u64, reviewed: bool) -> bool {
+    if file_idx >= rv.files.len() { return false }
+    if hunk_idx >= rv.files[file_idx].hunks.len() { return false }
+    if rv.files[file_idx].hunks[hunk_idx].reviewed == reviewed { return false }
+    rv.files[file_idx].hunks[hunk_idx].reviewed = reviewed
+    true
+}
+
+/// Marks every hunk in a file reviewed/unreviewed wholesale; files without hunks use the
+/// explicit file mark. Returns whether anything changed.
+pub fn mark_file_reviewed(mut rv: Review, file_idx: u64, reviewed: bool) -> bool {
+    if file_idx >= rv.files.len() { return false }
+    if rv.files[file_idx].hunks.len() == 0u64 {
+        if rv.files[file_idx].reviewed == reviewed { return false }
+        rv.files[file_idx].reviewed = reviewed
+        return true
+    }
+    let changed: bool = false
+    for hi in 0..rv.files[file_idx].hunks.len() {
+        if rv.files[file_idx].hunks[hi].reviewed != reviewed {
+            rv.files[file_idx].hunks[hi].reviewed = reviewed
+            changed = true
+        }
+    }
+    changed
+}
+
+pub fn capture_hunk_reviews(rv: Review) -> Vec<HunkReview> {
+    let out: Vec<HunkReview> = []
+    for fi in 0..rv.files.len() {
+        let fp = rv.files[fi]
+        let any: bool = false
+        for h in fp.hunks {
+            if h.reviewed { any = true; break }
+        }
+        if !any { continue }
+        let have_cache: bool = fp.hunk_keys.len() == fp.hunks.len() && fp.hunks.len() > 0u64
+        let keys: Vec<str> = if have_cache { [] } else { file_hunk_keys(fp) }
+        for i in 0..fp.hunks.len() {
+            if !fp.hunks[i].reviewed { continue }
+            let key: str = if have_cache { fp.hunk_keys[i].clone() } else { keys[i].clone() }
+            out.push(HunkReview { key, path: fp.path.clone() })
+        }
+    }
+    out
+}
+
+/// Re-applies hunk reviewed marks by content key; unmatched/edited hunks stay unreviewed and
+/// departed records are dropped from the returned list.
+pub fn apply_hunk_reviews_retain(mut rv: Review, records: [HunkReview]) -> Vec<HunkReview> {
+    let kept: Vec<HunkReview> = []
+    if records.len() == 0u64 { return kept }
+    let by_key: Map<str, bool> = Map.new<str, bool>()
+    let paths: Map<str, bool> = Map.new<str, bool>()
+    for r in records {
+        by_key.insert(r.key.clone(), true)
+        paths.insert(r.path.clone(), true)
+    }
+    for fi in 0..rv.files.len() {
+        let path: str = rv.files[fi].path.clone()
+        if !paths.contains_str(path.clone()) { continue }
+        let hn: u64 = rv.files[fi].hunks.len()
+        if hn == 0u64 { continue }
+        let have_cache: bool = rv.files[fi].hunk_keys.len() == hn
+        let keys: Vec<str> = if have_cache { [] } else { file_hunk_keys(rv.files[fi]) }
+        for hi in 0..hn {
+            let key: str = if have_cache { rv.files[fi].hunk_keys[hi].clone() } else { keys[hi].clone() }
+            if by_key.contains_str(key.clone()) {
+                rv.files[fi].hunks[hi].reviewed = true
+                kept.push(HunkReview { key, path: path.clone() })
+            }
+        }
+    }
+    kept
+}
+
+pub fn apply_hunk_reviews(mut rv: Review, records: [HunkReview]) {
+    let _ = apply_hunk_reviews_retain(mut rv, records)
+}
+
+/// shortcut: binary file identity is path + header (no content snapshot), so editing binary
+/// bytes keeps its reviewed mark; upgrade if binary snapshots are retained on FilePatch.
+fn file_review_key(fp: FilePatch) -> str {
+    "${fp.path.len()}:${fp.path}${fp.header_text}"
+}
+
+pub fn capture_file_reviews(rv: Review) -> Vec<FileReview> {
+    let out: Vec<FileReview> = []
+    for fi in 0..rv.files.len() {
+        let fp = rv.files[fi]
+        if fp.hunks.len() == 0u64 && fp.reviewed {
+            out.push(FileReview { key: file_review_key(fp), path: fp.path.clone() })
+        }
+    }
+    out
+}
+
+pub fn apply_file_reviews_retain(mut rv: Review, records: [FileReview]) -> Vec<FileReview> {
+    let kept: Vec<FileReview> = []
+    if records.len() == 0u64 { return kept }
+    let by_key: Map<str, bool> = Map.new<str, bool>()
+    for r in records { by_key.insert(r.key.clone(), true) }
+    for fi in 0..rv.files.len() {
+        if rv.files[fi].hunks.len() != 0u64 { continue }
+        let key: str = file_review_key(rv.files[fi])
+        let path: str = rv.files[fi].path.clone()
+        if by_key.contains_str(key.clone()) {
+            rv.files[fi].reviewed = true
+            kept.push(FileReview { key, path: path.clone() })
+        }
+    }
+    kept
+}
+
+pub fn apply_file_reviews(mut rv: Review, records: [FileReview]) {
+    let _ = apply_file_reviews_retain(mut rv, records)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Git loading
 // ---------------------------------------------------------------------------------------------
@@ -905,7 +1072,7 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             for fd in fds {
                 let old = blob_or_empty(mut store, fd.old_oid)?
                 let new = blob_or_empty(mut store, fd.new_oid)?
-                a.add_file(fd.path.clone(), delta_word(fd.kind), old, new)
+                a.add_file(fd.path.clone(), delta_word(fd.kind), old, new, true, false)
             }
             head_opt
         },
@@ -915,13 +1082,13 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
             for fd in fds {
                 let old = blob_or_empty(mut store, fd.old_oid)?
                 let new = worktree_bytes(root, fd.path)?
-                a.add_file(fd.path.clone(), delta_word(fd.kind), old, new)
+                a.add_file(fd.path.clone(), delta_word(fd.kind), old, new, false, true)
             }
             let entries = git.status.status(repo, git.status.Options.default())?
             for e in entries {
                 if e.index is .Unchanged && e.worktree is .Untracked {
                     let new = worktree_bytes(root, e.path)?
-                    a.add_file(e.path.clone(), "untracked", [], new)
+                    a.add_file(e.path.clone(), "untracked", [], new, false, true)
                 }
             }
             head_opt
@@ -942,7 +1109,10 @@ pub fn load_review_with(root: str, scope: Scope, use_tree_sitter: bool) -> Revie
                 } else {
                     "modified"
                 }
-                a.add_file(e.path.clone(), st, old, new)
+                let conflict: bool = !(e.conflict is git.status.ConflictState.None);
+                let staged: bool = conflict || !(e.index is git.status.IndexState.Unchanged);
+                let unstaged: bool = conflict || !(e.worktree is git.status.WorktreeState.Unchanged);
+                a.add_file(e.path.clone(), st, old, new, staged, unstaged)
             }
             head_opt
         },

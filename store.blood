@@ -35,6 +35,32 @@ pub fn sessions_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "ses
 pub fn views_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "views") }
 pub fn submissions_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "submissions") }
 pub fn consumers_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "consumers") }
+pub fn progress_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "progress") }
+
+/// Per-branch/session review-progress state (hunk/file reviewed marks).
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProgressData {
+    @std.Json(omit_empty: true)
+    pub hunk_reviews: Vec<HunkReview> = [],
+    @std.Json(omit_empty: true)
+    pub file_reviews: Vec<FileReview> = [],
+}
+
+pub fn default_progress() -> ProgressData { ProgressData { hunk_reviews: [], file_reviews: [] } }
+
+pub fn progress_path_key(git_dir: str, branch: str, session: str) -> str {
+    std.path.join(std.path.join(progress_dir(git_dir), branch_key(branch)), "${branch_key(session)}.json")
+}
+
+pub fn load_progress_key(git_dir: str, branch: str, session: str) -> ProgressData needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(progress_path_key(git_dir, branch, session))? } catch { _ => return default_progress() }
+    let progress: ProgressData = try { std.json.decode<ProgressData>(text)? } catch { _ => return default_progress() }
+    progress
+}
+
+pub fn save_progress_key(git_dir: str, branch: str, session: str, progress: ProgressData) needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_file_atomic(progress_path_key(git_dir, branch, session), std.json.encode(progress))?
+}
 
 /// Default uncommitted scope state stays at the legacy branch path; other scopes and PRs
 /// live in per-session files under `sessions/<branch>/`.

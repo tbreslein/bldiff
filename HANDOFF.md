@@ -1,4 +1,4 @@
-# bldiff handoff — hunk expansion follow-ups implemented
+# bldiff handoff — review-progress sidebar implemented
 
 You are picking up **bldiff** ("Blood Line Diff"), a terminal diff reviewer for
 agentic coding loops, written in [Blood](https://github.com/anomalyco/blood)
@@ -9,9 +9,10 @@ grammar jobs, manual stale-draft re-anchoring, semantic anchors, scoped/PR
 sessions restored across restarts, the master-stack forge submit widget with
 background preflight/posting, forge/origin header indicator + `Switch forge`,
 only-PR-comment forge posting, persisted PR discussions with replies + sync
-controls (`Y`, auto-sync, `[forge] sync_interval`), and hunk expansion / fold
+controls (`Y`, auto-sync, `[forge] sync_interval`), hunk expansion / fold
 markers / scoped visual ranges with persistent reload state and hidden fold
-markers by default. Local commits are not pushed; tag `v0.2.1` predates this
+markers by default, and the review-progress sidebar with content-keyed hunk
+review marks. Local commits are not pushed; tag `v0.2.1` predates this
 work; `package.blood` version is still `0.2.1`.
 
 Read `README.org` first, then `DESIGN.org` — especially §4 (comment anchors:
@@ -19,7 +20,51 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Most recent completed work — relocation guard test + hunk expansion follow-ups
+## Most recent completed work — review-progress sidebar
+
+- `repo.blood`: `DiffHunk.reviewed`, `FilePatch.staged`/`unstaged`/`reviewed`,
+  `HunkReview`/`FileReview` records plus `file_reviewed`,
+  `file_review_counts`, `mark_hunk_reviewed`, `mark_file_reviewed`,
+  `capture_hunk_reviews`/`apply_hunk_reviews_retain` and
+  `capture_file_reviews`/`apply_file_reviews_retain`. Hunk marks share the
+  existing content-based `FilePatch.hunk_keys` identity with expansion
+  requests (path + changed Add/Del rows + duplicate ordinal). Progress
+  persists per branch/session in `.git/bldiff/progress/<branch>/<session>.json`
+  (`ProgressData` in `store.blood`; loaded/pruned during `reload`, saved on
+  every mark; corrupt/missing files fall back empty). `load_review_with`
+  fills staged/unstaged flags from git status (Uncommitted scope records both
+  flags, including files with staged+unstaged edits; Staged/Unstaged scopes
+  mark their side; untracked counts unstaged; conflicts count both).
+- `app.blood`: `Ui.sidebar_open` (default true), `Ui.hunk_reviews`,
+  `Ui.file_reviews`; reload loads persisted progress (falling back to
+  in-memory marks), reapplies surviving hunk/file records by content key and
+  prunes edited records from disk; scope switches load the target session's
+  marks and clear-all removes them. `sidebar_width`/
+  `diff_pane_width` reserve a left pane (22–30 cells, hidden below 48 columns
+  or when collapsed), `sidebar_rows` builds the progress title + directory/file
+  tree (single-child dir chains collapsed, long names front/end-elided) with
+  two-line file rows (basename; indented `○`/`◐`/`✓` + `done/total` +
+  staged/unstaged badge, compressed to `S`/`U`/`S+U` when narrow),
+  `paint_sidebar` colors files and folders regular fg / yellow (`comment`) /
+  green (`add`) for unreviewed/partial/reviewed, paints with escaping and
+  scrolls to keep the current file's two lines visible, and `build_lines`
+  uses the narrower pane width and prefixes reviewed file/hunk headers with
+  `✓`. Commands:
+  `toggle_sidebar` (`b`), `mark_reviewed` (`m`: hunk toggle + advance to next
+  unreviewed; file-header wholesale toggle), `next_unreviewed` (`u`) /
+  `prev_unreviewed` (`U`); visual
+  ranges refuse marking; zero-hunk/binary files use explicit file marks.
+- `keys.blood` + `example-config/bldiff.toml`: registered the three commands
+  and default keys `b`/`m`/`u`/`U`; example config mirrors them.
+- README/DESIGN updated; tests now 157 pass (added model/UI/Grid/reload tests,
+  plus staged/unstaged flags and clear-all review reset). Cover sheet:
+  `HunkReview` keys match `HunkExpansion` keys across shifted reloads; edited
+  hunk drops both and prunes disk; marks restore on a fresh TUI instance;
+  auto file review and wholesale file toggle; range refusal; sidebar
+  render/escape/toggle/narrow hide; scope switch loads target session;
+  progress JSON roundtrip/corrupt fallback.
+
+## Earlier completed work — relocation guard test + hunk expansion follow-ups
 
 - Quote relocation: added visible multi-line regression coverage for the
   `quote[0] == last` / `end_line == start_line` (span 0) and positive-span
@@ -46,22 +91,18 @@ discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 
 ## Next steps
 
-1. **Interactive smoke pass** of the hunk-expansion follow-ups in a real
-   terminal (tests are headless/Grid-based; no pty host test exists):
-   confirm fold markers are hidden by default and `[ui] show_fold_markers =
-   true` restores them; `+`/`-`/`O` work with markers hidden; `r` reload keeps
-   expansion for unchanged hunk content across line shifts, resets an edited
-   hunk and clears on scope switch/clear-all; newly added hunks start
-   collapsed; folded-line comments stay anchored through collapse/re-expand;
+1. **Interactive smoke pass** in a real terminal (tests are headless/
+   Grid-based; no pty host test exists): confirm fold markers hidden by
+   default and `[ui] show_fold_markers = true` restores them; `+`/`-`/`O`
+   and `m`/`u`/`U`/`b` work with markers hidden; sidebar staged/unstaged badges,
+   progress, marking/advancing, file wholesale toggle, resize/narrow hide,
+   and review mark + expansion persistence across `r` reloads; edited hunks
+   reset; scope switch/clear-all clears; folded-line comments stay anchored;
    range/search/cursor navigation remains sound.
-2. **Next substantial feature — review-progress sidebar** (DESIGN §13):
-   collapsible sidebar tracking staged and unstaged files; human can mark
-   hunks and files reviewed; marking all hunks of a file auto-marks the file;
-   files can also be marked reviewed wholesale. Include tying hunk expansion
-   into review-progress marks here (per-hunk state and expansion share hunk
-   identity).
+2. Remaining backlog below (skill wording, forge refinements, grammar
+   follow-ups, file picker/collapsible files/hunks/sticky header/LSP).
 
-The remaining backlog below is still open after those.
+The remaining backlog below is still open.
 
 ## Current state
 

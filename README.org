@@ -35,6 +35,17 @@ Works today:
   Semantic anchors use optional tree-sitter grammar plugins when installed
   and fall back to a built-in structural scanner otherwise. Untrusted diff and
   PR text is sanitized for terminal control/BiDi hazards before painting.
+- Review-progress sidebar: a collapsible left sidebar (=b= toggles) lists the
+  review files in diff order with staged/unstaged badges, per-file hunk
+  progress, and reviewed marks. =m= marks the current hunk reviewed and
+  advances to the next unreviewed hunk (or unmarks a reviewed one); =m= on a
+  file header marks/unmarks the whole file wholesale; =u= / =U= jump to the
+  next / previous unreviewed hunk (wrapping). Marking every hunk of a file marks the file reviewed
+  automatically. Hunk marks share the content-based hunk identity used by
+  expansion requests, persist per branch/scope session under
+  =.git/bldiff/progress/= and restore on restart, survive =r= reloads across
+  line shifts, and reset when the hunk's changed content changes or on
+  scope/session or clear-all changes.
 - Forge sinks: =bldiff submit [--gh|--glab|--tangled]= and the TUI's =S= /
   =Submit PR comments= commands (plus explicit GitHub/GitLab/Tangled palette
   entries) check CLI auth, remember the chosen forge in
@@ -167,6 +178,9 @@ The loop:
 | =[= then =h= / =]= then =h= | previous / next hunk (change block) |
 | =+= / =-= | expand / collapse the current hunk's hidden context by 10 lines per side |
 | =O= | expand all hidden context in the current file's hunks |
+| =b= | toggle the review-progress sidebar |
+| =m= | mark the current hunk reviewed (advance to next unreviewed) or unmark it; on a file header mark/unmark the whole file |
+| =u= / =U= | jump to the next / previous unreviewed hunk (wraps) |
 | =[= then =t= / =]= then =t= | previous / next thread (comment) |
 | =[= then =d= / =]= then =d= | previous / next draft |
 | =v= | start / cancel range selection within one hunk, then move and press =t=/=a=/=c= |
@@ -218,6 +232,29 @@ hides the selected row moves the cursor to that hunk's header; reload never
 leaves the cursor on a fold marker. A comment placed on expanded context stays
 anchored when that context collapses (relocating to the nearest visible line)
 and returns to its exact line when you expand again.
+
+The review-progress sidebar sits on the left of the diff body (hidden
+automatically on narrow terminals below 48 columns). Its title shows reviewed
+files out of all files, followed by a tree of directory rows (single-child
+chains collapsed into one =src/diffler/= row) and two-line file rows: the
+basename on the first line, then an indented review-state line with a marker
+(=○= unreviewed, =◐= some hunks reviewed, =✓= reviewed), =reviewed/total= hunk
+progress when the file has hunks, and a =staged= / =unstaged= /
+=staged+unstaged= badge (compressed to =S= / =U= / =S+U= when the sidebar is
+narrow). Unstaged-only and untracked changes count as unstaged; binary files
+use an explicit whole-file mark. Long individual names end-elide with =…= and
+long directory chains front-elide to keep the trailing component. Directory
+rows aggregate their descendants' state and use the same colors as files:
+regular foreground when unreviewed, yellow (=comment= palette) when partially
+reviewed, and green (=add= palette) when fully reviewed. The cursor's current
+file is highlighted across both lines and the list scrolls to keep it
+visible. While a visual range is active, =m= refuses with a status message
+until the range is finished. The sidebar is a progress view only; the diff
+remains navigable with the existing file/hunk keys. Review marks are
+persisted per branch and scope/PR session (the same session keys as comments)
+in =.git/bldiff/progress/<branch>/<session>.json=; restarting bldiff or
+switching back to a scope restores its marks, while edited/split/merged hunks
+drop off on reload.
 
 All navigation wraps at the ends (files, hunks, threads/discussions, drafts,
 search matches). Local stale comments (whose quoted line disappeared on

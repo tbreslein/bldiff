@@ -517,6 +517,32 @@ there is no =XDG_RUNTIME_DIR= (macOS).
   (opencode prompt box), the selected border is =#d4be98= (=fg=), the
   general-comment border is =#d8a657= (yellow), and the cursor line
   background is =#3c3836= (a brighter cursorline).
+- *Review-progress sidebar*: a collapsible left pane (=b= toggles; hidden on
+  narrow terminals) shows a =Review reviewed/total= title and a tree in diff
+  order: directory rows (=▾ name/=; single-child directory chains collapse
+  into one =src/diffler/= row; long chains front-elide with =…=) aggregate
+  their descendants, and each file takes two lines — basename first, then an
+  indented review-state line with =○= unreviewed / =◐= partially reviewed /
+  =✓= reviewed, hunk progress (=done/total=), and a staged/unstaged badge
+  (=staged=/=unstaged=/=staged+unstaged= when it fits, else =S=/=U=/=S+U=;
+  unstaged/untracked count as unstaged; a file with both edits shows both).
+  Files and folders use regular foreground when unreviewed, yellow
+  (=Palette.comment=) when partially reviewed, and green (=Palette.add=) when
+  fully reviewed. =m= marks the current hunk reviewed and advances to the
+  next unreviewed hunk, or unmarks a reviewed hunk; =m= on a file header
+  marks/unmarks the whole file wholesale; =u= / =U= jump to the next /
+  previous unreviewed hunk (wrapping). Marking every hunk of a file
+  auto-marks the file; unmarking one hunk drops it back to unreviewed. Hunk
+  marks share the content-based hunk keys used by expansion requests and
+  persist per branch/scope session under
+  =.git/bldiff/progress/<branch>/<session>.json= (restored on
+  startup/scope switch/`=r=`, unchanged hunks survive line shifts, and
+  edited/split/merged hunks are pruned on reload); scope changes load the
+  target session's marks and clear-all removes the tree. Zero-hunk (binary)
+  files use an explicit whole-file mark keyed by file header. Visual ranges
+  refuse marking until finished. The sidebar scrolls to keep the cursor's
+  current file visible and the diff/comment pane shrinks to the remaining
+  width.
 - *PR discussions*: synced root comments and replies live in persisted
   session state (=Comment.remote_replies=/=remote_collapsed=); there is no
   volatile parallel thread model. Discussions whose file/side/line match the
@@ -612,6 +638,9 @@ there is no =XDG_RUNTIME_DIR= (macOS).
 | =j= / =k=, =Ctrl-d= / =Ctrl-u=, =g= / =G= | move (rows, comment boxes, PR discussions) | done |
 | =[= then =f/h/t/d=, =]= then =f/h/t/d= | previous/next file, hunk, thread, draft | done |
 | =z= | center selected line in viewport (selection stays) | done |
+| =b= | toggle the review-progress sidebar | done |
+| =m= on a hunk / file header | mark reviewed and advance (toggle hunk; whole file on header) | done |
+| =u= / =U= | jump to the next / previous unreviewed hunk | done |
 | =v= then =t= / =a= | range comment (todo / ask) | done |
 | =t= | new todo on current line | done |
 | =a= | new ask (agent-local, payload =[question]=) on current line | done |
@@ -879,7 +908,7 @@ Built in Blood 0.0.25 alongside this document.
 
 - *CLI*: =bldiff= (TUI, default scope uncommitted), =bldiff show <path[:line]>=, =bldiff next= (next changed file), =bldiff wait [--json]= (blocks; prints markdown or JSON; advances =consumers/agent= cursor), =bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= (checks auth, resolves/persists forge, prompts review state/comment for GitHub/GitLab unless overridden, posts the next pending submission, advances that forge's cursor), =bldiff clear= (removes the whole =.git/bldiff= state tree, idempotent), =bldiff skill= (prints the agent skill markdown), =bldiff grammar install|update|list|remove|doctor= (optional tree-sitter grammar plugin management).
 - *wait does not need the TUI or the socket*: it reads the submission files directly and polls every 100 ms. The socket only carries =show= / =next= to the running viewer; a missing TUI gives a clear error and exit 1.
-- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =y= copy selection, =+= /= -= expand/collapse hunk context, =O= expand all hunks in file, =t= todo, =a= ask, =c= comment, =Enter= edit draft/toggle discussion, =A= re-anchor stale draft, =x= delete draft, =T= toggle PR discussions, =R= reply, =E= edit own PR comment, =C C= clear scope state, =s= send, =S= submit to PR/MR, =Y= sync PR comments, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =clear_all_state=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
+- *Keymap as built*: normal-mode bindings come from =keys.blood= and are configurable via =[keys]= (defaults: =j/k/Down/Up=, =Ctrl-d/u=, =g/G=, =[= / =]= prefixes f/h/t/d, =z= center, =v= range select, =y= copy selection, =+= /= -= expand/collapse hunk context, =O= expand all hunks in file, =b= toggle review sidebar, =m= mark hunk/file reviewed, =u= / =U= next/previous unreviewed hunk, =t= todo, =a= ask, =c= comment, =Enter= edit draft/toggle discussion, =A= re-anchor stale draft, =x= delete draft, =T= toggle PR discussions, =R= reply, =E= edit own PR comment, =C C= clear scope state, =s= send, =S= submit to PR/MR, =Y= sync PR comments, =r= reload, =d= scope picker, =e= editor, =/= search, =n/N= next/prev match, =?= help, =q/Ctrl-c= quit, =:= command palette; =keybind_list=, =clear_all_state=, =submit_github=, =submit_gitlab=, =submit_tangled=, =install_grammar=, =update_grammar= and =update_all_grammars= are unbound by default). Composer/picker/search: shared readline layer from =input.blood= (including =Ctrl-y= yank, =Alt-y= cycle, =Ctrl-Shift-z= redo), composer =Ctrl-s= or =Enter= saves, =Esc= cancels, =Ctrl-o= opens =$EDITOR= on the body.
 - *Pickers*: =d= opens the floating picker with the eleven scopes; commit rows show short hash, summary, author, relative age; branch rows show locals (current marked) then remote tracking branches; query uses =tui.fuzzy_score=. Commit list walks HEAD plus all branch tips (cap 300). Pickers keep a persistent scroll offset while the cursor moves inside the visible window, and scrollable lists draw a scrollbar thumb on the right border. Picker and submit overlays share =FloatWindow= / =paint_float_window= (full four-sided border, title, bottom hints); every picker (scope, commit, branch, commands, keybinds, grammar install, forge) goes through =open_picker= / =paint_picker=.
 - *Comment boxes and range highlight*: see §8. The cursor selects whole comment boxes as well as diff rows, including stale comments in a bottom section; =Enter=/=x= edit drafts / delete drafts, remove sealed comments from view (retiring unposted submission copies), and delete own synced PR comments on the forge, =A= re-anchors a stale draft to a live row/range, sealed edits are refused while consumed submissions stay immutable, and =C C= clears the active scope/session state (retiring its unposted submissions; other sessions/consumed submissions stay). =s= seals only live drafts and leaves stale drafts unsealed. Long bodies and the composer wrap by terminal cells; =wrap_chunks= also maps the caret to its wrapped line and column, and the viewport follows the composer box/caret on the bottom row; upward ranges place the composer at the bottom row.
 - *Semantic anchors*: =load_review= captures old/new line snapshots and cached definitions per changed file (all extensions; heuristic scanner only for its supported languages); comments capture an optional =SemanticAnchor= on creation/edit, relocation tries the semantic node before quote fallback, and successful relocation refreshes/fills the anchor. Unsupported types, top-level lines, parse failures, renamed/removed symbols, and node-spanning ranges fall back to quote. Schema and dependency scope are in §4 C.
@@ -888,6 +917,7 @@ Built in Blood 0.0.25 alongside this document.
 - *Forge sinks*: =bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= reads/persists =forge=, checks CLI auth, reads the next pending submission for =consumers/gh=, =consumers/glab=, or =consumers/tangled=, prompts review state/comment (GitHub/GitLab, unless =--state= given), and advances only on success. GitHub resolves the current branch's PR with =gh pr view= and posts one review via =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with event/body/inline comments; GitLab creates =glab mr note draft create= comments, publishes them in bulk with =glab mr note draft publish --yes= (message/reviewer-state), and approves when chosen; Tangled resolves the current branch PR via =tangled pull view --template json --no-patch= and posts one combined markdown comment via =tangled comment create=. Only =[comment]= entries are posted; =[todo]=/=[ask]= are filtered with warnings. Comments whose file is not in the PR/MR changed-file list (fetched best-effort via =gh pr view --json files= / =glab api .../diffs=) are dropped with warnings; if only discarded comments remain for a plain comment review, posting is skipped while the cursor still advances. The TUI =S= / submit commands run preflight (=bldiff submit-plan=) and posting (=bldiff submit --state ... [--body]=) as background children with footer spinners; the JSON plan opens the master-stack floating widget (Summary left, Review state radio top right, Review comment composer bottom right; Tab focus Summary -> Review state -> Review comment; Ctrl-s confirmation popup) and then uses =post_prepared_submission=.
 - *PR scopes and discussions*: the scope picker has My pull requests / My pull request reviews / Any pull request; selecting one asks for/persists a forge if needed, lists PRs via each CLI, picks one with the fuzzy picker, and loads a target→source merge-base diff. The chosen scope (and PR metadata) is saved per branch in =views/<branch-key>.json= and restored on startup, including the PR header/status; state is per scope/PR session under =sessions/<branch-key>/<session-key>.json= (default uncommitted remains =branches/<branch-key>.json=), with legacy branch state adopted by the first non-default session before a view exists. Synced PR discussions persist roots + =remote_replies= in session state (no volatile thread list); =Y= syncs (`sync_pr`, also auto after selecting/restoring a PR scope with a configured forge and periodically per =[forge] sync_interval= when idle), =T= toggles the remote discussion layer while local comments stay visible (discussions default visible unless hidden with =T= in this session), =Enter= collapses, =R= replies, =E= edits own last comment, and unanchored discussions live in a bottom =PR discussions= section.
 - *Clipboard and clear-all*: lowercase `y` (`copy_selection`) copies the current diff row or `v` range as raw source lines (no diff prefixes) using `pbcopy`/`wl-copy`/`xclip`/`xsel`, with `$BLDIFF_CLIPBOARD` override; status reports count/errors and range selection clears on success. `Clear all bldiff state` in the palette opens a confirmation picker, removes `.git/bldiff`, resets scope/PR/forge/indicator/comments/discussions/submit-plan/picker/composer/search, bumps `Ui.state_epoch` so stale forge jobs are ignored/aborted, and `check_external_clear` resets the TUI when external `bldiff clear` removes the tree.
+- *Review-progress sidebar*: collapsible left sidebar (=b=) with staged/unstaged badges from =FilePatch.staged=/=unstaged= (loaded from git status in Uncommitted/Unstaged/Staged scopes), per-file hunk progress, and reviewed marks. =m= toggles the current hunk mark and advances to the next unreviewed hunk (or unmarks a reviewed hunk), =m= on a file header toggles all hunks wholesale, =u= / =U= jumps to the next / previous unreviewed hunk. =DiffHunk.reviewed= is persisted on disk per branch/session in =.git/bldiff/progress/<branch>/<session>.json= via =ProgressData= (=HunkReview= records keyed by the same =hunk_keys= content key as =HunkExpansion=; zero-hunk/binary files use =FileReview= keyed by path+header), restored on startup/reload, pruned when edited/split/merged hunks disappear, and removed by clear-all. Sidebar paint uses the shared terminal hazard escaping and scrolls to keep the current file visible; =build_lines= prefixes reviewed file/hunk headers with =✓= and uses the reduced diff-pane width.
 - *Config*: =--config FILE= / =-c FILE= / =--config=FILE= forces a config file (unreadable file exits 2); otherwise repo root =bldiff.toml= → =$XDG_CONFIG_HOME/bldiff/config.toml= → =~/.config/bldiff/config.toml=. =example-config/bldiff.toml= carries the gruvsimple palette (including =discussion=/=discussion_bg=), =[ui]=, =[forge] sync_interval=, =[treesitter]= options, all builtin =[grammars.<name>]= sources, and mirrors every default normal-mode keybind; tests enforce that it lists every key in =color_keys()=, every binding in =default_keybind_specs()=, and every builtin grammar name.
 
 ** Known gaps (not yet done)
@@ -908,12 +938,11 @@ Built in Blood 0.0.25 alongside this document.
 - *Tree-sitter everywhere*: once treesitter integration exists, also use it
   for syntax highlighting and structural movements.
 - *File picker*: a file picker through the same floating =Picker= widget.
-- *Review-progress sidebar*: collapsable; tracks staged and unstaged files;
-  the human can mark hunks and files reviewed. Marking all hunks of a file
-  reviewed marks the file reviewed automatically; a file can also be marked
-  reviewed wholesale without marking every hunk first. Hunk expansion/reviewed
-  mark integration belongs here (moved out of the hunk-expansion follow-ups),
-  designed together with the per-hunk review state.
+- *Review-progress sidebar (done as above)*: collapsible; tracks staged and
+  unstaged files; the human can mark hunks and files reviewed. Marking all
+  hunks of a file reviewed marks the file reviewed automatically; a file can
+  also be marked reviewed wholesale without marking every hunk first. Hunk
+  expansion and reviewed marks share the content-based hunk key.
 - *Diff display beyond patch style*: collapse files and hunks in the view;
   explore display shapes other than a patch-like file listing.
 - *Hunk expansion/folding*: implemented incrementally (`+`/`-`, 10 lines per
@@ -923,9 +952,8 @@ Built in Blood 0.0.25 alongside this document.
   (file + changed Add/Del rows + duplicate ordinal; not indices/line numbers),
   clear on scope change/clear-all, and apply before relocation/rebuild; fold
   markers are hidden in rendering by default behind `[ui] show_fold_markers =
-  false` (true restores them). Review-progress marks per hunk are deferred to
-  the review-progress sidebar design so marks and expansion share whatever
-  hunk identity that UX needs.
+  false` (true restores them). Per-hunk review marks now use the same content
+  hunk key as expansion requests (see the review-progress sidebar above).
 - *Clipboard copy (`y`, done)*: lowercase `y` copies the current diff line or
   `v` range as raw source lines (no diff prefixes) to the clipboard; `Y` stays
   sync. Uses `/usr/bin/pbcopy` (or `pbcopy` on PATH) on macOS,

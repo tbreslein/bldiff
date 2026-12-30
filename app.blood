@@ -200,6 +200,12 @@ pub struct Ui {
     pub show_fold_markers: bool = false,
     /// In-memory hunk-expansion requests keyed by content, preserved across reloads.
     pub hunk_expansions: Vec<HunkExpansion> = [],
+    /// In-memory hunk reviewed marks using the same content keys as expansion requests.
+    pub hunk_reviews: Vec<HunkReview> = [],
+    /// In-memory explicit reviewed marks for zero-hunk (binary) files.
+    pub file_reviews: Vec<FileReview> = [],
+    /// Whether the review-progress sidebar is visible (b toggles).
+    pub sidebar_open: bool = true,
     pub pull: Option<PullRequest>,
     pub pr_choices: Vec<PullRequest>,
     pub forge_pending: ForgePending,
@@ -681,12 +687,24 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
     match loaded {
         .Some(rv) => {
             ui.hunk_expansions = apply_hunk_expansions_retain(mut rv, ui.hunk_expansions.view_of())
+            let session: str = current_session_key(ui)
+            let disk_progress: ProgressData = load_progress_key(ui.git_dir, rv.branch.clone(), session.clone())
+            let disk_has: bool = disk_progress.hunk_reviews.len() > 0u64 || disk_progress.file_reviews.len() > 0u64
+            let base_reviews: Vec<HunkReview> = if disk_has { disk_progress.hunk_reviews.clone() } else { ui.hunk_reviews.clone() }
+            let base_files: Vec<FileReview> = if disk_has { disk_progress.file_reviews.clone() } else { ui.file_reviews.clone() }
+            let base_review_count: u64 = base_reviews.len()
+            let base_file_count: u64 = base_files.len()
+            ui.hunk_reviews = apply_hunk_reviews_retain(mut rv, base_reviews.view_of())
+            ui.file_reviews = apply_file_reviews_retain(mut rv, base_files.view_of())
+            if disk_has && (ui.hunk_reviews.len() != base_review_count || ui.file_reviews.len() != base_file_count) {
+                let pruned = ProgressData { hunk_reviews: ui.hunk_reviews.clone(), file_reviews: ui.file_reviews.clone() }
+                let _ = try { save_progress_key(ui.git_dir, rv.branch.clone(), session.clone(), pruned)?; true } catch { _ => false }
+            }
             ui.review = rv
             ui.dirty = false
             ui.visual = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
-            let session: str = current_session_key(ui)
             ui.state = load_state_key(ui.git_dir, ui.review.branch.clone(), session)
             relocate_all(mut ui)
             let saved: bool = if ui.state.comments.len() > 0u64 { persist(mut ui) } else { true }
@@ -761,6 +779,280 @@ pub fn work_signature(root: str, git_dir: str, files: [FilePatch]) -> str needs 
 
 pub fn visible_rows(ui: Ui) -> u64 {
     if ui.height > 2u64 { ui.height - 2u64 } else { 1u64 }
+}
+
+/// Sidebar width in cells (0 = hidden, too narrow, or collapsed).
+pub fn sidebar_width(ui: Ui) -> u64 {
+    if !ui.sidebar_open || ui.width < 48u64 { return 0u64 }
+    let quarter: u64 = ui.width / 4u64;
+    let w: u64 = std.num.max<u64>(22u64, std.num.min<u64>(30u64, quarter));
+    if ui.width <= w + 24u64 { return 0u64 }
+    w
+}
+
+/// Width available to the diff/comment pane after an open sidebar and its separator.
+pub fn diff_pane_width(ui: Ui) -> u64 {
+    let sw: u64 = sidebar_width(ui)
+    if sw > 0u64 && ui.width > sw + 1u64 { ui.width - sw - 1u64 } else { ui.width }
+}
+
+fn current_file_index(ui: Ui) -> Option<u64> {
+    let n: u64 = ui.review.rows.len()
+    if ui.cursor >= n { return .None }
+    let fi: u64 = ui.review.rows[ui.cursor].file_index
+    if fi < ui.review.files.len() { .Some(fi) } else { .None }
+}
+
+pub struct SidebarRow {
+    pub text: str,
+    pub file_index: u64,
+    pub current: bool,
+    pub reviewed: bool,
+    pub partial: bool,
+    pub title: bool,
+    pub is_dir: bool,
+    pub is_state: bool,
+}
+
+struct SidebarNode {
+    name: str,
+    is_file: bool,
+    file_index: u64,
+    children: Vec<u64>,
+    total_files: u64,
+    reviewed_files: u64,
+    touched_files: u64,
+}
+
+fn sidebar_spaces(n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(" ") }
+    out
+}
+
+fn sidebar_tail_cells(s: str, max_cells: u64) -> str {
+    if max_cells == 0u64 { return "".clone() }
+    if s.str_width() <= max_cells { return s.clone() }
+    let pieces: Vec<str> = []
+    let n: u64 = s.len()
+    let i: u64 = n
+    let used: u64 = 0u64
+    while i > 0u64 {
+        let j: u64 = i - 1u64
+        while j > 0u64 && !s.is_char_boundary(j) { j -= 1u64 }
+        let piece: str = s[j..i]
+        let w: u64 = piece.str_width()
+        if used + w > max_cells { break }
+        pieces.push(piece.clone())
+        used += w
+        i = j
+    }
+    let out = ""
+    let k: u64 = pieces.len()
+    while k > 0u64 {
+        k -= 1u64
+        out.push(pieces[k].clone())
+    }
+    out
+}
+
+fn sidebar_elide_end(s: str, max_cells: u64) -> str {
+    if max_cells == 0u64 { return "".clone() }
+    if s.str_width() <= max_cells { return s.clone() }
+    if max_cells == 1u64 { return "…".clone() }
+    let prefix: str = clip_cells(s.clone(), max_cells - 1u64)
+    "${prefix}…"
+}
+
+fn sidebar_elide_front(s: str, max_cells: u64) -> str {
+    if max_cells == 0u64 { return "".clone() }
+    if s.str_width() <= max_cells { return s.clone() }
+    if max_cells == 1u64 { return "…".clone() }
+    let tail: str = sidebar_tail_cells(s, max_cells - 1u64)
+    "…${tail}"
+}
+
+fn sidebar_state_text(marker: str, prog: str, stage: str) -> str {
+    let out: str = marker.clone()
+    out.push(prog.clone())
+    if stage.len() > 0u64 {
+        if prog.len() > 0u64 { out.push(" · ") } else { out.push(" ") }
+        out.push(stage.clone())
+    }
+    out
+}
+
+fn sidebar_find_child(nodes: [SidebarNode], parent: u64, name: str) -> Option<u64> {
+    for ci in nodes[parent].children {
+        if nodes[ci].name == name { return .Some(ci) }
+    }
+    .None
+}
+
+fn sidebar_nominal_width(ui: Ui) -> u64 {
+    if ui.width < 22u64 { return 22u64 }
+    std.num.max<u64>(22u64, std.num.min<u64>(30u64, ui.width / 4u64))
+}
+
+fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [FilePatch], idx: u64, depth: u64, sw: u64, cur_fi: u64) {
+    let node = nodes[idx]
+    if node.is_file {
+        let fi: u64 = node.file_index
+        if fi >= files.len() { return }
+        let fp = files[fi]
+        let full: bool = file_reviewed(fp)
+        let (rv, ht) = file_review_counts(fp)
+        let partial: bool = !full && rv > 0u64
+        let is_cur: bool = fi == cur_fi
+        let indent: u64 = std.num.min<u64>(depth, 4u64) * 2u64
+        let avail_name: u64 = if sw > 1u64 + indent { sw - 1u64 - indent } else { 4u64 }
+        let shown_name: str = sidebar_elide_end(node.name.clone(), avail_name)
+        out.push(SidebarRow {
+            text: "${sidebar_spaces(indent)}${shown_name}",
+            file_index: fi,
+            current: is_cur,
+            reviewed: full,
+            partial,
+            title: false,
+            is_dir: false,
+            is_state: false,
+        })
+        let state_indent: u64 = std.num.min<u64>(depth + 1u64, 4u64) * 2u64
+        let avail_state: u64 = if sw > 1u64 + state_indent { sw - 1u64 - state_indent } else { 4u64 }
+        let marker: str = if full { "✓".clone() } else if rv > 0u64 { "◐".clone() } else { "○".clone() }
+        let prog: str = if ht > 0u64 { " ${rv}/${ht}" } else { "".clone() }
+        let full_stage: str = if fp.staged && fp.unstaged {
+            "staged+unstaged".clone()
+        } else if fp.staged {
+            "staged".clone()
+        } else if fp.unstaged {
+            "unstaged".clone()
+        } else {
+            "".clone()
+        }
+        let compact_stage: str = if fp.staged && fp.unstaged {
+            "S+U".clone()
+        } else if fp.staged {
+            "S".clone()
+        } else if fp.unstaged {
+            "U".clone()
+        } else {
+            "".clone()
+        }
+        let full_text: str = sidebar_state_text(marker.clone(), prog.clone(), full_stage)
+        let compact_text: str = sidebar_state_text(marker.clone(), prog.clone(), compact_stage)
+        let state: str = if full_text.str_width() <= avail_state { full_text } else if compact_text.str_width() <= avail_state { compact_text } else { sidebar_elide_end(compact_text, avail_state) }
+        out.push(SidebarRow {
+            text: "${sidebar_spaces(state_indent)}${state}",
+            file_index: fi,
+            current: is_cur,
+            reviewed: full,
+            partial,
+            title: false,
+            is_dir: false,
+            is_state: true,
+        })
+        return
+    }
+    // Collapse single-child directory chains into one row (`a/b/c/`).
+    let chain: str = node.name.clone()
+    let cursor: u64 = idx
+    let kids: Vec<u64> = node.children.clone()
+    while kids.len() == 1u64 {
+        let only: u64 = kids[0]
+        if nodes[only].is_file { break }
+        chain = "${chain}/${nodes[only].name}"
+        cursor = only
+        kids = nodes[only].children.clone()
+    }
+    let agg = nodes[cursor]
+    let dir_full: bool = agg.total_files > 0u64 && agg.reviewed_files == agg.total_files
+    let dir_partial: bool = !dir_full && agg.touched_files > 0u64
+    let indent: u64 = std.num.min<u64>(depth, 4u64) * 2u64
+    let avail: u64 = if sw > 1u64 + indent + 2u64 { sw - 1u64 - indent - 2u64 } else { 4u64 }
+    let label: str = sidebar_elide_front("${chain}/", avail)
+    out.push(SidebarRow {
+        text: "${sidebar_spaces(indent)}▾ ${label}",
+        file_index: NO_ROW,
+        current: false,
+        reviewed: dir_full,
+        partial: dir_partial,
+        title: false,
+        is_dir: true,
+        is_state: false,
+    })
+    for ci in nodes[cursor].children {
+        emit_sidebar_node(mut out, nodes, files, ci, depth + 1u64, sw, cur_fi)
+    }
+}
+
+/// Sidebar content: a review-progress title row followed by a tree of directory and two-line
+/// file rows (name, then review state) in diff order.
+pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
+    let out: Vec<SidebarRow> = []
+    let total: u64 = ui.review.files.len()
+    let done: u64 = 0u64
+    for fp in ui.review.files {
+        if file_reviewed(fp) { done += 1u64 }
+    }
+    out.push(SidebarRow {
+        text: "Review ${done}/${total}".clone(),
+        file_index: NO_ROW,
+        current: false,
+        reviewed: false,
+        partial: false,
+        title: true,
+        is_dir: false,
+        is_state: false,
+    })
+    if total == 0u64 { return out }
+    let nodes: Vec<SidebarNode> = [
+        SidebarNode {
+            name: "".clone(), is_file: false, file_index: NO_ROW, children: [],
+            total_files: 0u64, reviewed_files: 0u64, touched_files: 0u64,
+        },
+    ]
+    for fi in 0..total {
+        let path: str = ui.review.files[fi].path.clone()
+        let parts: Vec<str> = path.split("/")
+        let parent: u64 = 0u64
+        let ancestors: Vec<u64> = []
+        for pi in 0..parts.len() {
+            let part: str = parts[pi].clone()
+            if part.len() == 0u64 { continue }
+            let is_file: bool = pi + 1u64 == parts.len()
+            let found: Option<u64> = sidebar_find_child(nodes, parent, part.clone())
+            let child: u64 = match found {
+                .Some(ci) => ci,
+                .None => {
+                    let ci: u64 = nodes.len()
+                    nodes.push(SidebarNode {
+                        name: part.clone(), is_file, file_index: NO_ROW, children: [],
+                        total_files: 0u64, reviewed_files: 0u64, touched_files: 0u64,
+                    })
+                    nodes[parent].children.push(ci)
+                    ci
+                },
+            }
+            if is_file { nodes[child].file_index = fi } else { ancestors.push(child) }
+            parent = child
+        }
+        let fp = ui.review.files[fi]
+        let full: bool = file_reviewed(fp)
+        let (rv, _ht) = file_review_counts(fp)
+        let touched: bool = full || rv > 0u64
+        for ai in ancestors {
+            nodes[ai].total_files += 1u64
+            if full { nodes[ai].reviewed_files += 1u64 }
+            if touched { nodes[ai].touched_files += 1u64 }
+        }
+    }
+    let sw: u64 = sidebar_nominal_width(ui)
+    let cur: u64 = current_file_index(ui) ?? NO_ROW
+    for ci in nodes[0].children {
+        emit_sidebar_node(mut out, nodes.view_of(), ui.review.files.view_of(), ci, 0u64, sw, cur)
+    }
+    out
 }
 
 fn line_of_selection(lines: [VLine], ui: Ui) -> u64 {
@@ -1010,10 +1302,12 @@ fn comments_by_row(ui: Ui) -> Vec<Vec<u64>> {
 pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let out: Vec<VLine> = []
     let editing_id: u64 = if ui.input is .Some(cp) { cp.edit_id ?? 0u64 } else { 0u64 }
-    let w: u64 = if ui.width > 0u64 { ui.width } else { 80u64 }
+    let pane_w: u64 = diff_pane_width(ui)
+    let w: u64 = if pane_w > 0u64 { pane_w } else { 80u64 }
     // "  " indent + left border + space; content starts at column 4.
     let body_w: u64 = if w > 6u64 { w - 4u64 } else { 4u64 }
     let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
+    let hunk_no: u64 = 0u64
     for r in 0..ui.review.rows.len() {
         let row = ui.review.rows[r]
         let hide_fold: bool = row.kind is RowKind.Fold && !ui.show_fold_markers
@@ -1034,6 +1328,20 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                 _ => "",
             }
             let text: str = "${prefix}${row.text}"
+            if row.kind is RowKind.FileHeader {
+                hunk_no = 0u64
+                if row.file_index < ui.review.files.len() && file_reviewed(ui.review.files[row.file_index]) {
+                    text = "✓ ${row.text}"
+                }
+            }
+            if row.kind is RowKind.HunkHeader {
+                if row.file_index < ui.review.files.len() && hunk_no < ui.review.files[row.file_index].hunks.len() {
+                    if ui.review.files[row.file_index].hunks[hunk_no].reviewed {
+                        text = "✓ ${row.text}"
+                    }
+                }
+                hunk_no += 1u64
+            }
             out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64 })
         }
         // Comment boxes and discussions anchored to this row.
@@ -1710,6 +2018,212 @@ fn target_hunk_for_cursor(ui: Ui) -> Option<(u64, u64)> {
     hunk_at_row(ui.review, ui.cursor)
 }
 
+fn all_hunk_refs(rv: Review) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for fi in 0..rv.files.len() {
+        for hi in 0..rv.files[fi].hunks.len() { out.push((fi, hi)) }
+    }
+    out
+}
+
+/// Next unreviewed hunk strictly after `current` (wrapping), or the first at/after the cursor's
+/// file when the cursor is not on a hunk.
+fn next_unreviewed_hunk(ui: Ui, current: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let refs: Vec<(u64, u64)> = all_hunk_refs(ui.review)
+    let n: u64 = refs.len()
+    if n == 0u64 { return .None }
+    let start: u64 = match current {
+        .Some((cfi, chi)) => {
+            let found: Option<u64> = .None
+            for i in 0..n {
+                if refs[i].0 == cfi && refs[i].1 == chi { found = .Some(i); break }
+            }
+            ((found ?? 0u64) + 1u64) % n
+        },
+        .None => {
+            let hint: u64 = current_file_index(ui) ?? 0u64
+            let found: Option<u64> = .None
+            for i in 0..n {
+                if refs[i].0 >= hint { found = .Some(i); break }
+            }
+            found ?? 0u64
+        },
+    }
+    for k in 0..n {
+        let idx: u64 = (start + k) % n
+        let (fi, hi) = refs[idx]
+        if !ui.review.files[fi].hunks[hi].reviewed { return .Some((fi, hi)) }
+    }
+    .None
+}
+
+fn select_hunk_header(mut ui: Ui, fi: u64, hi: u64) {
+    match hunk_header_row(ui.review, fi, hi) {
+        .Some(r) => select_row(mut ui, r),
+        .None => (),
+    }
+}
+
+fn persist_progress(ui: Ui) -> bool needs { std.sys.Fs } {
+    let session: str = current_session_key(ui)
+    let progress = ProgressData {
+        hunk_reviews: ui.hunk_reviews.clone(),
+        file_reviews: ui.file_reviews.clone(),
+    }
+    try { save_progress_key(ui.git_dir, ui.review.branch.clone(), session, progress)?; true } catch { _ => false }
+}
+
+fn refresh_review_marks(mut ui: Ui) -> bool needs { std.sys.Fs } {
+    ui.hunk_reviews = capture_hunk_reviews(ui.review)
+    ui.file_reviews = capture_file_reviews(ui.review)
+    persist_progress(ui)
+}
+
+fn set_mark_status(mut ui: Ui, saved: bool, text: str) {
+    if saved {
+        set_status(mut ui, text)
+    } else {
+        set_status(mut ui, "${text} — could not save review progress")
+    }
+}
+
+fn toggle_sidebar_command(mut ui: Ui) {
+    ui.sidebar_open = !ui.sidebar_open
+    if ui.sidebar_open {
+        if sidebar_width(ui) == 0u64 {
+            set_status(mut ui, "sidebar shown (terminal too narrow to display it)")
+        } else {
+            set_status(mut ui, "sidebar shown")
+        }
+    } else {
+        set_status(mut ui, "sidebar hidden")
+    }
+}
+
+fn mark_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
+    if ui.visual is .Some(_) {
+        set_status(mut ui, "finish range selection before marking reviewed")
+        return
+    }
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n {
+        set_status(mut ui, "nothing to mark reviewed")
+        return
+    }
+    let row = ui.review.rows[ui.cursor]
+    if row.kind is RowKind.FileHeader && ui.cursor_comment is .None {
+        let fi: u64 = row.file_index
+        if fi >= ui.review.files.len() { return }
+        let path: str = ui.review.files[fi].path.clone()
+        let want: bool = !file_reviewed(ui.review.files[fi])
+        let hn: u64 = ui.review.files[fi].hunks.len()
+        let _ = mark_file_reviewed(mut ui.review, fi, want)
+        let saved: bool = refresh_review_marks(mut ui)
+        if want {
+            if hn > 0u64 {
+                set_mark_status(mut ui, saved, "marked file reviewed: ${path} (${hn} hunks)")
+            } else {
+                set_mark_status(mut ui, saved, "marked file reviewed: ${path}")
+            }
+        } else {
+            set_mark_status(mut ui, saved, "marked file unreviewed: ${path}")
+        }
+        return
+    }
+    let .Some((fi, hi)) = target_hunk_for_cursor(ui) else {
+        set_status(mut ui, "move to a hunk or file header to mark reviewed")
+        return
+    };
+    let path: str = ui.review.files[fi].path.clone()
+    if ui.review.files[fi].hunks[hi].reviewed {
+        let before_file: bool = file_reviewed(ui.review.files[fi])
+        let _ = mark_hunk_reviewed(mut ui.review, fi, hi, false)
+        let saved: bool = refresh_review_marks(mut ui)
+        let msg: str = "marked hunk unreviewed in ${path}"
+        if before_file && !file_reviewed(ui.review.files[fi]) {
+            set_mark_status(mut ui, saved, "${msg} — file unreviewed")
+        } else {
+            set_mark_status(mut ui, saved, msg)
+        }
+        return
+    }
+    let before_file: bool = file_reviewed(ui.review.files[fi])
+    let _ = mark_hunk_reviewed(mut ui.review, fi, hi, true)
+    let saved: bool = refresh_review_marks(mut ui)
+    let (done, total) = file_review_counts(ui.review.files[fi])
+    let msg: str = "marked hunk reviewed (${done}/${total} in ${path})"
+    if !before_file && file_reviewed(ui.review.files[fi]) {
+        msg = "${msg} — file reviewed"
+    }
+    set_mark_status(mut ui, saved, msg)
+    match next_unreviewed_hunk(ui, .Some((fi, hi))) {
+        .Some((nfi, nhi)) => select_hunk_header(mut ui, nfi, nhi),
+        .None => (),
+    }
+}
+
+fn next_unreviewed_command(mut ui: Ui) {
+    if ui.visual is .Some(_) {
+        set_status(mut ui, "finish range selection before jumping unreviewed hunks")
+        return
+    }
+    match next_unreviewed_hunk(ui, target_hunk_for_cursor(ui)) {
+        .Some((fi, hi)) => {
+            let path: str = ui.review.files[fi].path.clone()
+            select_hunk_header(mut ui, fi, hi)
+            set_status(mut ui, "unreviewed hunk in ${path}")
+        },
+        .None => set_status(mut ui, "all hunks reviewed"),
+    }
+}
+
+/// Previous unreviewed hunk strictly before `current` (wrapping); with no current hunk, search
+/// files before the cursor's file first, then wrap.
+fn prev_unreviewed_hunk(ui: Ui, current: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    let refs: Vec<(u64, u64)> = all_hunk_refs(ui.review)
+    let n: u64 = refs.len()
+    if n == 0u64 { return .None }
+    let start: u64 = match current {
+        .Some((cfi, chi)) => {
+            let found: Option<u64> = .None
+            for i in 0..n {
+                if refs[i].0 == cfi && refs[i].1 == chi { found = .Some(i); break }
+            }
+            let idx: u64 = found ?? 0u64
+            (idx + n - 1u64) % n
+        },
+        .None => {
+            let hint: u64 = current_file_index(ui) ?? 0u64
+            let found: Option<u64> = .None
+            for i in 0..n {
+                if refs[i].0 < hint { found = .Some(i) }
+            }
+            found ?? (n - 1u64)
+        },
+    }
+    for k in 0..n {
+        let idx: u64 = (start + n - (k % n)) % n
+        let (fi, hi) = refs[idx]
+        if !ui.review.files[fi].hunks[hi].reviewed { return .Some((fi, hi)) }
+    }
+    .None
+}
+
+fn prev_unreviewed_command(mut ui: Ui) {
+    if ui.visual is .Some(_) {
+        set_status(mut ui, "finish range selection before jumping unreviewed hunks")
+        return
+    }
+    match prev_unreviewed_hunk(ui, target_hunk_for_cursor(ui)) {
+        .Some((fi, hi)) => {
+            let path: str = ui.review.files[fi].path.clone()
+            select_hunk_header(mut ui, fi, hi)
+            set_status(mut ui, "previous unreviewed hunk in ${path}")
+        },
+        .None => set_status(mut ui, "all hunks reviewed"),
+    }
+}
+
 fn expand_hunk_command(mut ui: Ui, step: u64) {
     if ui.visual is .Some(_) {
         set_status(mut ui, "finish range selection before expanding context")
@@ -2200,6 +2714,8 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.scroll = 0u64
     ui.visual = .None
     ui.hunk_expansions.clear()
+    ui.hunk_reviews.clear()
+    ui.file_reviews.clear()
     ui.reanchor = .None
     ui.submit_plan = .None
     ui.picker = .None
@@ -3098,6 +3614,8 @@ fn finish_scope_with_pull(mut ui: Ui, move scope: Scope, pull: Option<PullReques
     ui.scroll = 0u64
     ui.visual = .None
     ui.hunk_expansions.clear()
+    ui.hunk_reviews.clear()
+    ui.file_reviews.clear()
     ui.pending_keys.clear()
     ui.pending_clear = false
     ui.pull = pull.clone()
@@ -3610,6 +4128,10 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "expand_hunk" => expand_hunk_command(mut ui, HUNK_EXPAND_STEP),
         "collapse_hunk" => collapse_hunk_command(mut ui, HUNK_EXPAND_STEP),
         "expand_all_hunks" => expand_all_hunks_command(mut ui),
+        "toggle_sidebar" => toggle_sidebar_command(mut ui),
+        "mark_reviewed" => mark_reviewed_command(mut ui),
+        "next_unreviewed" => next_unreviewed_command(mut ui),
+        "prev_unreviewed" => prev_unreviewed_command(mut ui),
         "prev_thread" => jump_comment(mut ui, false, false),
         "next_thread" => jump_comment(mut ui, true, false),
         "prev_draft" => jump_comment(mut ui, false, true),
@@ -4173,6 +4695,73 @@ fn row_in_range_highlight(ui: Ui, row: u64, hr: RangeHighlight) -> bool {
     }
 }
 
+fn sidebar_review_color(pal: Palette, r: SidebarRow) -> terminal.Color {
+    if r.reviewed { pal.add } else if r.partial { pal.comment } else { pal.fg }
+}
+
+fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palette, dim: bool) {
+    let sw: u64 = sidebar_width(ui)
+    if sw == 0u64 || height == 0u64 { return }
+    let rows: Vec<SidebarRow> = sidebar_rows(ui)
+    let sep_style: terminal.Style = if dim { muted_style(pal) } else { make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE) }
+    for k in 0..height {
+        let _ = terminal.put_str(mut g, sw, top + k, "│", sep_style)
+    }
+    if rows.len() > 0u64 {
+        let title_style: terminal.Style = if dim {
+            muted_style(pal)
+        } else {
+            make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
+        }
+        paint_at_row(mut g, 0u64, top, sw, " ${rows[0].text}", title_style)
+    }
+    let cap: u64 = if height > 1u64 { height - 1u64 } else { 0u64 }
+    if cap == 0u64 || rows.len() <= 1u64 { return }
+    let content_len: u64 = rows.len() - 1u64
+    let cur_fi: u64 = current_file_index(ui) ?? NO_ROW
+    let cur_name_row: Option<u64> = .None
+    let cur_state_row: Option<u64> = .None
+    if cur_fi != NO_ROW {
+        for i in 1u64..rows.len() {
+            if rows[i].file_index == cur_fi && !rows[i].is_state && !rows[i].is_dir {
+                cur_name_row = .Some(i - 1u64)
+                cur_state_row = .Some(i)
+                break
+            }
+        }
+    }
+    let max_start: u64 = if content_len > cap { content_len - cap } else { 0u64 }
+    let start: u64 = match cur_state_row {
+        .Some(sr) => {
+            let s: u64 = if sr >= cap { sr + 1u64 - cap } else { 0u64 }
+            if cap == 1u64 {
+                match cur_name_row { .Some(nr) => if nr > max_start { max_start } else { nr }, .None => 0u64 }
+            } else if s > max_start {
+                max_start
+            } else {
+                s
+            }
+        },
+        .None => 0u64,
+    }
+    for k in 0..cap {
+        let idx: u64 = 1u64 + start + k
+        if idx >= rows.len() { break }
+        let r = rows[idx]
+        let fg: terminal.Color = sidebar_review_color(pal, r)
+        let style: terminal.Style = if dim {
+            muted_style(pal)
+        } else if r.current {
+            make_style(fg, pal.cursor_bg, terminal.ATTR_BOLD)
+        } else if r.is_dir {
+            make_style(fg, terminal.Color.Default, terminal.ATTR_BOLD)
+        } else {
+            make_style(fg, terminal.Color.Default, terminal.ATTR_NONE)
+        }
+        paint_at_row(mut g, 0u64, top + 1u64 + k, sw, " ${r.text}", style)
+    }
+}
+
 pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     terminal.clear(mut g)
     let w: u64 = g.cols
@@ -4213,6 +4802,10 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let vis_lo: u64 = std.num.min<u64>(ui.visual ?? ui.cursor, ui.cursor)
     let vis_hi: u64 = std.num.max<u64>(ui.visual ?? ui.cursor, ui.cursor)
     let has_range: bool = ui.visual is .Some(_)
+    let sw: u64 = sidebar_width(ui)
+    let body_x: u64 = if sw > 0u64 { sw + 1u64 } else { 0u64 }
+    let body_w: u64 = if w > body_x { w - body_x } else { 0u64 }
+    if sw > 0u64 { paint_sidebar(mut g, ui, body_top, body_h, pal, dim) }
     let i: u64 = ui.scroll
     let y: u64 = 0u64
     while y < body_h && i < lines.len() {
@@ -4244,24 +4837,24 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             let ind: u64 = ln.indent
             if dim {
                 let pad: str = repeat_text(" ", ind)
-                let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, "    ${pad}${shown}", muted_style(pal))
+                let _ = terminal.put_str_clipped(mut g, body_x, y_abs, body_w, "    ${pad}${shown}", muted_style(pal))
             } else {
                 // The comment box is an overlay on the diff: lift the row's background.
-                if w > ind {
-                    let _ = terminal.put_str(mut g, ind, y_abs, repeat_text(" ", w - ind), make_style(text_fg, bg, terminal.ATTR_NONE))
+                if body_w > ind {
+                    let _ = terminal.put_str(mut g, body_x + ind, y_abs, repeat_text(" ", body_w - ind), make_style(text_fg, bg, terminal.ATTR_NONE))
                 }
-                let bx: u64 = 2u64 + ind
-                let cx: u64 = 4u64 + ind
-                if bx < w {
+                let bx: u64 = body_x + 2u64 + ind
+                let cx: u64 = body_x + 4u64 + ind
+                if bx < body_x + body_w {
                     let _ = terminal.put_str(mut g, bx, y_abs, "▌", make_style(bcol, bg, terminal.ATTR_NONE))
                 }
-                if cx < w {
-                    let cw: u64 = w - cx
+                if cx < body_x + body_w {
+                    let cw: u64 = body_x + body_w - cx
                     let _ = terminal.put_str_clipped(mut g, cx, y_abs, cw, shown.clone(), make_style(text_fg, bg, text_attr))
                 }
                 if ln.class is .Composer && ln.cursor_col != NO_ROW {
                     let x: u64 = cx + ln.cursor_col
-                    if x < w {
+                    if x < body_x + body_w {
                         let _ = terminal.put_str(mut g, x, y_abs, std.text.escape_term_hazards(cell_at(content.clone(), ln.cursor_col)), reverse_style())
                     }
                 }
@@ -4286,7 +4879,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 base
             }
             let safe_line: str = std.text.escape_term_hazards(ln.text.clone())
-            let _ = terminal.put_str_clipped(mut g, 0u64, y_abs, w, safe_line, style)
+            let _ = terminal.put_str_clipped(mut g, body_x, y_abs, body_w, safe_line, style)
         }
         i += 1u64
         y += 1u64
@@ -4324,7 +4917,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         return
     }
     if ui.help {
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  y copy  + - hunk context  O expand file  t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, "  j/k move  Ctrl-d/u page  g/G top/bottom  [ ] f/h/t/d nav  v range  y copy  + - hunk context  O expand file  m mark reviewed  u next unreviewed  b sidebar  t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  r reload  d scope  e editor  / search  Enter edit  x delete  A re-anchor  C clear  q quit", make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
         return
     }
     let busy: str = active_busy_status(ui)
@@ -4333,7 +4926,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     } else if ui.status.len() > 0u64 {
         ui.status.clone()
     } else {
-        "t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  v range  y copy  +/- hunk  O expand  d scope  r reload  ? help  q quit".clone()
+        "t todo(agent)  a ask(agent)  c PR comment  s send  S submit  Y sync  T discussions  v range  y copy  +/- hunk  O expand  m reviewed  b sidebar  d scope  r reload  ? help  q quit".clone()
     }
     let safe_footer: str = std.text.escape_term_hazards(footer)
     let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${safe_footer}", muted_style(pal))

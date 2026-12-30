@@ -38,6 +38,10 @@ test "load_review sees uncommitted, staged, and committed scopes" {
         assert names.contains("a.txt") && names.contains("c.txt")
         assert rv.branch == "main"
         assert rv.head_short.len() == 7u64
+        // Worktree-only changes are tracked as unstaged; untracked files count as unstaged.
+        for f in rv.files {
+            assert !f.staged && f.unstaged
+        }
         // a.txt has +TWO (add), -two (del), +six (add); c.txt is one added line.
         let adds: u64 = 0u64
         let dels: u64 = 0u64
@@ -51,10 +55,19 @@ test "load_review sees uncommitted, staged, and committed scopes" {
         run_git(root, ["add", "c.txt"])
         let staged: Review = load_review(root, Scope { mode: ScopeMode.Staged, a: "", b: "" })?
         assert staged.files.len() == 1u64 && staged.files[0].path == "c.txt"
+        assert staged.files[0].staged && !staged.files[0].unstaged
         let unstaged: Review = load_review(root, Scope { mode: ScopeMode.Unstaged, a: "", b: "" })?
         assert unstaged.files.len() == 1u64 && unstaged.files[0].path == "a.txt"
+        assert !unstaged.files[0].staged && unstaged.files[0].unstaged
         let uncommitted: Review = load_review(root, Scope { mode: ScopeMode.Uncommitted, a: "", b: "" })?
         assert uncommitted.files.len() == 2u64
+        // A file with both staged and further unstaged edits carries both badges.
+        run_git(root, ["add", "a.txt"])
+        write_text_file(std.path.join(root, "a.txt"), "one\nTWO\nthree\nfour\nfive\nsix\nseven\n")
+        let both: Review = load_review(root, Scope { mode: ScopeMode.Uncommitted, a: "", b: "" })?
+        for f in both.files {
+            if f.path == "a.txt" { assert f.staged && f.unstaged }
+        }
         // Back to only committed state.
         run_git(root, ["reset", "-q"])
         write_text_file(std.path.join(root, "a.txt"), "one\ntwo\nthree\nfour\nfive\n")
@@ -712,6 +725,124 @@ test "duplicate-signature hunks stay distinct by ordinal; expand-all persists bo
     apply_hunk_expansions(mut fresh_all, all_recs.view_of())
     assert fresh_all.rows.len() == all_rows
     for row in fresh_all.rows { assert !(row.kind is RowKind.Fold) }
+}
+
+test "hunk review marks use content keys and survive shifts but reset on edit" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else if i == 80u64 {
+            new_text.push("line eighty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text.clone(), new_text.clone())
+    assert rv.files[0].hunks.len() == 2u64
+    assert !file_reviewed(rv.files[0])
+    let (done0, total0) = file_review_counts(rv.files[0])
+    assert done0 == 0u64 && total0 == 2u64
+    assert mark_hunk_reviewed(mut rv, 0u64, 0u64, true)
+    let (done1, total1) = file_review_counts(rv.files[0])
+    assert done1 == 1u64 && total1 == 2u64 && !file_reviewed(rv.files[0])
+    let recs: Vec<HunkReview> = capture_hunk_reviews(rv)
+    assert recs.len() == 1u64 && recs[0].path == "a.txt"
+    // Expansion and review marks share the same hunk content key.
+    assert expand_hunk(mut rv, 0u64, 0u64, 10u64)
+    let exps: Vec<HunkExpansion> = capture_hunk_expansions(rv)
+    assert exps.len() == 1u64 && exps[0].key == recs[0].key
+
+    // Shift every line down five; unchanged hunk keeps its reviewed mark and expansion.
+    let old_shift = "p1\np2\np3\np4\np5\n${old_text}"
+    let new_shift = "p1\np2\np3\np4\np5\n${new_text}"
+    let shifted = review_from(old_shift, new_shift)
+    apply_hunk_expansions(mut shifted, exps.view_of())
+    let kept: Vec<HunkReview> = apply_hunk_reviews_retain(mut shifted, recs.view_of())
+    assert kept.len() == 1u64 && kept[0].key == recs[0].key
+    assert shifted.files[0].hunks[0].reviewed && !shifted.files[0].hunks[1].reviewed
+    assert shifted.files[0].hunks[0].expand_above == exps[0].expand_above
+
+    // Editing the hunk's changed text yields a new key; review mark resets and record drops.
+    let edited_text = ""
+    for i in 1..101u64 {
+        if i == 20u64 {
+            edited_text.push("line TWENTY\n")
+        } else if i == 80u64 {
+            edited_text.push("line eighty\n")
+        } else {
+            edited_text.push("line ${i}\n")
+        }
+    }
+    let edited = review_from(old_text, edited_text)
+    apply_hunk_reviews(mut edited, recs.view_of())
+    assert !edited.files[0].hunks[0].reviewed && !file_reviewed(edited.files[0])
+    assert capture_hunk_reviews(edited).len() == 0u64
+}
+
+test "marking all hunks auto-marks a file and file marks toggle every hunk" {
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 {
+            new_text.push("line twenty\n")
+        } else if i == 80u64 {
+            new_text.push("line eighty\n")
+        } else {
+            new_text.push("line ${i}\n")
+        }
+    }
+    let rv = review_from(old_text, new_text)
+    assert mark_hunk_reviewed(mut rv, 0u64, 0u64, true) && !file_reviewed(rv.files[0])
+    assert mark_hunk_reviewed(mut rv, 0u64, 1u64, true)
+    assert file_reviewed(rv.files[0])
+    let (done, total) = file_review_counts(rv.files[0])
+    assert done == 2u64 && total == 2u64
+    // Wholesale file mark clears all hunks and the file, then marks all again.
+    assert mark_file_reviewed(mut rv, 0u64, false)
+    assert !file_reviewed(rv.files[0])
+    let (done2, total2) = file_review_counts(rv.files[0])
+    assert done2 == 0u64 && total2 == 2u64
+    assert mark_file_reviewed(mut rv, 0u64, true)
+    assert file_reviewed(rv.files[0])
+    // Unmarking one hunk makes the file unreviewed again automatically.
+    assert mark_hunk_reviewed(mut rv, 0u64, 0u64, false)
+    assert !file_reviewed(rv.files[0])
+    let (done3, total3) = file_review_counts(rv.files[0])
+    assert done3 == 1u64 && total3 == 2u64
+
+    // Zero-hunk (binary) files use the explicit file mark and round-trip by file key.
+    let bin = Review {
+        branch: "main", base: "", head: "", head_short: "", summary: "",
+        files: [FilePatch {
+            path: "blob.bin", row_start: 0u64, row_end: 2u64,
+            header_text: "modified  blob.bin  +0 -0", binary: true,
+        }],
+        rows: [
+            Row { kind: RowKind.FileHeader, text: "modified  blob.bin  +0 -0", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Meta, text: "binary file differs", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        ],
+    }
+    assert !file_reviewed(bin.files[0])
+    assert mark_file_reviewed(mut bin, 0u64, true)
+    assert file_reviewed(bin.files[0])
+    let (bdone, btotal) = file_review_counts(bin.files[0])
+    assert bdone == 1u64 && btotal == 1u64
+    let frecs: Vec<FileReview> = capture_file_reviews(bin)
+    assert frecs.len() == 1u64
+    let fresh_bin = Review {
+        branch: "main", base: "", head: "", head_short: "", summary: "",
+        files: [FilePatch {
+            path: "blob.bin", row_start: 0u64, row_end: 2u64,
+            header_text: "modified  blob.bin  +0 -0", binary: true,
+        }],
+        rows: [],
+    }
+    apply_file_reviews(mut fresh_bin, frecs.view_of())
+    assert file_reviewed(fresh_bin.files[0])
 }
 
 test "origin_remote_url parses quoted origin and ignores other remotes and comments" {
