@@ -15,7 +15,7 @@ priv fn make_test_ui(root: str, git_dir: str, rv: Review, state: StateData, rows
         comment_rows: rows.clone(), input: .None,
         picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
         pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None,
-        dirty: false, status: "", help: false, width: 80u64, height: 30u64, work_sig: "",
+        dirty: false, status: "", width: 80u64, height: 30u64, work_sig: "",
         pal: default_palette(),
     }
 }
@@ -118,7 +118,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
             root: ".", git_dir: ".git", scope: Scope.default(), review: rv, cursor: 0u64,
             cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
             picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
-            pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None, dirty: false, status: "", help: false,
+            pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None, dirty: false, status: "",
             width: 60u64, height: 20u64, work_sig: "", pal: default_palette(),
         }
         let add_row: u64 = NO_ROW
@@ -428,7 +428,7 @@ test "command palette runs commands and keybind list shows configured bindings" 
             assert p.items.len() == commands().len()
             let saw_bind: bool = false
             for it in p.items {
-                if it.label.contains("Move down  [j, Down]") { saw_bind = true }
+                if it.label.contains("Move down · j, Down") { saw_bind = true }
             }
             assert saw_bind
         } else { assert false }
@@ -456,6 +456,221 @@ test "command palette runs commands and keybind list shows configured bindings" 
     }
 }
 
+
+test "command palette groups commands, searches aliases, and keeps recent commands first" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let old: [u8] = std.bytes.of_str("one\ntwo\n")
+        let new: [u8] = std.bytes.of_str("one\nTWO\n")
+        let built = build_patch(old, new, 0u64, 3u64)
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: built.rows.len() }],
+            rows: built.rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Command
+            assert p.items.len() == commands().len()
+            assert p.items[0].label.contains("Navigate · Move down · j, Down")
+        } else { assert false }
+        press_text(mut ui, "question")
+        if ui.picker is .Some(p) {
+            let saw_question: bool = false
+            for idx in p.shown {
+                if p.items[idx].value == "new_question" { saw_question = true }
+            }
+            assert saw_question
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+
+        // Run a command through the palette; it becomes the Recent section next time.
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "move down")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64
+        assert ui.recent_commands.len() == 1u64 && ui.recent_commands[0] == "move_down"
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) {
+            assert p.items[0].value == "move_down" && p.items[0].label.contains("Recent · Move down")
+            assert p.items.len() == commands().len()
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+    }
+}
+
+test "help picker shows context first, uses live keymap, and searches aliases" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1,1 +1,1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 3u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.keymap = keymap_with([KeyBindSpec { key: "X", commands: ["mark_reviewed"] }])
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, '?', 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Help
+            assert p.items[0].label.contains("Here · Collapse/expand file or hunk")
+            let saw_mark: bool = false
+            let saw_nav: bool = false
+            for it in p.items {
+                if it.label.contains("Here · Mark hunk/file reviewed · m, X") { saw_mark = true }
+                if it.label.contains("Navigate · Move down · j, Down") { saw_nav = true }
+            }
+            assert saw_mark && saw_nav
+        } else { assert false }
+        // The help window is a large single-line window, so full descriptions fit.
+        ui.width = 120u64
+        ui.height = 24u64
+        let want: str = "Mark current hunk reviewed and advance; file header marks whole file"
+        let help_lines: Vec<VLine> = build_lines(ui)
+        let hg: terminal.Grid = terminal.new_grid(120u64, 24u64)
+        paint(mut hg, ui, help_lines.view_of())
+        let saw_full_desc: bool = false
+        for rr in 0..24u64 {
+            if grid_row_text(hg, rr).contains(want.clone()) { saw_full_desc = true }
+        }
+        assert saw_full_desc
+
+        // Narrow terminals wrap help rows instead of cutting text off.
+        ui.width = 48u64
+        ui.height = 24u64
+        let ng: terminal.Grid = terminal.new_grid(48u64, 24u64)
+        paint(mut ng, ui, help_lines.view_of())
+        let narrow_all = ""
+        for rr in 0..24u64 { narrow_all.push(grid_row_text(ng, rr)); narrow_all.push("\n") }
+        for w in want.split(" ") {
+            assert narrow_all.contains(w.clone())
+        }
+        assert narrow_all.contains("Mark hunk/file") && narrow_all.contains("reviewed")
+
+        // Scrolling stays on wrapped item rows; the selected last item remains visible.
+        ui.height = 12u64
+        let _ = on_key(mut ui, terminal.KEY_UP, 0u8, terminal.KEY_PRESS)
+        if ui.picker is .Some(p) {
+            assert p.sel == p.shown.len() - 1u64 && p.scroll > 0u64
+        } else { assert false }
+        let sg: terminal.Grid = terminal.new_grid(48u64, 12u64)
+        paint(mut sg, ui, help_lines.view_of())
+        let scroll_all = ""
+        for rr in 0..12u64 { scroll_all.push(grid_row_text(sg, rr)); scroll_all.push("\n") }
+        assert scroll_all.contains("Update all grammars")
+        ui.height = 24u64
+        press_text(mut ui, "cheatsheet")
+        if ui.picker is .Some(p) {
+            let saw_help: bool = false
+            for idx in p.shown {
+                if p.items[idx].value == "help" { saw_help = true }
+            }
+            assert saw_help
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+
+        let _ = on_key(mut ui, '?', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "sidebar")
+        if ui.picker is .Some(p) {
+            let saw_sidebar: bool = false
+            for idx in p.shown {
+                if p.items[idx].value == "toggle_sidebar" { saw_sidebar = true }
+            }
+            assert saw_sidebar
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None && ui.cursor == 0u64 && ui.input is .None
+    }
+}
+
+test "paint uses a two-line header, contextual footer, and which-key prompt" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1,1 +1,1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "two", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234",
+            summary: "a very long title that would have collided with the forge indicator on one header line",
+            files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 3u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.width = 80u64
+        ui.height = 12u64
+        ui.forge_name = "gh"
+        ui.origin = "https://github.com/org/repo"
+        ui.cursor = 2u64
+        let lines: Vec<VLine> = build_lines(ui)
+        let g: terminal.Grid = terminal.new_grid(80u64, 12u64)
+        paint(mut g, ui, lines.view_of())
+        assert grid_row_text(g, 0u64).contains("a very long title")
+        assert !grid_row_text(g, 0u64).contains("forge: gh")
+        assert grid_row_text(g, 1u64).contains("forge: gh") && grid_row_text(g, 1u64).contains("github.com/org/repo")
+        assert grid_row_text(g, 2u64).contains("a.txt")
+        assert grid_row_text(g, 11u64).contains("t todo") && grid_row_text(g, 11u64).contains("? help")
+
+        // File-header context swaps hints to file actions.
+        ui.cursor = 0u64
+        let lines2: Vec<VLine> = build_lines(ui)
+        let g2: terminal.Grid = terminal.new_grid(80u64, 12u64)
+        paint(mut g2, ui, lines2.view_of())
+        assert grid_row_text(g2, 11u64).contains("Space collapse") && grid_row_text(g2, 11u64).contains("M file")
+
+        // Narrower footers drop whole low-priority hints instead of cutting words off.
+        let narrow: str = context_footer(ui, 40u64)
+        assert narrow.str_width() <= 40u64
+        assert narrow.contains("Space collapse") && narrow.contains("? help")
+        assert !narrow.contains("U prev")
+
+        // A pending prefix shows its continuations instead of status/footer hints.
+        ui.status = "ignored while pending".clone()
+        let _ = on_key(mut ui, '[', 0u8, terminal.KEY_PRESS)
+        assert ui.pending_keys.len() == 1u64
+        let g3: terminal.Grid = terminal.new_grid(120u64, 12u64)
+        paint(mut g3, ui, lines2.view_of())
+        let foot3: str = grid_row_text(g3, 11u64)
+        assert foot3.contains("f Previous file") && foot3.contains("h Previous hunk")
+        assert foot3.contains("t Previous thread") && foot3.contains("d Previous draft")
+        assert foot3.contains("Esc cancel") && !foot3.contains("ignored while pending")
+        let g3b: terminal.Grid = terminal.new_grid(80u64, 12u64)
+        paint(mut g3b, ui, lines2.view_of())
+        let foot3b: str = grid_row_text(g3b, 11u64)
+        assert foot3b.contains("Esc cancel") && !foot3b.contains("d Previous draft")
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.pending_keys.len() == 0u64
+
+        // Composer mode advertises its non-registry editing keys.
+        ui.status = "".clone()
+        ui.input = .Some(Composer {
+            kind: Kind.Todo, row: 2u64, file: "a.txt".clone(), side: Side.New,
+            start_line: 1u64, end_line: 1u64, quote: ["two".clone()],
+            text: tui.TextInputState.single_line(), edit_id: .None, forge_action: .None,
+        })
+        let lines4: Vec<VLine> = build_lines(ui)
+        let g4: terminal.Grid = terminal.new_grid(80u64, 12u64)
+        paint(mut g4, ui, lines4.view_of())
+        let foot4: str = grid_row_text(g4, 11u64)
+        assert foot4.contains("Ctrl-s save") && foot4.contains("Esc cancel") && foot4.contains("Ctrl-o editor")
+
+        // Custom keybinds show up in contextual hints.
+        ui.input = .None
+        ui.cursor = 2u64
+        ui.keymap = keymap_with([KeyBindSpec { key: "t", commands: ["mark_reviewed"] }])
+        let lines5: Vec<VLine> = build_lines(ui)
+        let g5: terminal.Grid = terminal.new_grid(80u64, 12u64)
+        paint(mut g5, ui, lines5.view_of())
+        let foot5: str = grid_row_text(g5, 11u64)
+        assert foot5.contains("m reviewed") && !foot5.contains("t todo")
+    }
+}
 
 test "command palette opens grammar catalog with current file language first" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
@@ -1133,7 +1348,7 @@ test "composer renders in place only, as a green-bordered box" {
         cursor_comment: .None, scroll: 0u64, state: default_state(), comment_rows: [], input: .None,
         picker: .None, search: .None, search_query: "", editor: .None, kill_ring: KillRing.new(),
         pending_keys: [], keymap: keymap_with([]), reply_indent: 4u64, pull: .None, pr_choices: [], forge_pending: ForgePending.None, show_threads: true, pending_clear: false, visual: .None,
-        dirty: false, status: "", help: false, width: 60u64, height: 20u64, work_sig: "",
+        dirty: false, status: "", width: 60u64, height: 20u64, work_sig: "",
         pal: default_palette(),
     }
     let lines: Vec<VLine> = build_lines(ui)
@@ -3221,8 +3436,8 @@ test "paint escapes terminal hazards in header, diff rows, and footer" {
     for r in 0..12u64 { all.push(grid_row_text(g, r)) }
     assert !all.contains("\u{1b}") && !all.contains("\u{202e}")
     assert grid_row_text(g, 0u64).contains("x1b")
-    assert grid_row_text(g, 1u64).contains("x1b")
-    assert grid_row_text(g, 3u64).contains("x1b") && grid_row_text(g, 3u64).contains("202e")
+    assert grid_row_text(g, 2u64).contains("x1b")
+    assert grid_row_text(g, 4u64).contains("x1b") && grid_row_text(g, 4u64).contains("202e")
     assert grid_row_text(g, 11u64).contains("202e")
 }
 
@@ -3385,24 +3600,24 @@ test "paint shows staged sidebar badges, escapes paths, and hides sidebar on tog
     let lines: Vec<VLine> = build_lines(ui)
     let g: terminal.Grid = terminal.new_grid(80u64, 10u64)
     paint(mut g, ui, lines.view_of())
-    let row1: str = grid_row_text(g, 1u64)
-    let row2: str = grid_row_text(g, 2u64)
-    let row3: str = grid_row_text(g, 3u64)
-    let row4: str = grid_row_text(g, 4u64)
+    let row1: str = grid_row_text(g, 2u64)
+    let row2: str = grid_row_text(g, 3u64)
+    let row3: str = grid_row_text(g, 4u64)
+    let row4: str = grid_row_text(g, 5u64)
     assert row1.contains("Review 0/2") && row1.contains("a.txt")
     assert row2.contains("a.txt") && row3.contains("staged")
     assert row4.contains("bad") && !row4.contains("\u{1b}")
     assert !row1.contains("\u{1b}") && !row2.contains("\u{1b}") && !row3.contains("\u{1b}")
-    assert terminal.cell_text(g, sw, 1u64) == "│"
+    assert terminal.cell_text(g, sw, 2u64) == "│"
 
     // Collapsed sidebar is absent and the diff starts at column zero.
     ui.sidebar_open = false
     let lines2: Vec<VLine> = build_lines(ui)
     let g2: terminal.Grid = terminal.new_grid(80u64, 10u64)
     paint(mut g2, ui, lines2.view_of())
-    let row1b: str = grid_row_text(g2, 1u64)
+    let row1b: str = grid_row_text(g2, 2u64)
     assert !row1b.contains("Review 0/2")
-    assert terminal.cell_text(g2, 0u64, 1u64) == "▾"
+    assert terminal.cell_text(g2, 0u64, 2u64) == "▾"
 
     // Too-narrow terminals hide the sidebar even when open.
     ui.sidebar_open = true
@@ -3579,13 +3794,13 @@ test "sidebar tree groups directories, puts review state below names, and colors
     let lines: Vec<VLine> = build_lines(ui)
     let g: terminal.Grid = terminal.new_grid(80u64, 24u64)
     paint(mut g, ui, lines.view_of())
-    assert terminal.cell_style(g, 1u64, 2u64).fg == pal.comment
     assert terminal.cell_style(g, 1u64, 3u64).fg == pal.comment
     assert terminal.cell_style(g, 1u64, 4u64).fg == pal.comment
     assert terminal.cell_style(g, 1u64, 5u64).fg == pal.comment
-    assert terminal.cell_style(g, 1u64, 6u64).fg == pal.add
+    assert terminal.cell_style(g, 1u64, 6u64).fg == pal.comment
     assert terminal.cell_style(g, 1u64, 7u64).fg == pal.add
-    assert terminal.cell_style(g, 1u64, 9u64).fg == pal.fg
+    assert terminal.cell_style(g, 1u64, 8u64).fg == pal.add
+    assert terminal.cell_style(g, 1u64, 10u64).fg == pal.fg
 }
 
 test "auto-refresh reloads on a new untracked file in uncommitted scope" {

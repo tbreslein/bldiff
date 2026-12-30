@@ -24,70 +24,80 @@ pub struct KeyBinding {
 pub struct CommandInfo {
     pub id: str
     pub title: str
+    pub group: str = ""
+    pub description: str = ""
+    pub aliases: Vec<str> = []
 }
 
-fn cmd(id: str, title: str) -> CommandInfo { CommandInfo { id: id.clone(), title: title.clone() } }
+fn cmd(id: str, title: str, group: str, description: str, aliases: Vec<str>) -> CommandInfo {
+    CommandInfo { id: id.clone(), title: title.clone(), group: group.clone(), description: description.clone(), aliases: aliases.clone() }
+}
+
+/// Display order for command groups in help and palette surfaces.
+pub fn command_group_order() -> Vec<str> {
+    ["Navigate".clone(), "Review".clone(), "View".clone(), "Comments".clone(), "Forge".clone(), "Setup".clone()]
+}
 
 pub fn commands() -> Vec<CommandInfo> {
     [
-        cmd("move_down", "Move down"),
-        cmd("move_up", "Move up"),
-        cmd("page_down", "Page down"),
-        cmd("page_up", "Page up"),
-        cmd("top", "Top of diff"),
-        cmd("bottom", "Bottom of diff"),
-        cmd("prev_file", "Previous file"),
-        cmd("next_file", "Next file"),
-        cmd("prev_hunk", "Previous hunk"),
-        cmd("next_hunk", "Next hunk"),
-        cmd("expand_hunk", "Expand hunk context"),
-        cmd("collapse_hunk", "Collapse hunk context"),
-        cmd("expand_all_hunks", "Expand all hunks in file"),
-        cmd("toggle_collapse", "Collapse/expand file or hunk"),
-        cmd("toggle_sidebar", "Toggle review sidebar"),
-        cmd("mark_reviewed", "Mark hunk/file reviewed"),
-        cmd("mark_file_reviewed", "Mark whole file reviewed"),
-        cmd("next_unreviewed", "Jump to next unreviewed hunk"),
-        cmd("prev_unreviewed", "Jump to previous unreviewed hunk"),
-        cmd("prev_thread", "Previous thread"),
-        cmd("next_thread", "Next thread"),
-        cmd("prev_draft", "Previous draft"),
-        cmd("next_draft", "Next draft"),
-        cmd("center", "Center selected line"),
-        cmd("toggle_range", "Toggle range selection"),
-        cmd("new_todo", "New todo (for agent)"),
-        cmd("new_question", "New ask (for agent)"),
-        cmd("new_comment", "New PR comment"),
-        cmd("copy_selection", "Copy line/range to clipboard"),
-        cmd("edit_draft", "Edit draft / toggle PR discussion"),
-        cmd("reanchor_stale", "Re-anchor stale draft"),
-        cmd("delete_draft", "Delete selected draft"),
-        cmd("send", "Send drafts"),
-        cmd("reload", "Reload diff"),
-        cmd("scope_picker", "Change diff scope"),
-        cmd("open_editor", "Open file in $$EDITOR"),
-        cmd("search", "Search diff"),
-        cmd("search_next", "Next search match"),
-        cmd("search_prev", "Previous search match"),
-        cmd("clear_state", "Clear scope comment state"),
-        cmd("clear_all_state", "Clear all bldiff state"),
-        cmd("help", "Toggle help"),
-        cmd("cancel", "Cancel / clear selection"),
-        cmd("quit", "Quit"),
-        cmd("toggle_threads", "Toggle PR discussions"),
-        cmd("reply_thread", "Reply to PR discussion"),
-        cmd("edit_forge_comment", "Edit own PR comment"),
-        cmd("submit_pr", "Submit PR comments"),
-        cmd("sync_pr", "Sync PR comments"),
-        cmd("switch_forge", "Switch forge"),
-        cmd("submit_github", "Submit PR comments to GitHub"),
-        cmd("submit_gitlab", "Submit PR comments to GitLab"),
-        cmd("submit_tangled", "Submit PR comments to Tangled"),
-        cmd("command_palette", "Open command palette"),
-        cmd("keybind_list", "List configured keybinds"),
-        cmd("install_grammar", "Install grammar"),
-        cmd("update_grammar", "Update grammar"),
-        cmd("update_all_grammars", "Update all grammars"),
+        cmd("move_down", "Move down", "Navigate", "Move cursor down one row or comment box", ["down", "next"]),
+        cmd("move_up", "Move up", "Navigate", "Move cursor up one row or comment box", ["up", "previous"]),
+        cmd("page_down", "Page down", "Navigate", "Move half a page down", ["scroll", "down"]),
+        cmd("page_up", "Page up", "Navigate", "Move half a page up", ["scroll", "up"]),
+        cmd("top", "Top of diff", "Navigate", "Jump to the top of the diff", ["start", "home"]),
+        cmd("bottom", "Bottom of diff", "Navigate", "Jump to the bottom of the diff", ["end"]),
+        cmd("prev_file", "Previous file", "Navigate", "Jump to the previous changed file", ["file", "back"]),
+        cmd("next_file", "Next file", "Navigate", "Jump to the next changed file", ["file", "forward"]),
+        cmd("prev_hunk", "Previous hunk", "Navigate", "Jump to the previous hunk", ["hunk", "back"]),
+        cmd("next_hunk", "Next hunk", "Navigate", "Jump to the next hunk", ["hunk", "forward"]),
+        cmd("expand_hunk", "Expand hunk context", "View", "Show 10 more hidden context lines around this hunk", ["context", "unfold"]),
+        cmd("collapse_hunk", "Collapse hunk context", "View", "Hide expanded context around this hunk", ["context", "fold"]),
+        cmd("expand_all_hunks", "Expand all hunks in file", "View", "Show all hidden context in the current file", ["unfold", "file"]),
+        cmd("toggle_collapse", "Collapse/expand file or hunk", "View", "Fold or unfold the file/hunk under the cursor", ["fold", "hide", "collapse"]),
+        cmd("toggle_sidebar", "Toggle review sidebar", "View", "Show/hide the review-progress tree sidebar", ["review", "tree", "progress"]),
+        cmd("mark_reviewed", "Mark hunk/file reviewed", "Review", "Mark current hunk reviewed and advance; file header marks whole file", ["mark", "reviewed", "check"]),
+        cmd("mark_file_reviewed", "Mark whole file reviewed", "Review", "Mark/unmark the entire current file reviewed", ["mark", "file", "reviewed"]),
+        cmd("next_unreviewed", "Jump to next unreviewed hunk", "Review", "Jump to the next hunk not marked reviewed", ["unreviewed", "next"]),
+        cmd("prev_unreviewed", "Jump to previous unreviewed hunk", "Review", "Jump to the previous hunk not marked reviewed", ["unreviewed", "previous"]),
+        cmd("prev_thread", "Previous thread", "Navigate", "Jump to the previous comment or PR discussion", ["comment", "discussion"]),
+        cmd("next_thread", "Next thread", "Navigate", "Jump to the next comment or PR discussion", ["comment", "discussion"]),
+        cmd("prev_draft", "Previous draft", "Navigate", "Jump to the previous unsealed draft", ["draft", "comment"]),
+        cmd("next_draft", "Next draft", "Navigate", "Jump to the next unsealed draft", ["draft", "comment"]),
+        cmd("center", "Center selected line", "Navigate", "Center the selected line in the viewport", ["center", "scroll"]),
+        cmd("toggle_range", "Toggle range selection", "Review", "Start or cancel a range selection in this hunk", ["range", "select", "visual"]),
+        cmd("new_todo", "New todo (for agent)", "Comments", "Add a [todo] note for the agent on this line/range", ["todo", "comment"]),
+        cmd("new_question", "New ask (for agent)", "Comments", "Add an [ask] question for the agent on this line/range", ["ask", "question", "comment"]),
+        cmd("new_comment", "New PR comment", "Comments", "Add a PR comment for the forge on this line/range", ["comment", "pr"]),
+        cmd("copy_selection", "Copy line/range to clipboard", "Review", "Copy the current line or visual range as raw source", ["copy", "clipboard", "yank"]),
+        cmd("edit_draft", "Edit draft / toggle PR discussion", "Comments", "Edit the selected draft, or collapse/expand a PR discussion", ["edit", "collapse", "discussion"]),
+        cmd("reanchor_stale", "Re-anchor stale draft", "Comments", "Re-anchor the selected stale draft to a live line/range", ["stale", "reanchor", "anchor"]),
+        cmd("delete_draft", "Delete selected draft", "Comments", "Delete the selected draft, sealed view entry, or own PR comment", ["delete", "remove", "comment"]),
+        cmd("send", "Send drafts", "Comments", "Seal live drafts into a submission for bldiff wait", ["seal", "send", "submission"]),
+        cmd("reload", "Reload diff", "Setup", "Reload the current scope, relocating comments and marks", ["refresh", "reload", "reload diff"]),
+        cmd("scope_picker", "Change diff scope", "Setup", "Pick a diff scope: staged, unstaged, commits, branches, or PRs", ["scope", "staged", "unstaged", "pr"]),
+        cmd("open_editor", "Open file in $$EDITOR", "Review", "Open the current file/line in $$EDITOR", ["editor", "edit", "file"]),
+        cmd("search", "Search diff", "Navigate", "Search the diff text", ["find", "search"]),
+        cmd("search_next", "Next search match", "Navigate", "Jump to the next search match", ["find", "match"]),
+        cmd("search_prev", "Previous search match", "Navigate", "Jump to the previous search match", ["find", "match"]),
+        cmd("clear_state", "Clear scope comment state", "Comments", "Clear all comments for this scope/session (C C confirm)", ["clear", "reset", "comments"]),
+        cmd("clear_all_state", "Clear all bldiff state", "Setup", "Remove the entire .git/bldiff state tree after confirmation", ["clear", "reset", "state"]),
+        cmd("help", "Open searchable help", "Setup", "Open the grouped, searchable help sheet", ["help", "keys", "keybindings", "cheatsheet"]),
+        cmd("cancel", "Cancel / clear selection", "Setup", "Cancel the current prompt, range, or pending command", ["cancel", "escape", "close"]),
+        cmd("quit", "Quit", "Setup", "Close bldiff", ["exit", "quit", "close"]),
+        cmd("toggle_threads", "Toggle PR discussions", "Forge", "Show/hide synced PR discussions (local comments stay visible)", ["discussion", "threads", "pr"]),
+        cmd("reply_thread", "Reply to PR discussion", "Forge", "Reply to the selected PR discussion", ["reply", "discussion", "pr"]),
+        cmd("edit_forge_comment", "Edit own PR comment", "Forge", "Edit your own last comment in the selected PR discussion", ["edit", "discussion", "pr"]),
+        cmd("submit_pr", "Submit PR comments", "Forge", "Submit pending PR comments/review to the configured forge", ["submit", "post", "review", "pr"]),
+        cmd("sync_pr", "Sync PR comments", "Forge", "Sync PR/MR discussions from the configured forge", ["sync", "refresh", "discussions", "pr"]),
+        cmd("switch_forge", "Switch forge", "Forge", "Change the saved forge (GitHub/GitLab/Tangled)", ["forge", "github", "gitlab", "tangled"]),
+        cmd("submit_github", "Submit PR comments to GitHub", "Forge", "Submit pending PR comments to GitHub", ["github", "gh", "submit"]),
+        cmd("submit_gitlab", "Submit PR comments to GitLab", "Forge", "Submit pending PR comments to GitLab", ["gitlab", "glab", "submit"]),
+        cmd("submit_tangled", "Submit PR comments to Tangled", "Forge", "Submit pending PR comments to Tangled", ["tangled", "submit"]),
+        cmd("command_palette", "Open command palette", "Setup", "Open the searchable command palette", ["commands", "palette", "run"]),
+        cmd("keybind_list", "List configured keybinds", "Setup", "Show the active configured keymap", ["keys", "keybindings", "shortcuts"]),
+        cmd("install_grammar", "Install grammar", "Setup", "Install a tree-sitter grammar plugin", ["grammar", "tree-sitter", "language"]),
+        cmd("update_grammar", "Update grammar", "Setup", "Rebuild an installed tree-sitter grammar plugin", ["grammar", "rebuild"]),
+        cmd("update_all_grammars", "Update all grammars", "Setup", "Rebuild every installed tree-sitter grammar plugin", ["grammar", "rebuild"]),
     ]
 }
 
@@ -96,6 +106,21 @@ pub fn command_title(id: str) -> str {
         if c.id == id { return c.title.clone() }
     }
     id.clone()
+}
+
+pub fn command_info(id: str) -> Option<CommandInfo> {
+    for c in commands() {
+        if c.id == id { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// First configured key sequence bound to `command_id`, or empty if unbound.
+pub fn primary_binding(keymap: [KeyBinding], command_id: str) -> str {
+    for b in keymap {
+        if b.commands.contains(command_id.clone()) { return b.key.clone() }
+    }
+    "".clone()
 }
 
 fn kb(key: str, cmds: Vec<str>) -> KeyBindSpec { KeyBindSpec { key: key.clone(), commands: cmds.clone() } }
@@ -297,6 +322,57 @@ pub fn bindings_for(keymap: [KeyBinding], command_id: str) -> str {
         if b.commands.contains(command_id.clone()) {
             if out.len() > 0u64 { out.push(", ") }
             out.push(b.key.clone())
+        }
+    }
+    out
+}
+
+/// The keys already pressed in a pending multi-key sequence, e.g. `"["`.
+pub fn sequence_label(keymap: [KeyBinding], seq: [KeyChord]) -> str {
+    if seq.len() == 0u64 { return "".clone() }
+    for b in keymap {
+        if b.chords.len() < seq.len() { continue }
+        let ok: bool = true
+        for i in 0..seq.len() {
+            if !chord_equal(seq[i], b.chords[i]) { ok = false; break }
+        }
+        if !ok { continue }
+        let parts: Vec<str> = b.key.split(" ")
+        let out = ""
+        for i in 0..seq.len() {
+            if i >= parts.len() { break }
+            if out.len() > 0u64 { out.push(" ") }
+            out.push(parts[i].trim().clone())
+        }
+        return out
+    }
+    "".clone()
+}
+
+/// Continuations for a pending key prefix: `"f previous file · h previous hunk"`.
+pub fn prefix_hints(keymap: [KeyBinding], seq: [KeyChord]) -> str {
+    if seq.len() == 0u64 { return "".clone() }
+    let out = ""
+    for b in keymap {
+        if b.chords.len() <= seq.len() { continue }
+        let ok: bool = true
+        for i in 0..seq.len() {
+            if !chord_equal(seq[i], b.chords[i]) { ok = false; break }
+        }
+        if !ok { continue }
+        let parts: Vec<str> = b.key.split(" ")
+        let rem = ""
+        for i in seq.len()..parts.len() {
+            let tok: str = parts[i].trim().clone()
+            if tok.len() == 0u64 { continue }
+            if rem.len() > 0u64 { rem.push(" ") }
+            rem.push(tok)
+        }
+        if rem.len() == 0u64 { continue }
+        let entry: str = "${rem} ${command_chain_title(b.commands.view_of())}"
+        if !out.contains(entry.clone()) {
+            if out.len() > 0u64 { out.push(" · ") }
+            out.push(entry)
         }
     }
     out

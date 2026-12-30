@@ -38,3 +38,24 @@ test "keymap applies overrides as command chains and resolves labels" {
     let space: Vec<KeyChord> = parse_key_sequence("Space")
     assert space.len() == 1u64 && space[0].code == 32u32
 }
+
+test "command metadata and prefix hints drive discovery surfaces" {
+    let km: Vec<KeyBinding> = keymap_with([])
+    match command_info("new_question") {
+        .Some(info) => {
+            assert info.group == "Comments"
+            assert info.description.contains("ask")
+            assert info.aliases.contains("question")
+        },
+        .None => assert false,
+    }
+    assert primary_binding(km.view_of(), "toggle_collapse") == "Space"
+    assert primary_binding(km.view_of(), "keybind_list") == ""
+    let prefix: Vec<KeyChord> = parse_key_sequence("[")
+    assert sequence_label(km.view_of(), prefix.view_of()) == "["
+    let hints: str = prefix_hints(km.view_of(), prefix.view_of())
+    assert hints.contains("f Previous file")
+    assert hints.contains("h Previous hunk")
+    assert hints.contains("t Previous thread")
+    assert hints.contains("d Previous draft")
+}

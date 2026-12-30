@@ -20,7 +20,23 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Latest — hunk-wide range movement + collapsed-comment summary box
+## Latest — discoverability, contextual footer, two-line header
+
+- `keys.blood` `CommandInfo` now carries `group`, `description`, and `aliases`
+  for every command, plus `command_info`, `primary_binding`, `sequence_label`,
+  and `prefix_hints` helpers. `?` opens a searchable, task-grouped help picker
+  with a context-first `Here` section (read-only; Enter/Esc close); the `:`
+  palette is grouped by task, searches titles/ids/groups/aliases/descriptions/
+  keys, and keeps session recents first. Pending multi-key prefixes show
+  which-key continuations in the footer, and the normal footer shows live
+  contextual hints resolved from the active keymap (diff/header/draft/range/
+  PR scope/composer). Tests now 194 pass.
+- TUI header is two lines: title/dirty status on row 0, forge/origin indicator
+  on row 1; body starts at row 2 and `visible_rows` reserves three rows
+  (two header + footer), so long titles cannot collide with the indicator.
+- The old `Ui.help` boolean and long clipped help footer were removed.
+
+## Previous — hunk-wide range movement + collapsed-comment summary box
 
 - Visual `v` range movement is now bounded by the anchor hunk body rather than
   its side: starting on a `-` deletion row can move up/down across context,

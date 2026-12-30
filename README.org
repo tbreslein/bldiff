@@ -25,8 +25,12 @@ Works today:
   draft movement, range selection with visible highlight, inline comment
   boxes (todo / question) with readline editing, wrapping, a kill ring,
   =$EDITOR= hand-off, search, editable/deletable drafts, configurable
-  keybinds (including command chains), a command palette, and viewport
-  centering. The cursor can land on a whole comment box, which highlights
+  keybinds (including command chains), a grouped command palette with alias
+  search and session recents, a searchable task-grouped help picker (with a
+  context-first =Here= section), a context-aware footer, which-key continuation
+  hints for pending prefixes, and viewport centering. The header is two lines
+  (title, then forge/origin indicator) so long titles never collide with the
+  indicator. The cursor can land on a whole comment box, which highlights
   the box and lets you edit or delete drafts. Comments also capture an
   optional semantic anchor (enclosing function/class/definition) and relocate
   inside it before falling back to quoted lines; stale comments stay visible
@@ -208,10 +212,10 @@ The loop:
 | =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
 | =r= | reload the diff; relocate comments, keeping stale ones in the bottom section |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
-| =?= | toggle the key-hint footer |
-| =q=, =Ctrl-c= | close help first, then quit |
+| =?= | open the searchable help picker (context-first =Here= section, all commands grouped by task, filter by title/key/alias; =Esc= closes) |
+| =q=, =Ctrl-c= | quit |
 | =e= | open the current file at the cursor line in =$EDITOR= (=$VISUAL= then =$EDITOR= then =vi=) |
-| =:= | open the command palette (fuzzy list of commands with configured keys) |
+| =:= | open the command palette (grouped commands with configured keys or =unbound=; filter by title, id, group, alias, description, or key; recently run commands appear first) |
 | =/= | search the diff (case-insensitive) |
 | =n= / =N= | next / previous search match |
 | =Enter= | edit the selected draft; on a PR discussion toggle collapse/expand; confirm a pending re-anchor |
@@ -231,6 +235,15 @@ The loop:
 | in the comment box: =Enter= / =Ctrl-s=, =Esc= | save, cancel |
 | in the comment box: =Ctrl-o= | edit the comment body in =$EDITOR= |
 | in the comment box: =Ctrl-a/e/b/f/k/u/w=, =Ctrl-z=, =Ctrl-Shift-z=, =Ctrl-y= / =Alt-y=, =Alt-b/f=, =Alt-d=, =Alt-Backspace=, =Alt/Ctrl+←/→=, =Ctrl-j= (newline) | readline-style editing: movement, kill ring, yank / cycle, undo / redo (redo is =Ctrl-Shift-z=; =Ctrl-y= yanks) |
+
+The footer normally shows live contextual hints for what works where the cursor
+is (diff line, file/hunk header, selected draft/discussion, visual range, PR
+scope) plus =? help=, using the active =[keys]= bindings; a status message or
+busy spinner takes over until cleared. While a multi-key prefix is pending
+(for example =[= or =]=), the footer lists the available continuations and
+=Esc cancel= instead. The command palette also has a =List configured
+keybinds= command (no default keybinding) that opens a floating list of the
+active keymap.
 
 Hunks stay separate change blocks. Hidden context around/between them is folded
 in the row model and hidden by default; set `[ui] show_fold_markers = true` to
@@ -303,9 +316,7 @@ upward range selection puts the composer at the bottom of the range and moves
 the cursor there. Clearing with =C= removes the current scope/session's
 comment state (drafts
 and sealed history); other scope sessions and sealed submissions under
-=submissions/= are kept. The command palette also has a =List configured
-keybinds= command (no default keybinding) that opens a floating list of the
-active keymap.
+=submissions/= are kept.
 
 ** Pickers
 
@@ -576,7 +587,8 @@ prompt for review state (=comment=, =approved=, =request-changes=) and an
 optional review comment (unless =--state= was given); Tangled skips those
 because its CLI has comments only.
 
-The TUI header shows the configured forge and origin (for example
+The TUI header is two lines: the scope/PR title on line 1 and the configured
+forge and origin on line 2 (for example
 =forge: glab · origin: gitlab.com/group/proj=); run =:= → =Switch forge= to
 change the saved forge. In the TUI, =S= (=submit_pr=; it uses the configured
 forge or opens the forge picker) and the command palette's =Submit PR
