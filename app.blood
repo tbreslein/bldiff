@@ -536,8 +536,7 @@ fn apply_saved_view(mut ui: Ui, view: SavedView) -> bool {
     true
 }
 
-fn save_current_view(ui: Ui) needs { std.sys.Fs } {
-    if ui.review.branch.len() == 0u64 { return }
+pub fn current_view(ui: Ui) -> SavedView {
     let view = SavedView {
         mode: scope_mode_key(ui.scope.mode),
         a: ui.scope.a.clone(),
@@ -552,6 +551,12 @@ fn save_current_view(ui: Ui) needs { std.sys.Fs } {
             view.pull_author = pr.author.clone()
         }
     }
+    view
+}
+
+fn save_current_view(ui: Ui) needs { std.sys.Fs } {
+    if ui.review.branch.len() == 0u64 { return }
+    let view = current_view(ui)
     let _ = try { save_saved_view(ui.git_dir, ui.review.branch.clone(), view)? } catch { _ => () }
 }
 

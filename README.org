@@ -165,6 +165,7 @@ beside it.
 bldiff [--config FILE]        review uncommitted changes in the TUI
 bldiff show <path[:line]>     move the running TUI to a file or line
 bldiff next                   move the running TUI to the next changed file
+bldiff scope [--json]         print the active review scope (saved view fallback)
 bldiff wait [--json]          print the next sealed submission (blocks)
 bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge
 bldiff clear                   remove all local bldiff state (.git/bldiff)

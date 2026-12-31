@@ -1,7 +1,7 @@
-/// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `wait`, `skill`.
+/// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `scope`, `wait`, `skill`.
 namespace bldiff
 
-pub const VERSION: str = "0.2.1"
+pub const VERSION: str = "1.1.0"
 
 fn usage() -> str {
     let s = "bldiff ${VERSION} — Blood Line Diff\n"
@@ -10,6 +10,7 @@ fn usage() -> str {
     s.push("  bldiff [--config FILE] review uncommitted changes in the TUI\n")
     s.push("  bldiff show <path[:line]>   move the running TUI to a file or line\n")
     s.push("  bldiff next            move the running TUI to the next changed file\n")
+    s.push("  bldiff scope [--json]  print the active review scope (falls back to the saved view)\n")
     s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
     s.push("  bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge\n")
     s.push("  bldiff clear           remove all local bldiff state (.git/bldiff)\n")
@@ -328,11 +329,66 @@ fn request_next(mut ui: Ui) -> str {
 
 fn handle_request(mut ui: Ui, req: str) -> str {
     if req == "next" { return request_next(mut ui) }
+    if req == "scope" { return "ok ${std.json.encode(current_view(ui))}" }
     if req == "ping" { return "ok pong" }
     if std.text.starts_with(req, "show ") {
         return request_show(mut ui, req[5u64..req.len].clone())
     }
     "err unknown command".clone()
+}
+
+fn saved_or_default_view(root: str, git_dir: str) -> SavedView needs { std.sys.Fs } {
+    match load_saved_view(git_dir, head_branch(root)) {
+        .Some(view) => view,
+        .None => SavedView {},
+    }
+}
+
+fn scope_summary(view: SavedView) -> str {
+    if view.pull_id.len() > 0u64 {
+        return "PR #${view.pull_id} — ${view.pull_title} (${view.pull_source} → ${view.pull_target}) by ${view.pull_author}"
+    }
+    if view.a.len() > 0u64 && view.b.len() > 0u64 {
+        return "${view.mode}: ${view.a} vs ${view.b}"
+    }
+    if view.a.len() > 0u64 {
+        return "${view.mode}: ${view.a}"
+    }
+    view.mode.clone()
+}
+
+fn run_scope(root: str, git_dir: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.os.Libc } {
+    let json: bool = false
+    let i = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        if a == "--json" {
+            json = true
+            i += 1u64
+        } else {
+            eprint("bldiff: scope accepts only --json")
+            return 2
+        }
+    }
+    let live: Option<SavedView> = .None
+    match request(git_dir.clone(), "scope".clone()) {
+        .Some(reply) => {
+            if std.text.starts_with(reply.clone(), "ok ") {
+                live = try { .Some(std.json.decode<SavedView>(reply[3u64..reply.len()])?) } catch { _ => .None }
+            }
+        },
+        .None => (),
+    }
+    let view: SavedView = match live {
+        .Some(v) => v,
+        .None => saved_or_default_view(root, git_dir),
+    }
+    if json {
+        write_out("${std.json.encode(view)}\n")
+    } else {
+        write_out("${scope_summary(view)}\n")
+    }
+    0
 }
 
 fn run_wait(git_dir: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.os.Libc } {
@@ -917,6 +973,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         let json: bool = args.len() > 1u64 && args[1] == "--json"
         return run_wait(git_dir, json)
     }
+    if verb == "scope" { return run_scope(root, git_dir, args) }
     if verb == "show" {
         let arg: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
         if arg.len() == 0u64 { eprint("bldiff: show needs <path[:line]>"); return 2 }

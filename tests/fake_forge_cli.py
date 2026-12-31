@@ -168,9 +168,30 @@ exit 1
         publishes = [line for line in calls_after.splitlines() if "note draft publish" in line]
         assert len(publishes) == 1, publishes
 
+        # Scope falls back to the saved per-branch view when no TUI is listening.
+        view_dir = root / ".git" / "bldiff" / "views"
+        view_dir.mkdir(parents=True, exist_ok=True)
+        saved_view = {
+            "mode": "branch_pair", "a": "main", "b": "feat",
+            "pull_id": "7", "pull_title": "Fix bug",
+            "pull_source": "feat", "pull_target": "main", "pull_author": "alice",
+        }
+        (view_dir / "main.json").write_text(json.dumps(saved_view))
+        r = bldiff_run("scope", "--json")
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        assert json.loads(r.stdout) == saved_view, r.stdout
+        r = bldiff_run("scope")
+        assert r.returncode == 0 and "PR #7 — Fix bug (feat → main) by alice" in r.stdout, (r.returncode, r.stdout, r.stderr)
+        (view_dir / "main.json").unlink()
+        r = bldiff_run("scope", "--json")
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        assert json.loads(r.stdout)["mode"] == "uncommitted", r.stdout
+
         # Bad arguments fail with usage code 2 and do not invoke stubs.
         r = bldiff_run("pr-list", "--gh")
         assert r.returncode == 2 and "--filter" in r.stderr, (r.returncode, r.stderr)
+        r = bldiff_run("scope", "--bogus")
+        assert r.returncode == 2 and "--json" in r.stderr, (r.returncode, r.stderr)
 
         calls = log.read_text()
         assert "pr list --state open --limit 100" in calls and "--author @me" in calls, calls

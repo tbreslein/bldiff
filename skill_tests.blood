@@ -7,6 +7,8 @@ test "bldiff skill text teaches the review loop and CLI verbs" {
     assert s.contains("bldiff wait --json")
     assert s.contains("bldiff show")
     assert s.contains("bldiff next")
+    assert s.contains("bldiff scope [--json]")
+    assert s.contains("pull_source")
     assert s.contains("bldiff submit")
     assert s.contains("[todo]")
     assert s.contains("[question]")

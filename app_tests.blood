@@ -1364,6 +1364,32 @@ test "IPC show and next clear comment and range selection state" {
     assert ui.reanchor is .None
 }
 
+test "current view exposes scope and PR metadata over IPC" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "one", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main", base: "main", head: "feat", head_short: "abc1234", summary: "main vs feat",
+        files: [FilePatch { path: "a.txt", row_start: 0u64, row_end: 2u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    assert current_view(ui).mode == "uncommitted"
+    ui.scope = Scope { mode: ScopeMode.BranchVsBranch, a: "main".clone(), b: "feat".clone() }
+    ui.pull = .Some(PullRequest {
+        id: "7".clone(), title: "Fix bug".clone(), source: "feat".clone(), target: "main".clone(), author: "alice".clone(),
+    })
+    let view = current_view(ui)
+    assert view.mode == "branch_pair" && view.a == "main" && view.b == "feat"
+    assert view.pull_id == "7" && view.pull_title == "Fix bug"
+    assert view.pull_source == "feat" && view.pull_target == "main" && view.pull_author == "alice"
+    let reply: str = handle_request(mut ui, "scope".clone())
+    assert std.text.starts_with(reply, "ok ")
+    let decoded: SavedView = try { std.json.decode<SavedView>(reply[3u64..reply.len()])? } catch { _ => { assert false; SavedView {} } }
+    assert decoded.mode == "branch_pair" && decoded.pull_id == "7" && decoded.pull_title == "Fix bug"
+}
+
 test "comment and composer ranges highlight matching diff rows" {
     let rows: Vec<Row> = [
         Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
