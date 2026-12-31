@@ -20,7 +20,32 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Latest — grammar follow-ups
+## Latest — forge reliability
+
+- GitLab retry idempotence: `submit_gitlab` writes a per-submission journal
+  at `.git/bldiff/forge-attempts/glab-<id>.json` after each successful draft
+  create (plus published/approved flags), validated against submission id /
+  branch / head_short / comment count. Retries skip created drafts and
+  finished publish/approve steps; `post_prepared_submission` clears the
+  journal only after the forge cursor advances. Fake `glab` integration covers
+  a second-comment create failure then retry (3 total creates, 1 publish).
+- Thread resolve/unresolve: `Comment.remote_resolved` / `ForgeThread.resolved`;
+  GitLab parses discussion/note `resolved`, GitHub `load_forge_threads`
+  augments REST threads with GraphQL `reviewThreads` metadata (thread id +
+  `isResolved`), reconcile persists the state and renders `· resolved`.
+  `X`/`resolve_thread` queues `ForgeJobKind.SetResolved { resolved }`
+  (`forge-resolve` child verb) and calls `set_forge_thread_resolved` (GitHub
+  GraphQL mutations, GitLab PUT `resolved=true|false`); Tangled is
+  capability-gated with a clear status.
+- Own-comment picker: `E` opens `PickKind.ForgeEditTarget` when a thread has
+  several own comments/replies (single own comment still opens directly);
+  labels show author + excerpt and `ForgeAction.Edit` targets the chosen id.
+- Tangled capability check (from `tangled` CLI help): `comment reply` is only
+  for issues; PR comments cannot be threaded and have no resolve support.
+  PR replies remain top-level combined comments and resolve is refused.
+  Tests now 210 pass.
+
+## Previous — grammar follow-ups
 
 - More built-in known grammars/tags: added java, c_sharp, ruby, php, kotlin,
   scala, zig, hcl, dockerfile, nix, r, elixir, diff (with aliases); example
@@ -881,10 +906,10 @@ Rough priority (details in DESIGN §9, §11, §12, §13):
 
 1. Tune `bldiff skill` / markdown wording with real harnesses; concrete
    opencode slash-command example.
-2. Forge reliability refinements: retry-idempotent GitLab posting (midway
-   failures can still duplicate draft notes), thread resolve/unresolve,
-   choosing among multiple own comments in a thread, richer Tangled support if
-   its CLI/API exposes inline/threaded comments.
+2. ~~Forge reliability refinements: retry-idempotent GitLab posting, thread
+   resolve/unresolve, choosing among multiple own comments in a thread~~
+   (done; see Latest). Tangled inline/threaded comments remain unavailable in
+   its CLI.
 3. ~~Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
    built-in known grammars/tags, and tree-sitter syntax highlighting/structural
    movement using the same bridge/node stream.~~ (done; see Latest; deeper

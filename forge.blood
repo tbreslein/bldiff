@@ -521,21 +521,81 @@ fn submit_github(root: str, sub: Submission, state: ReviewState, body: str) -> O
     .None
 }
 
-fn submit_gitlab(root: str, sub: Submission, state: ReviewState, body: str) -> Option<str> needs { std.sys.Process } {
-    for c in sub.comments {
+/// Retry journal for GitLab draft creation/publish, keyed by submission id. Draft creates are
+/// persisted after each success so a midway failure retried later skips existing drafts.
+@derive(std.Json)
+struct GlabAttempt {
+    priv submission_id: u64 = 0u64
+    priv branch: str = ""
+    priv head_short: str = ""
+    priv comment_count: u64 = 0u64
+    priv created: Vec<u64> = []
+    priv published: bool = false
+    priv approved: bool = false
+}
+
+fn glab_attempt_path(git_dir: str, sub_id: u64) -> str {
+    std.path.join(std.path.join(std.path.join(git_dir, "bldiff"), "forge-attempts"), "glab-${sub_id}.json")
+}
+
+fn new_glab_attempt(sub: Submission) -> GlabAttempt {
+    GlabAttempt {
+        submission_id: sub.id, branch: sub.branch.clone(), head_short: sub.head_short.clone(),
+        comment_count: sub.comments.len(),
+    }
+}
+
+fn load_glab_attempt(git_dir: str, sub: Submission) -> GlabAttempt needs { std.sys.Fs } {
+    let path: str = glab_attempt_path(git_dir, sub.id)
+    let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => return new_glab_attempt(sub.clone()) }
+    let a: GlabAttempt = try { std.json.decode<GlabAttempt>(text)? } catch { _ => return new_glab_attempt(sub.clone()) }
+    if a.submission_id != sub.id || a.branch != sub.branch || a.head_short != sub.head_short || a.comment_count != sub.comments.len() {
+        return new_glab_attempt(sub)
+    }
+    a
+}
+
+fn save_glab_attempt(git_dir: str, attempt: GlabAttempt) -> bool needs { std.sys.Fs } {
+    let dir: str = std.path.join(std.path.join(git_dir, "bldiff"), "forge-attempts")
+    let made: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
+    if !made { return false }
+    try { std.sys.write_text(glab_attempt_path(git_dir, attempt.submission_id), std.json.encode(attempt))?; true } catch { _ => false }
+}
+
+fn clear_glab_attempt(git_dir: str, sub_id: u64) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(glab_attempt_path(git_dir, sub_id))? } catch { _ => () }
+}
+
+fn submit_gitlab(root: str, git_dir: str, sub: Submission, state: ReviewState, body: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let attempt: GlabAttempt = load_glab_attempt(git_dir.clone(), sub.clone())
+    for i in 0..sub.comments.len() {
+        if attempt.created.contains(i) { continue }
+        let c = sub.comments[i]
         let run = run_tool(root, glab_draft_create_args(c.clone()))
         if !run.ok { return .Some(tool_error_text("glab mr note draft create (${c.file})", run)) }
+        attempt.created.push(i)
+        if !save_glab_attempt(git_dir.clone(), attempt.clone()) {
+            return .Some("created GitLab draft note but could not save retry state (${glab_attempt_path(git_dir, sub.id)})".clone())
+        }
     }
     let need_publish: bool = sub.comments.len() > 0u64
         || body.trim().len() > 0u64
         || state is ReviewState.RequestChanges
-    if need_publish {
+    if need_publish && !attempt.published {
         let published = run_tool(root, glab_draft_publish_args(state, body))
         if !published.ok { return .Some(tool_error_text("glab mr note draft publish", published)) }
+        attempt.published = true
+        if !save_glab_attempt(git_dir.clone(), attempt.clone()) {
+            return .Some("published GitLab drafts but could not save retry state".clone())
+        }
     }
-    if state is ReviewState.Approve {
+    if state is ReviewState.Approve && !attempt.approved {
         let approved = run_tool(root, glab_approve_args())
         if !approved.ok { return .Some(tool_error_text("glab mr approve", approved)) }
+        attempt.approved = true
+        if !save_glab_attempt(git_dir.clone(), attempt.clone()) {
+            return .Some("approved GitLab merge request but could not save retry state".clone())
+        }
     }
     .None
 }
@@ -559,7 +619,7 @@ pub fn post_prepared_submission(forge: Forge, root: str, git_dir: str, sub: Subm
     if !nothing_to_post {
         let err: Option<str> = match forge {
             Forge.GitHub => submit_github(root, sub.clone(), state, body),
-            Forge.GitLab => submit_gitlab(root, sub.clone(), state, body),
+            Forge.GitLab => submit_gitlab(root, git_dir.clone(), sub.clone(), state, body),
             Forge.Tangled => submit_tangled(root, sub.clone()),
         }
         match err {
@@ -572,6 +632,7 @@ pub fn post_prepared_submission(forge: Forge, root: str, git_dir: str, sub: Subm
     if !advanced {
         return .Some("posted submission #${sub.id} to ${consumer}, but could not advance its cursor".clone())
     }
+    if forge is Forge.GitLab { clear_glab_attempt(git_dir.clone(), sub.id) }
     .None
 }
 
@@ -701,13 +762,14 @@ pub struct ForgeComment {
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct ForgeThread {
-    pub id: str,
-    pub file: str,
-    pub side: Side,
-    pub start_line: u64,
-    pub end_line: u64,
-    pub collapsed: bool,
-    pub comments: Vec<ForgeComment>,
+    pub id: str = "",
+    pub file: str = "",
+    pub side: Side = Side.New,
+    pub start_line: u64 = 0u64,
+    pub end_line: u64 = 0u64,
+    pub collapsed: bool = false,
+    pub comments: Vec<ForgeComment> = [],
+    pub resolved: bool = false,
 }
 
 @derive(std.Json)
@@ -827,7 +889,8 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
                 || old.start_line != new_start || old.end_line != new_end
             let changed: bool = old.body != root.body || old.remote_id != root.id
                 || old.remote_thread != th.id || old.remote_author != root.author
-                || old.remote_mine != root.mine || old.remote_replies != replies || loc_changed
+                || old.remote_mine != root.mine || old.remote_replies != replies
+                || old.remote_resolved != th.resolved || loc_changed
             if changed {
                 let quote: Vec<str> = if loc_changed { [] } else { old.quote.clone() }
                 let anchor: Option<SemanticAnchor> = if loc_changed { .None } else { old.anchor.clone() }
@@ -844,6 +907,7 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
                     remote_author: root.author.clone(),
                     remote_mine: root.mine,
                     remote_replies: replies.clone(),
+                    remote_resolved: th.resolved,
                     ..old
                 }
             }
@@ -885,6 +949,7 @@ pub fn reconcile_forge_threads(forge: Forge, state: StateData, threads: Vec<Forg
                 remote_mine: root.mine,
                 remote_replies: replies,
                 remote_collapsed: false,
+                remote_resolved: th.resolved,
             })
             next_id += 1u64
             added += 1u64
@@ -991,12 +1056,59 @@ struct GlNoteJson {
     author: Option<GlUserJson>
     position: Option<GlPosJson>
     system: bool = false
+    resolved: Option<bool> = .None
 }
 
 @derive(std.Json)
 struct GlDiscussionJson {
     id: str = ""
     notes: Vec<GlNoteJson> = []
+    resolved: Option<bool> = .None
+}
+
+@derive(std.Json)
+struct GhGqlCommentNode { databaseId: u64 = 0 }
+
+@derive(std.Json)
+struct GhGqlCommentConn { nodes: Vec<GhGqlCommentNode> = [] }
+
+@derive(std.Json)
+struct GhGqlThreadNode {
+    id: str = ""
+    isResolved: bool = false
+    comments: GhGqlCommentConn = GhGqlCommentConn {}
+}
+
+@derive(std.Json)
+struct GhGqlThreadConn { nodes: Vec<GhGqlThreadNode> = [] }
+
+@derive(std.Json)
+struct GhGqlPrNode { reviewThreads: GhGqlThreadConn = GhGqlThreadConn {} }
+
+@derive(std.Json)
+struct GhGqlRepoNode { pullRequest: GhGqlPrNode = GhGqlPrNode {} }
+
+@derive(std.Json)
+struct GhGqlData { repository: GhGqlRepoNode = GhGqlRepoNode {} }
+
+@derive(std.Json)
+struct GhGqlRoot { data: GhGqlData = GhGqlData {} }
+
+@derive(std.Eq, std.Show)
+pub struct GhThreadMeta {
+    pub id: str = ""
+    pub root_id: str = ""
+    pub resolved: bool = false
+}
+
+pub fn parse_gh_thread_meta(text: str) -> Option<Vec<GhThreadMeta>> {
+    let root: GhGqlRoot = try { std.json.decode<GhGqlRoot>(text)? } catch { _ => return .None }
+    let out: Vec<GhThreadMeta> = []
+    for th in root.data.repository.pullRequest.reviewThreads.nodes {
+        let root_id: str = if th.comments.nodes.len() > 0u64 { "${th.comments.nodes[0].databaseId}" } else { "".clone() }
+        out.push(GhThreadMeta { id: th.id.clone(), root_id, resolved: th.isResolved })
+    }
+    .Some(out)
 }
 
 pub fn parse_gh_prs(text: str) -> Option<Vec<PullRequest>> {
@@ -1204,11 +1316,16 @@ pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
         let side: Side = Side.New
         let start_line: u64 = 0u64
         let end_line: u64 = 0u64
+        let resolved = d.resolved ?? false
         for n in d.notes {
             if n.system { continue }
             let author: str = match n.author { .Some(u) => u.username.clone(), .None => "".clone() }
             let mine: bool = login.len() > 0u64 && author == login
             if comments.len() == 0u64 {
+                match n.resolved {
+                    .Some(b) => if d.resolved is .None { resolved = b },
+                    .None => (),
+                }
                 match n.position {
                     .Some(pos) => {
                         let (f, sd, sl, el) = gl_note_location(pos)
@@ -1224,7 +1341,7 @@ pub fn parse_gl_threads(text: str, login: str) -> Option<Vec<ForgeThread>> {
         let tid: str = if d.id.len() > 0u64 { d.id.clone() } else { comments[0].id.clone() }
         out.push(ForgeThread {
             id: tid, file: file.clone(), side, start_line, end_line,
-            collapsed: false, comments,
+            collapsed: false, comments, resolved,
         })
     }
     .Some(out)
@@ -1439,7 +1556,19 @@ pub fn load_forge_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoa
             let r = run_tool(root, ["gh", "api", endpoint, "--paginate"])
             if !r.ok { return ThreadLoadResult { items: [], error: tool_error_text("gh api pulls comments", r) } }
             match parse_gh_threads(r.stdout, login) {
-                .Some(items) => ThreadLoadResult { items, error: "" },
+                .Some(items) => {
+                    let metas: Vec<GhThreadMeta> = gh_review_threads_meta(root, pr.id.clone()) ?? []
+                    for i in 0..items.len() {
+                        let root_id: str = if items[i].comments.len() > 0u64 { items[i].comments[0].id.clone() } else { "".clone() }
+                        for m in metas.clone() {
+                            if m.root_id == root_id || m.id == items[i].id {
+                                items[i] = ForgeThread { id: m.id.clone(), resolved: m.resolved, ..items[i].clone() }
+                                break
+                            }
+                        }
+                    }
+                    ThreadLoadResult { items, error: "" }
+                },
                 .None => ThreadLoadResult { items: [], error: "could not parse GitHub pull request comments".clone() },
             }
         },
@@ -1465,6 +1594,78 @@ pub fn load_forge_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoa
 
 pub fn fetch_sync_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoadResult needs { std.sys.Process } {
     load_forge_threads(forge, root, pr)
+}
+
+fn gh_repo_slug(root: str) -> Option<(str, str)> needs { std.sys.Process } {
+    let r = run_tool(root, ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
+    if !r.ok { return .None }
+    let full: str = r.stdout.trim().clone()
+    let parts: Vec<str> = full.split("/")
+    if parts.len() != 2u64 { return .None }
+    .Some((parts[0].trim().clone(), parts[1].trim().clone()))
+}
+
+fn gh_review_threads_meta(root: str, pr_id: str) -> Option<Vec<GhThreadMeta>> needs { std.sys.Process } {
+    let .Some((owner, repo)) = gh_repo_slug(root.clone()) else { return .None }
+    let query: str = "query($$owner:String!,$$name:String!,$$number:Int!){repository(owner:$$owner,name:$$name){pullRequest(number:$$number){reviewThreads(first:100){nodes{id isResolved comments(first:100){nodes{databaseId}}}}}}}"
+    let args: Vec<str> = [
+        "gh", "api", "graphql",
+        "-f", "query=${query}",
+        "-f", "owner=${owner}",
+        "-f", "name=${repo}",
+        "-F", "number=${pr_id}",
+    ]
+    let r = run_tool(root, args)
+    if !r.ok { return .None }
+    parse_gh_thread_meta(r.stdout)
+}
+
+fn gh_find_review_thread_id(root: str, pr_id: str, root_id: str) -> Option<str> needs { std.sys.Process } {
+    let .Some(metas) = gh_review_threads_meta(root, pr_id) else { return .None }
+    for m in metas {
+        if m.root_id == root_id || m.id == root_id { return .Some(m.id.clone()) }
+    }
+    .None
+}
+
+pub fn forge_can_resolve(forge: Forge) -> bool {
+    match forge {
+        Forge.GitHub => true,
+        Forge.GitLab => true,
+        Forge.Tangled => false,
+    }
+}
+
+/// Resolves or unresolves a remote discussion. Tangled pull request comments are not resolvable.
+pub fn set_forge_thread_resolved(forge: Forge, root: str, pr: PullRequest, thread_id: str, root_id: str, resolved: bool) -> Option<str> needs { std.sys.Process } {
+    match forge {
+        Forge.GitHub => {
+            let tid: str = if std.text.starts_with(thread_id.clone(), "PRRT_") {
+                thread_id
+            } else {
+                match gh_find_review_thread_id(root.clone(), pr.id.clone(), root_id) {
+                    .Some(x) => x,
+                    .None => return .Some("could not find GitHub review thread for comment ${root_id}".clone()),
+                }
+            }
+            let mutation: str = if resolved {
+                "mutation($$threadId:ID!){resolveReviewThread(input:{threadId:$$threadId}){thread{id isResolved}}}".clone()
+            } else {
+                "mutation($$threadId:ID!){unresolveReviewThread(input:{threadId:$$threadId}){thread{id isResolved}}}".clone()
+            }
+            let r = run_tool(root, ["gh", "api", "graphql", "-f", "query=${mutation}", "-f", "threadId=${tid}"])
+            if !r.ok { return .Some(tool_error_text("gh resolve review thread", r)) }
+            .None
+        },
+        Forge.GitLab => {
+            let endpoint: str = "projects/:fullpath/merge_requests/${pr.id}/discussions/${thread_id}"
+            let val: str = if resolved { "true".clone() } else { "false".clone() }
+            let r = run_tool(root, ["glab", "api", endpoint, "--method", "PUT", "--field", "resolved=${val}"])
+            if !r.ok { return .Some(tool_error_text("glab resolve discussion", r)) }
+            .None
+        },
+        Forge.Tangled => .Some("Tangled pull request comments cannot be resolved/unresolved".clone()),
+    }
 }
 
 pub fn reply_forge_argv(forge: Forge, pr: PullRequest, thread: ForgeThread, body: str) -> Vec<str> {

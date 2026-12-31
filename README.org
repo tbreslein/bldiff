@@ -75,8 +75,9 @@ Works today:
   header, replies bulk-indented by =[ui] reply_indent=). =Y= syncs PR
   comments; syncing also runs on PR scope selection/restore and optionally
   periodically (=[forge] sync_interval=). =T= toggles the remote discussion
-  layer, =Enter= collapses/expands, =R= replies, and =E= edits your own last
-  comment. Local comments are always visible; unanchored discussions appear
+  layer, =Enter= collapses/expands, =R= replies, =E= edits one of your own
+  comments (a picker appears when a thread has several), and =X= resolves or
+  unresolves the selected discussion. Local comments are always visible; unanchored discussions appear
   in a bottom =PR discussions= section.
 - Eleven review scopes through a fuzzy picker: the original eight diff
   scopes plus My pull requests, My pull request reviews, and Any pull request
@@ -112,9 +113,8 @@ top-level lines, renamed/removed symbols, and ranges that span nodes fall back
 to quote relocation (see DESIGN §4).
 
 Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments cannot
-be edited (but can be deleted and retired if still unposted), Tangled CLI
-comments are top-level (no inline/threaded PR comments yet), and GitLab draft
-posting is not retry-idempotent after a midway failure.
+be edited (but can be deleted and retired if still unposted), and Tangled CLI
+comments are top-level (no inline/threaded or resolvable PR comments yet).
 
 * Requirements
 
@@ -233,7 +233,8 @@ The loop:
 | =x= | delete the selected draft, or remove a sealed comment from the current view |
 | =T= | toggle visibility of the remote PR discussion layer (local comments stay visible) |
 | =R= | reply to the selected PR discussion |
-| =E= | edit your own last comment in the selected PR discussion |
+| =E= | edit one of your own comments in the selected PR discussion (picker when several) |
+| =X= | resolve/unresolve the selected PR/MR discussion (GitHub/GitLab; Tangled not supported) |
 | =S= | submit pending PR comments to the configured PR/MR (floating summary/action/comment widget; background spinner) |
 | =Y= | sync PR comments (=sync_pr=; background spinner; resets the periodic timer) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
@@ -701,7 +702,15 @@ local bodies, remote reply additions/edits/deletions update persisted
 =remote_replies=, remote deletions remove local synced discussions, and
 pending copies of synced comments are retired. GitLab =line_range= metadata
 is parsed so multi-line discussions keep their range, and login detection
-parses the GitLab API JSON (works without glab's optional =--jq=). Deleting
+parses the GitLab API JSON (works without glab's optional =--jq=), and
+resolved state is synced for GitLab notes and GitHub review threads (GraphQL
+metadata). =X= resolves/unresolves the selected discussion in the background
+and persists the resolved marker locally; Tangled is capability-gated.
+GitLab draft posting keeps a per-submission retry journal under
+=.git/bldiff/forge-attempts/=: already-created drafts, publish, and approve
+steps are skipped on retry after a midway failure, and the journal clears once
+the forge cursor advances. =E= opens a picker of your own comments when a
+thread has several instead of always choosing the last one. Deleting
 your own synced comment with =x= deletes it on the forge in the background
 (local state is removed only after the delete succeeds); another author's
 synced comment is refused. Sync also runs automatically after
@@ -713,8 +722,8 @@ resolves the current branch's PR in the background before syncing, and PR
 listing for the =My pull requests= / =My reviews= / =Any pull request= scopes
 also runs as a background child job (spinner status, picker opens on success).
 
-*Known limitations:* Tangled comments have no file/line positions, and
-GitLab retry after a midway failure can still duplicate draft notes. Clipboard
+*Known limitations:* Tangled comments have no file/line positions and cannot
+be resolved/unresolved; Tangled replies remain another top-level comment. Clipboard
 copy uses =/usr/bin/pbcopy= (or =pbcopy=) on macOS and
 =wl-copy=/=xclip=/=xsel= on Linux, falling back to the terminal's OSC 52
 escape when no utility is available; =$BLDIFF_CLIPBOARD= overrides the
@@ -749,7 +758,8 @@ distinct =discussion=/=discussion_bg= box style with a root header
 =@author · PR discussion · N replies= (=@author (you)= for your own), reply
 bulk indentation by =[ui] reply_indent= (non-cumulative), =— @author=
 footers, and a bar-only blank separator row between replies. =Enter= collapses/expands (=— @author · N replies collapsed=),
-=R= replies to the selected discussion, and =E= edits your own last comment
+=R= replies to the selected discussion, =E= edits one of your own comments
+(picker when several), and =X= resolves/unresolves it
 in it; both run as background forge jobs with footer spinner feedback and
 immediately sync afterward to refresh persisted state. Multi-line
 comment boxes (local or synced discussions) render underneath the range end
@@ -758,8 +768,7 @@ comments are not threadable in its CLI, so =R= posts another top-level
 comment.
 
 Each sink requires its CLI to be installed and authenticated/logged in. A
-GitLab midway failure leaves the cursor unadvanced and can duplicate draft
-notes on retry.
+GitLab midway failures are retried idempotently via the attempt journal.
 
 * Storage
 

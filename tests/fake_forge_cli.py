@@ -46,6 +46,7 @@ def main() -> int:
         subprocess.run(["git", "config", "user.name", "tester"], cwd=root, check=True)
         log = Path(td) / "calls.log"
 
+        create_counter = Path(td) / "glab-create-count"
         write_stub(
             bin_dir / "gh",
             f"""#!/bin/sh
@@ -55,6 +56,8 @@ case "$*" in
   *"pr list"*) printf '%s\\n' '[{{"number":7,"title":"Fix bug","headRefName":"feat","baseRefName":"main","author":{{"login":"alice"}}}}]' ;;
   *"pr view"*) printf '%s\\n' '{{"number":7,"title":"Fix bug","headRefName":"feat","baseRefName":"main","author":{{"login":"alice"}}}}' ;;
   *"api user"*) printf 'alice\\n' ;;
+  *"api graphql"*) exit 0 ;;
+  *"repo view"*) printf 'alice/proj\\n' ;;
   *"pulls/comments/c1"*) exit 0 ;;
   *) echo "unexpected gh args: $*" >&2; exit 1 ;;
 esac
@@ -69,6 +72,19 @@ case "$*" in
   *"mr list"*) printf '%s\\n' '[{{"iid":9,"title":"Merge me","source_branch":"feat","target_branch":"main","author":{{"username":"bob"}}}}]' ;;
   *"mr view"*) printf '%s\\n' '{{"iid":9,"title":"Merge me","source_branch":"feat","target_branch":"main","author":{{"username":"bob"}}}}' ;;
   *"api user"*) printf '{{"username":"bob"}}\\n' ;;
+  *"merge_requests/9/diffs"*) printf '%s\\n' '[{{"old_path":"a.txt","new_path":"a.txt"}}]' ;;
+  *"note draft create"*)
+    n=$(cat "{create_counter}" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "{create_counter}"
+    if [ "$n" -eq 2 ]; then
+      echo "simulated draft create failure" >&2
+      exit 1
+    fi
+    exit 0 ;;
+  *"note draft publish"*) exit 0 ;;
+  *"mr approve"*) exit 0 ;;
+  *"discussions/disc1"*) exit 0 ;;
   *"notes/c9"*) echo "note is gone" >&2; exit 1 ;;
   *) echo "unexpected glab args: $*" >&2; exit 1 ;;
 esac
@@ -84,6 +100,7 @@ exit 1
 
         env = os.environ.copy()
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env["PWD"] = str(root)
 
         def bldiff_run(*argv: str) -> subprocess.CompletedProcess[str]:
             return run([str(bldiff), *argv], cwd=root, env=env)
@@ -116,6 +133,41 @@ exit 1
         r = bldiff_run("forge-delete", "--glab", "--pr-id", "9", "--comment-id", "c9")
         assert r.returncode == 1 and "note is gone" in r.stderr, (r.returncode, r.stderr)
 
+        # Resolve/unresolve CLI paths for GitLab and GitHub GraphQL.
+        r = bldiff_run("forge-resolve", "--glab", "--pr-id", "9", "--thread-id", "disc1", "--root-id", "11", "--resolved", "true")
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        r = bldiff_run("forge-resolve", "--gh", "--pr-id", "7", "--thread-id", "PRRT_1", "--root-id", "c1", "--resolved", "false")
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        r = bldiff_run("forge-resolve", "--tangled", "--pr-id", "5", "--thread-id", "t1", "--root-id", "c1", "--resolved", "true")
+        assert r.returncode == 1 and "Tangled" in r.stderr, (r.returncode, r.stderr)
+
+        # GitLab draft posting retries after a midway create failure without duplicating comments.
+        sub_dir = root / ".git" / "bldiff" / "submissions"
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        submission = {
+            "id": 1, "branch": "main", "base": "HEAD", "head": "worktree", "head_short": "abc",
+            "comments": [
+                {"id": 1, "file": "a.txt", "side": "New", "start_line": 1, "end_line": 1,
+                 "kind": "Comment", "body": "first", "quote": ["a"], "sealed": True},
+                {"id": 2, "file": "a.txt", "side": "New", "start_line": 2, "end_line": 2,
+                 "kind": "Comment", "body": "second", "quote": ["b"], "sealed": True},
+            ],
+            "session": "uncommitted", "retired": False,
+        }
+        (sub_dir / "000001.json").write_text(json.dumps(submission))
+        r = bldiff_run("submit", "--glab", "--state", "comment", "--branch", "main", "--session", "uncommitted")
+        assert r.returncode == 1 and "simulated draft create failure" in r.stderr, (r.returncode, r.stderr)
+        attempt = root / ".git" / "bldiff" / "forge-attempts" / "glab-1.json"
+        assert attempt.is_file() and json.loads(attempt.read_text())["created"] == [0], attempt.read_text()
+        r = bldiff_run("submit", "--glab", "--state", "comment", "--branch", "main", "--session", "uncommitted")
+        assert r.returncode == 0, (r.returncode, r.stderr)
+        assert "submitted submission #1 to glab (2 comment(s))" in r.stdout, r.stdout
+        calls_after = log.read_text()
+        creates = [line for line in calls_after.splitlines() if "note draft create" in line]
+        assert len(creates) == 3, creates  # first, failed second, retried second
+        publishes = [line for line in calls_after.splitlines() if "note draft publish" in line]
+        assert len(publishes) == 1, publishes
+
         # Bad arguments fail with usage code 2 and do not invoke stubs.
         r = bldiff_run("pr-list", "--gh")
         assert r.returncode == 2 and "--filter" in r.stderr, (r.returncode, r.stderr)
@@ -125,6 +177,8 @@ exit 1
         assert "--reviewer=@me" in calls and "mr list" in calls, calls
         assert "pr view --json" in calls and "pulls/comments/c1" in calls and "--method DELETE" in calls, calls
         assert "notes/c9" in calls, calls
+        assert "discussions/disc1 --method PUT --field resolved=true" in calls, calls
+        assert "unresolveReviewThread" in calls and "threadId=PRRT_1" in calls, calls
 
     print("fake forge CLI integration: ok")
     return 0

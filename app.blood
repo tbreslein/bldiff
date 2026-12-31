@@ -38,7 +38,7 @@ pub enum ForgePending { None, Prs(PrFilter), Submit, Sync }
 pub enum ForgeAction { Reply { comment: u64 }, Edit { comment: u64, reply: str } }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum ForgeJobKind { Plan, Send, Sync, Reply, Edit, ListPrs(PrFilter), ResolvePr, Delete }
+pub enum ForgeJobKind { Plan, Send, Sync, Reply, Edit, ListPrs(PrFilter), ResolvePr, Delete, SetResolved { resolved: bool } }
 
 /// A forge preflight, posting, reply/edit, list/resolve/delete, or sync request queued for the host loop.
 @derive(std.Eq, std.Show)
@@ -163,7 +163,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, ForgeEditTarget, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm }
 
 pub struct PickerItem { pub label: str, pub value: str, pub detail: str = "" }
 
@@ -604,6 +604,7 @@ fn start_forge_job(
         ForgeJobKind.ListPrs(_) => "Loading pull requests from ${consumer}",
         ForgeJobKind.ResolvePr => "Resolving current PR on ${consumer}",
         ForgeJobKind.Delete => "Deleting PR comment on ${consumer}",
+        ForgeJobKind.SetResolved { resolved } => if resolved { "Resolving PR discussion on ${consumer}" } else { "Unresolving PR discussion on ${consumer}" },
     }
     ui.forge_job = .Some(ForgeJob {
         kind,
@@ -1727,7 +1728,8 @@ fn push_discussion_line(mut out: Vec<VLine>, text: str, cls: VClass, k: u64, ind
 fn append_discussion_lines(mut out: Vec<VLine>, c: Comment, k: u64, reply_indent: u64, body_w: u64) {
     let n: u64 = c.remote_replies.len()
     let who: str = author_label(c.remote_author.clone(), c.remote_mine)
-    push_discussion_line(mut out, "${who} · PR discussion · ${n} replies", VClass.DiscussionHeader, k, 0u64, body_w)
+    let resolved: str = if c.remote_resolved { " · resolved" } else { "" }
+    push_discussion_line(mut out, "${who} · PR discussion · ${n} replies${resolved}", VClass.DiscussionHeader, k, 0u64, body_w)
     push_discussion_line(mut out, c.body.clone(), VClass.DiscussionBody, k, 0u64, body_w)
     let avail: u64 = if body_w > reply_indent { body_w - reply_indent } else { 4u64 }
     if c.remote_collapsed {
@@ -3974,42 +3976,71 @@ fn reply_selected_thread(mut ui: Ui) {
     set_status(mut ui, "replying to PR discussion — Ctrl-s sends, Esc cancels")
 }
 
-fn edit_selected_forge_comment(mut ui: Ui) {
+fn resolve_selected_thread(mut ui: Ui) needs { std.sys.Fs } {
     let sel: u64 = ui.cursor_comment ?? NO_ROW
     if sel == NO_ROW || sel >= ui.state.comments.len() {
-        set_status(mut ui, "move to a PR discussion to edit your comment")
+        set_status(mut ui, "move to a PR discussion to resolve it")
         return
     }
     let c = ui.state.comments[sel].clone()
     if c.remote_id.len() == 0u64 {
+        set_status(mut ui, "move to a synced PR discussion to resolve it")
+        return
+    }
+    let forge_opt: Option<Forge> = configured_forge(ui)
+    let .Some(forge) = forge_opt else {
+        set_status(mut ui, "no forge configured to resolve PR discussion")
+        return
+    }
+    if !forge_can_resolve(forge) {
+        set_status(mut ui, "Tangled PR comments cannot be resolved/unresolved")
+        return
+    }
+    let pr_opt: Option<PullRequest> = ui.pull.clone()
+    let .Some(pr) = pr_opt else {
+        set_status(mut ui, "no PR/MR selected to resolve discussion")
+        return
+    }
+    let want: bool = !c.remote_resolved
+    if !start_forge_job(
+        mut ui, ForgeJobKind.SetResolved { resolved: want }, forge, ReviewState.Comment, "",
+        pr.id.clone(), false, c.remote_thread.clone(), c.remote_id.clone(), "",
+    ) {
+        set_status(mut ui, "another operation is in progress")
+        return
+    }
+    ui.picker = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    set_status(mut ui, "")
+}
+
+fn forge_reply_excerpt(body: str) -> str {
+    let first: str = body.trim().split("\n")[0].trim().clone()
+    clip_cells(first, 46u64)
+}
+
+fn open_forge_edit_composer(mut ui: Ui, local_id: u64, reply_id: str, body: str) {
+    let idx: u64 = NO_ROW
+    for i in 0..ui.state.comments.len() {
+        if ui.state.comments[i].id == local_id { idx = i; break }
+    }
+    if idx == NO_ROW {
+        set_status(mut ui, "discussion no longer exists")
+        return
+    }
+    let c = ui.state.comments[idx].clone()
+    if c.remote_id.len() == 0u64 {
         set_status(mut ui, "move to a synced PR discussion to edit your comment")
         return
     }
-    let found: bool = false
-    let target_id: str = ""
-    let target_body: str = ""
-    if c.remote_mine {
-        found = true
-        target_id = c.remote_id.clone()
-        target_body = c.body.clone()
-    }
-    for r in c.remote_replies {
-        if r.mine {
-            found = true
-            target_id = r.id.clone()
-            target_body = r.body.clone()
-        }
-    }
-    if !found {
-        set_status(mut ui, "no comment of yours in this discussion")
-        return
-    }
-    let row: u64 = if sel < ui.comment_rows.len() { ui.comment_rows[sel] } else { NO_ROW }
-    let text: tui.TextInputState = tui.TextInputState.multiline().with_text(target_body)
+    let row: u64 = if idx < ui.comment_rows.len() { ui.comment_rows[idx] } else { NO_ROW }
+    let text: tui.TextInputState = tui.TextInputState.multiline().with_text(body.clone())
     ui.input = .Some(Composer {
         kind: Kind.Comment, row, file: c.file.clone(), side: c.side,
         start_line: c.start_line, end_line: c.end_line, quote: [], text,
-        edit_id: .None, forge_action: .Some(ForgeAction.Edit { comment: c.id, reply: target_id }),
+        edit_id: .None, forge_action: .Some(ForgeAction.Edit { comment: c.id, reply: reply_id.clone() }),
     })
     if row != NO_ROW {
         ui.cursor = row
@@ -4024,6 +4055,40 @@ fn edit_selected_forge_comment(mut ui: Ui) {
     ui.pending_clear = false
     ui.kill_ring.last_yank = false
     set_status(mut ui, "editing PR comment — Ctrl-s saves, Esc cancels")
+}
+
+fn edit_selected_forge_comment(mut ui: Ui) {
+    let sel: u64 = ui.cursor_comment ?? NO_ROW
+    if sel == NO_ROW || sel >= ui.state.comments.len() {
+        set_status(mut ui, "move to a PR discussion to edit your comment")
+        return
+    }
+    let c = ui.state.comments[sel].clone()
+    if c.remote_id.len() == 0u64 {
+        set_status(mut ui, "move to a synced PR discussion to edit your comment")
+        return
+    }
+    let own: Vec<ForgeComment> = []
+    for fc in comment_thread(c.clone()).comments {
+        if fc.mine { own.push(fc.clone()) }
+    }
+    if own.len() == 0u64 {
+        set_status(mut ui, "no comment of yours in this discussion")
+        return
+    }
+    if own.len() == 1u64 {
+        open_forge_edit_composer(mut ui, c.id, own[0].id.clone(), own[0].body.clone())
+        return
+    }
+    let items: Vec<PickerItem> = []
+    for fc in own {
+        let excerpt: str = forge_reply_excerpt(fc.body.clone())
+        items.push(PickerItem {
+            label: "${author_label(fc.author.clone(), true)} · ${excerpt}",
+            value: fc.id.clone(),
+        })
+    }
+    open_picker(mut ui, PickKind.ForgeEditTarget, "Edit which comment?", items, ScopeMode.Uncommitted, "${c.id}")
 }
 
 fn submit_pr_ref(forge: Forge, pr: PullRequest) -> str {
@@ -4449,7 +4514,61 @@ pub fn finish_forge_job(mut ui: Ui, job: ForgeJob, ok: bool, stdout: str, stderr
             }
             remove_local_comment(mut ui, job)
         },
+        ForgeJobKind.SetResolved { resolved } => {
+            if !ok {
+                let msg: str = if detail.len() > 0u64 { detail } else { "forge command failed".clone() }
+                set_status(mut ui, "resolve failed: ${msg}")
+                return
+            }
+            apply_thread_resolved(mut ui, job.clone(), resolved)
+            if resolved {
+                set_status(mut ui, "resolved PR discussion")
+            } else {
+                set_status(mut ui, "unresolved PR discussion")
+            }
+        },
     }
+}
+
+fn apply_thread_resolved(mut ui: Ui, job: ForgeJob, resolved: bool) needs { std.sys.Fs } {
+    let current: bool = current_session_key(ui) == job.session && ui.review.branch == job.branch
+    if current {
+        let changed = false
+        for i in 0..ui.state.comments.len() {
+            let c = ui.state.comments[i].clone()
+            if c.remote_id.len() > 0u64 && (c.remote_id == job.root_id || (job.thread_id.len() > 0u64 && c.remote_thread == job.thread_id && c.remote_id == job.root_id)) {
+                if c.remote_resolved != resolved {
+                    ui.state.comments[i] = Comment { remote_resolved: resolved, ..c }
+                    changed = true
+                }
+                break
+            }
+        }
+        // Fallback to thread id when root id differs (e.g. legacy metadata).
+        if !changed {
+            for i in 0..ui.state.comments.len() {
+                let c = ui.state.comments[i].clone()
+                if c.remote_id.len() > 0u64 && job.thread_id.len() > 0u64 && c.remote_thread == job.thread_id {
+                    if c.remote_resolved != resolved {
+                        ui.state.comments[i] = Comment { remote_resolved: resolved, ..c }
+                        changed = true
+                    }
+                    break
+                }
+            }
+        }
+        if changed { let _ = persist(mut ui) }
+        return
+    }
+    let existing: StateData = load_state_key(ui.git_dir, job.branch.clone(), job.session.clone())
+    for i in 0..existing.comments.len() {
+        let c = existing.comments[i].clone()
+        if c.remote_id.len() > 0u64 && (c.remote_id == job.root_id || (job.thread_id.len() > 0u64 && c.remote_thread == job.thread_id)) {
+            existing.comments[i] = Comment { remote_resolved: resolved, ..c }
+            break
+        }
+    }
+    let _ = try { save_state_key(ui.git_dir, job.branch.clone(), job.session.clone(), existing)?; true } catch { _ => false }
 }
 
 /// Removes the locally-stored synced comment after its remote delete succeeded, from the live
@@ -4798,6 +4917,24 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                     let origin_part: str = if ui.origin.len() > 0u64 { " · origin: ${short_origin(ui.origin.clone())}" } else { "" }
                     set_status(mut ui, "forge set to ${forge_consumer(f)}${origin_part}")
                 },
+            }
+            return Outcome.Stay
+        },
+        PickKind.ForgeEditTarget => {
+            ui.picker = .None
+            let local_id: u64 = try { std.num.parse_u64(p.first.clone())? } catch { _ => 0u64 }
+            let body_opt: Option<str> = .None
+            for c in ui.state.comments.clone() {
+                if c.id == local_id {
+                    for fc in comment_thread(c.clone()).comments {
+                        if fc.id == value { body_opt = .Some(fc.body.clone()); break }
+                    }
+                    break
+                }
+            }
+            match body_opt {
+                .Some(body) => open_forge_edit_composer(mut ui, local_id, value.clone(), body),
+                .None => set_status(mut ui, "comment no longer exists"),
             }
             return Outcome.Stay
         },
@@ -5185,7 +5322,7 @@ fn help_context_ids(ui: Ui) -> Vec<str> {
     if sel != NO_ROW && sel < ui.state.comments.len() {
         let c = ui.state.comments[sel]
         if c.remote_id.len() > 0u64 {
-            for id in ["edit_draft", "reply_thread", "edit_forge_comment", "delete_draft"] {
+            for id in ["edit_draft", "reply_thread", "edit_forge_comment", "resolve_thread", "delete_draft"] {
                 push_unique_id(mut out, id.clone())
             }
         } else if !c.sealed {
@@ -5465,6 +5602,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "toggle_threads" => toggle_forge_threads(mut ui),
         "reply_thread" => reply_selected_thread(mut ui),
         "edit_forge_comment" => edit_selected_forge_comment(mut ui),
+        "resolve_thread" => resolve_selected_thread(mut ui),
         "submit_pr" => submit_command(mut ui),
         "sync_pr" => sync_command(mut ui),
         "submit_github" => start_submit(mut ui, Forge.GitHub),
@@ -6253,7 +6391,7 @@ fn context_hint_ids(ui: Ui) -> Vec<str> {
         if sel != NO_ROW && sel < ui.state.comments.len() {
             let c = ui.state.comments[sel]
             if c.remote_id.len() > 0u64 {
-                for id in ["edit_draft", "reply_thread", "edit_forge_comment", "delete_draft"] {
+                for id in ["edit_draft", "reply_thread", "edit_forge_comment", "resolve_thread", "delete_draft"] {
                     push_unique_id(mut out, id.clone())
                 }
             } else if !c.sealed {

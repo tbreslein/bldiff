@@ -290,6 +290,7 @@ ref = "v0.2.0"
 "T" = ["toggle_threads"]
 "R" = ["reply_thread"]
 "E" = ["edit_forge_comment"]
+"X" = ["resolve_thread"]
 "S" = ["submit_pr"]
 "Y" = ["sync_pr"]
 "?" = ["help"]

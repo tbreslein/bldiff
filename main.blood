@@ -696,6 +696,56 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             .None => return 0,
         }
     }
+    if verb == "forge-resolve" {
+        let chosen_opt: Option<Forge> = .None
+        let pr_id: str = "".clone()
+        let thread_id: str = "".clone()
+        let root_id: str = "".clone()
+        let resolved: bool = false
+        let i = 1u64
+        while i < args.len() {
+            let a: str = args[i].clone()
+            match a.clone() {
+                "--gh" => { chosen_opt = .Some(Forge.GitHub); i += 1u64 },
+                "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
+                "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
+                "--pr-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --pr-id needs a value"); return 2 }
+                    pr_id = args[i + 1u64].clone(); i += 2u64
+                },
+                "--thread-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --thread-id needs a value"); return 2 }
+                    thread_id = args[i + 1u64].clone(); i += 2u64
+                },
+                "--root-id" => {
+                    if i + 1u64 >= args.len() { eprint("bldiff: --root-id needs a value"); return 2 }
+                    root_id = args[i + 1u64].clone(); i += 2u64
+                },
+                "--resolved" => {
+                    let val: str = if i + 1u64 < args.len() { args[i + 1u64].clone() } else { "".clone() }
+                    resolved = val == "true" || val == "1" || val == "yes"
+                    i += 2u64
+                },
+                _ => {
+                    eprint("bldiff: forge-resolve got an unknown argument")
+                    return 2
+                },
+            }
+        }
+        let .Some(f) = chosen_opt else {
+            eprint("bldiff: forge-resolve needs --gh, --glab, or --tangled")
+            return 2
+        }
+        if pr_id.len() == 0u64 || thread_id.len() == 0u64 {
+            eprint("bldiff: forge-resolve needs --pr-id and --thread-id")
+            return 2
+        }
+        let pr = PullRequest { id: pr_id, title: "".clone(), source: "".clone(), target: "".clone(), author: "".clone() }
+        match set_forge_thread_resolved(f, root, pr, thread_id, root_id, resolved) {
+            .Some(e) => { eprint("bldiff: ${e}"); return 1 },
+            .None => return 0,
+        }
+    }
     if verb == "submit" {
         let chosen: Option<Forge> = .None
         let state_opt: Option<ReviewState> = .None
@@ -977,6 +1027,18 @@ fn spawn_forge_child(job: ForgeJob, forced_config: str) -> Option<ForgeChild> ne
             std.sys.arg(mut cmd, job.pr_id.clone())
             std.sys.arg(mut cmd, "--comment-id".clone())
             std.sys.arg(mut cmd, job.comment_id.clone())
+        },
+        ForgeJobKind.SetResolved { resolved } => {
+            std.sys.arg(mut cmd, "forge-resolve".clone())
+            std.sys.arg(mut cmd, forge_flag(job.forge))
+            std.sys.arg(mut cmd, "--pr-id".clone())
+            std.sys.arg(mut cmd, job.pr_id.clone())
+            std.sys.arg(mut cmd, "--thread-id".clone())
+            std.sys.arg(mut cmd, job.thread_id.clone())
+            std.sys.arg(mut cmd, "--root-id".clone())
+            std.sys.arg(mut cmd, job.root_id.clone())
+            std.sys.arg(mut cmd, "--resolved".clone())
+            std.sys.arg(mut cmd, if resolved { "true".clone() } else { "false".clone() })
         },
     }
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {

@@ -72,6 +72,8 @@ pub struct Comment {
     pub remote_replies: Vec<RemoteReply> = []
     /// Persisted collapse state for a synced PR discussion.
     pub remote_collapsed: bool = false
+    /// Persisted resolved state for a synced PR discussion (GitHub/GitLab).
+    pub remote_resolved: bool = false
 }
 
 /// The per-branch draft store.

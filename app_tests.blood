@@ -2024,6 +2024,97 @@ test "composer box and caret stay visible when anchored at the viewport bottom" 
     }
 }
 
+test "resolve thread command queues forge jobs and updates local resolved state" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-resolve-thread")?
+        defer t.close_quiet()
+        let root: str = t.path()
+        let git_dir: str = std.path.join(root.clone(), ".git")
+        let _ = try { std.sys.Fs.make_dir_all(git_dir.clone())?; true } catch { _ => assert false }
+        let rv = Review {
+            branch: "main".clone(), base: "main".clone(), head: "feat".clone(),
+            head_short: "abc".clone(), summary: "PR".clone(), files: [], rows: [],
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [Comment {
+                id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Comment, body: "root".clone(), quote: ["x".clone()], sealed: true,
+                remote_id: "r1".clone(), remote_thread: "disc1".clone(), remote_author: "alice".clone(),
+            }],
+        }
+        let pr = PullRequest { id: "7".clone(), title: "Fix".clone(), source: "feat".clone(), target: "main".clone(), author: "me".clone() }
+        let ui = make_test_ui(root.clone(), git_dir.clone(), rv, state, [NO_ROW])
+        ui.pull = .Some(pr.clone())
+        let _ = try { save_forge_choice(git_dir.clone(), "glab".clone())?; true } catch { _ => assert false }
+        ui.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui, 'X', 0u8, terminal.KEY_PRESS)
+        let job = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitLab, state: ReviewState.Comment, body: "" } }
+        assert job.kind is ForgeJobKind.SetResolved { resolved: true }
+        assert job.forge is Forge.GitLab && job.pr_id == "7" && job.thread_id == "disc1" && job.root_id == "r1"
+        assert ui.forge_busy.contains("Resolving PR discussion on glab")
+        finish_forge_job(mut ui, job, true, "", "")
+        assert ui.state.comments[0].remote_resolved && ui.status.contains("resolved PR discussion")
+        // Header shows the resolved marker.
+        let lines: Vec<VLine> = build_lines(ui)
+        let saw_resolved: bool = false
+        for ln in lines { if ln.class is .DiscussionHeader && ln.text.contains("· resolved") { saw_resolved = true } }
+        assert saw_resolved
+        // Toggling again queues the unresolve direction.
+        let _ = on_key(mut ui, 'X', 0u8, terminal.KEY_PRESS)
+        let job2 = take_forge_job(mut ui) ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitLab, state: ReviewState.Comment, body: "" } }
+        assert job2.kind is ForgeJobKind.SetResolved { resolved: false }
+        finish_forge_job(mut ui, job2, true, "", "")
+        assert !ui.state.comments[0].remote_resolved && ui.status.contains("unresolved PR discussion")
+        // Tangled capability is gated before queueing.
+        let _ = try { save_forge_choice(git_dir, "tangled".clone())?; true } catch { _ => assert false }
+        ui.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui, 'X', 0u8, terminal.KEY_PRESS)
+        assert ui.forge_job is .None && ui.status.contains("Tangled PR comments cannot be resolved")
+    }
+}
+
+test "edit picker chooses among multiple own comments in a PR discussion" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rv = Review {
+            branch: "main".clone(), base: "main".clone(), head: "feat".clone(),
+            head_short: "abc".clone(), summary: "PR".clone(), files: [], rows: [],
+        }
+        let state = StateData {
+            next_id: 2u64,
+            comments: [Comment {
+                id: 1u64, file: "a.txt".clone(), side: Side.New, start_line: 1u64, end_line: 1u64,
+                kind: Kind.Comment, body: "root".clone(), quote: ["x".clone()], sealed: true,
+                remote_id: "c1".clone(), remote_thread: "t1".clone(), remote_author: "alice".clone(),
+                remote_replies: [
+                    RemoteReply { id: "c2".clone(), author: "me".clone(), body: "first own".clone(), mine: true },
+                    RemoteReply { id: "c3".clone(), author: "me".clone(), body: "second own".clone(), mine: true },
+                ],
+            }],
+        }
+        let ui = make_test_ui(".", ".", rv, state, [NO_ROW])
+        ui.cursor_comment = .Some(0u64)
+        let _ = on_key(mut ui, 'E', 0u8, terminal.KEY_PRESS)
+        assert ui.input is .None
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.ForgeEditTarget && p.items.len() == 2u64
+            assert p.items[0].value == "c2" && p.items[0].label.contains("first own")
+            assert p.items[1].value == "c3" && p.items[1].label.contains("second own")
+        } else { assert false }
+        // Pick the second own comment and verify the composer targets it.
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None && ui.input is .Some(_)
+        if ui.input is .Some(cp) {
+            assert cp.text.text() == "second own"
+            match cp.forge_action {
+                .Some(ForgeAction.Edit { comment, reply }) => assert comment == 1u64 && reply == "c3",
+                _ => assert false,
+            }
+        } else { assert false }
+    }
+}
+
 test "PR scene, scope sessions, and drafted comments survive a TUI restart" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-restore-pr")?
