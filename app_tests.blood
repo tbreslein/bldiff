@@ -1520,7 +1520,9 @@ test "PR discussions render with authors, reply indentation, collapse, and actio
                 },
             ],
         }
-        let ui = make_test_ui(".", ".", rv, state, [add_row])
+        let state_dir = std.test.TempDir.with_prefix("bldiff-prdoc")?
+        defer state_dir.close_quiet()
+        let ui = make_test_ui(".", state_dir.path(), rv, state, [add_row])
         ui.show_threads = true
         let lines: Vec<VLine> = build_lines(ui)
         let saw_header: bool = false
@@ -3899,7 +3901,9 @@ test "review-progress keys mark hunks and files, advance, and toggle sidebar" {
             files: a.files, rows: [], contexts: a.contexts,
         }
         rebuild_review_rows(mut rv)
-        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let state_dir = std.test.TempDir.with_prefix("bldiff-progress")?
+        defer state_dir.close_quiet()
+        let ui = make_test_ui(".", state_dir.path(), rv, default_state(), [])
         assert ui.sidebar_open
         assert sidebar_width(ui) > 0u64 && diff_pane_width(ui) < ui.width
         let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
