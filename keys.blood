@@ -51,6 +51,21 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("prev_symbol", "Previous symbol", "Navigate", "Jump to the previous changed definition (function/class/...) in this file", ["definition", "function", "method", "class", "symbol", "structural"]),
         cmd("next_symbol", "Next symbol", "Navigate", "Jump to the next changed definition (function/class/...) in this file", ["definition", "function", "method", "class", "symbol", "structural"]),
         cmd("file_picker", "Jump to file", "Navigate", "Pick a changed file to jump to its header", ["file picker", "goto", "jump", "open file", "files"]),
+        cmd("cursor_left", "Cursor left", "Navigate", "Move the horizontal cursor one character left on this line", ["left", "character", "column"]),
+        cmd("cursor_right", "Cursor right", "Navigate", "Move the horizontal cursor one character right on this line", ["right", "character", "column"]),
+        cmd("cursor_line_start", "Start of line", "Navigate", "Move the horizontal cursor to the start of this line", ["home", "column", "line start"]),
+        cmd("cursor_line_end", "End of line", "Navigate", "Move the horizontal cursor to the last character of this line", ["end", "column", "line end"]),
+        cmd("next_word", "Next word", "Navigate", "Move the horizontal cursor to the next word on this line", ["word", "symbol", "column"]),
+        cmd("prev_word", "Previous word", "Navigate", "Move the horizontal cursor to the previous word on this line", ["word", "symbol", "column"]),
+        cmd("word_end", "End of word", "Navigate", "Move the horizontal cursor to the end of the next word on this line", ["word", "symbol", "column"]),
+        cmd("find_char_forward", "Find character forward", "Navigate", "Move the horizontal cursor to the next matching character on this line", ["find", "character", "f"]),
+        cmd("find_char_backward", "Find character backward", "Navigate", "Move the horizontal cursor to the previous matching character on this line", ["find", "character", "F"]),
+        cmd("till_char_forward", "Till character forward", "Navigate", "Move the horizontal cursor just before the next matching character", ["till", "character", "t"]),
+        cmd("till_char_backward", "Till character backward", "Navigate", "Move the horizontal cursor just after the previous matching character", ["till", "character", "T"]),
+        cmd("find_repeat", "Repeat find", "Navigate", "Repeat the last character find/till in the same direction", ["semicolon", "repeat find"]),
+        cmd("find_repeat_reverse", "Repeat find reverse", "Navigate", "Repeat the last character find/till in the opposite direction", ["comma", "repeat find"]),
+        cmd("lsp_definition", "Go to definition (LSP)", "Navigate", "Ask the language server for the symbol's definition", ["lsp", "goto definition", "definition", "gd"]),
+        cmd("lsp_hover", "Show docs (LSP hover)", "Navigate", "Show language-server hover docs for the symbol on this line", ["lsp", "hover", "docs", "documentation"]),
         cmd("prev_hunk", "Previous hunk", "Navigate", "Jump to the previous hunk", ["hunk", "back"]),
         cmd("next_hunk", "Next hunk", "Navigate", "Jump to the next hunk", ["hunk", "forward"]),
         cmd("expand_hunk", "Expand hunk context", "View", "Show 10 more hidden context lines around this hunk", ["context", "unfold"]),
@@ -140,20 +155,44 @@ pub fn default_keybind_specs() -> Vec<KeyBindSpec> {
         kb("Up", ["move_up"]),
         kb("Ctrl-d", ["page_down"]),
         kb("Ctrl-u", ["page_up"]),
-        kb("g", ["top"]),
+        kb("g g", ["top"]),
         kb("G", ["bottom"]),
+        kb("g d", ["lsp_definition"]),
+        kb("K", ["lsp_hover"]),
         kb("[ f", ["prev_file"]),
         kb("] f", ["next_file"]),
         kb("[ s", ["prev_symbol"]),
         kb("] s", ["next_symbol"]),
-        kb("f", ["file_picker"]),
+        kb("h", ["cursor_left"]),
+        kb("Left", ["cursor_left"]),
+        kb("l", ["cursor_right"]),
+        kb("Right", ["cursor_right"]),
+        kb("Home", ["cursor_line_start"]),
+        kb("End", ["cursor_line_end"]),
+        kb("w", ["next_word"]),
+        kb("b", ["prev_word"]),
+        kb("e", ["word_end"]),
+        kb("f", ["find_char_forward"]),
+        kb("F", ["find_char_backward"]),
+        kb("t", ["till_char_forward"]),
+        kb("T", ["till_char_backward"]),
+        kb(";", ["find_repeat"]),
+        kb(",", ["find_repeat_reverse"]),
         kb("[ h", ["prev_hunk"]),
         kb("] h", ["next_hunk"]),
         kb("+", ["expand_hunk"]),
         kb("-", ["collapse_hunk"]),
         kb("O", ["expand_all_hunks"]),
-        kb("Space", ["toggle_collapse"]),
-        kb("b", ["toggle_sidebar"]),
+        kb("z z", ["center"]),
+        kb("z a", ["toggle_collapse"]),
+        kb("<leader> <leader>", ["toggle_collapse"]),
+        kb("<leader> f", ["file_picker"]),
+        kb("<leader> b", ["toggle_sidebar"]),
+        kb("<leader> e", ["open_editor"]),
+        kb("<leader> t", ["new_todo"]),
+        kb("<leader> a", ["new_question"]),
+        kb("<leader> c", ["new_comment"]),
+        kb("<leader> T", ["toggle_threads"]),
         kb("Tab", ["toggle_focus"]),
         kb("m", ["mark_reviewed"]),
         kb("M", ["mark_file_reviewed"]),
@@ -163,10 +202,6 @@ pub fn default_keybind_specs() -> Vec<KeyBindSpec> {
         kb("] t", ["next_thread"]),
         kb("[ d", ["prev_draft"]),
         kb("] d", ["next_draft"]),
-        kb("z", ["center"]),
-        kb("t", ["new_todo"]),
-        kb("a", ["new_question"]),
-        kb("c", ["new_comment"]),
         kb("y", ["copy_selection"]),
         kb("v", ["toggle_range"]),
         kb("Enter", ["edit_draft"]),
@@ -175,12 +210,10 @@ pub fn default_keybind_specs() -> Vec<KeyBindSpec> {
         kb("s", ["send"]),
         kb("r", ["reload"]),
         kb("d", ["scope_picker"]),
-        kb("e", ["open_editor"]),
         kb("/", ["search"]),
         kb("n", ["search_next"]),
         kb("N", ["search_prev"]),
         kb("C", ["clear_state"]),
-        kb("T", ["toggle_threads"]),
         kb("R", ["reply_thread"]),
         kb("E", ["edit_forge_comment"]),
         kb("X", ["resolve_thread"]),
@@ -240,16 +273,41 @@ pub fn parse_key_chord(token: str) -> Option<KeyChord> {
     }
 }
 
-/// Space-separated key tokens, e.g. `"] f"` or `"Ctrl-d"`. Invalid tokens yield an empty list.
+/// Space-separated key tokens, e.g. `"] f"` or `"Ctrl-d"`. `<leader>` expands to the
+/// configured leader chord (default `Space`). Invalid tokens yield an empty list.
 pub fn parse_key_sequence(key: str) -> Vec<KeyChord> {
+    let leader: KeyChord = parse_key_chord("Space") ?? KeyChord { code: 32u32, mods: 0u8 }
+    parse_key_sequence_with_leader(key, leader)
+}
+
+pub fn parse_key_sequence_with_leader(key: str, leader: KeyChord) -> Vec<KeyChord> {
     let out: Vec<KeyChord> = []
     for tok in key.split(" ") {
         let t: str = tok.trim().clone()
         if t.len() == 0u64 { continue }
+        if std.text.ascii_lower_str(t.clone()) == "<leader>" {
+            out.push(leader)
+            continue
+        }
         match parse_key_chord(t) {
             .Some(c) => out.push(c),
             .None => return [],
         }
+    }
+    out
+}
+
+pub const DEFAULT_LEADER: str = "Space"
+
+/// Expands `<leader>` tokens in a display key string to the configured leader token.
+pub fn render_binding_key(key: str, leader_token: str) -> str {
+    let out = ""
+    for tok in key.split(" ") {
+        let t: str = tok.trim().clone()
+        if t.len() == 0u64 { continue }
+        let shown: str = if std.text.ascii_lower_str(t.clone()) == "<leader>" { leader_token.clone() } else { t }
+        if out.len() > 0u64 { out.push(" ") }
+        out.push(shown)
     }
     out
 }
@@ -265,31 +323,41 @@ fn same_chords(a: [KeyChord], b: [KeyChord]) -> bool {
 /// Defaults with config overrides applied: matching key sequences replace the default
 /// command list; new sequences append.
 pub fn keymap_with(overrides: Vec<KeyBindSpec>) -> Vec<KeyBinding> {
+    keymap_with_leader(overrides, DEFAULT_LEADER.clone())
+}
+
+pub fn keymap_with_leader(overrides: Vec<KeyBindSpec>, leader_token: str) -> Vec<KeyBinding> {
+    let leader: KeyChord = parse_key_chord(leader_token.clone()) ?? parse_key_chord(DEFAULT_LEADER.clone()) ?? KeyChord { code: 32u32, mods: 0u8 }
+    let shown_leader: str = if parse_key_chord(leader_token.clone()) is .Some(_) { leader_token.clone() } else { DEFAULT_LEADER.clone() }
     let out: Vec<KeyBinding> = []
     for spec in default_keybind_specs() {
-        let chords: Vec<KeyChord> = parse_key_sequence(spec.key.clone())
+        let chords: Vec<KeyChord> = parse_key_sequence_with_leader(spec.key.clone(), leader)
         if chords.len() > 0u64 {
-            out.push(KeyBinding { key: spec.key.clone(), chords, commands: spec.commands.clone() })
+            out.push(KeyBinding {
+                key: render_binding_key(spec.key.clone(), shown_leader.clone()),
+                chords,
+                commands: spec.commands.clone(),
+            })
         }
     }
     for ov in overrides {
-        let chords: Vec<KeyChord> = parse_key_sequence(ov.key.clone())
+        let chords: Vec<KeyChord> = parse_key_sequence_with_leader(ov.key.clone(), leader)
         if chords.len() == 0u64 { continue }
+        let shown: str = render_binding_key(ov.key.clone(), shown_leader.clone())
         let found: bool = false
         for i in 0..out.len() {
             if same_chords(out[i].chords.view_of(), chords.view_of()) {
-                out[i] = KeyBinding { key: ov.key.clone(), chords: chords.clone(), commands: ov.commands.clone() }
+                out[i] = KeyBinding { key: shown.clone(), chords: chords.clone(), commands: ov.commands.clone() }
                 found = true
                 break
             }
         }
         if !found {
-            out.push(KeyBinding { key: ov.key.clone(), chords, commands: ov.commands.clone() })
+            out.push(KeyBinding { key: shown, chords, commands: ov.commands.clone() })
         }
     }
     out
 }
-
 fn chord_equal(event: KeyChord, bound: KeyChord) -> bool {
     if event.code != bound.code { return false }
     let em: u8 = event.mods & (terminal.MOD_CTRL | terminal.MOD_ALT)

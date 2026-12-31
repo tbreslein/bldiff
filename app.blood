@@ -32,6 +32,22 @@ pub struct GrammarJob {
 }
 
 @derive(Copy, std.Eq, std.Show)
+pub enum CharMotionKind { FindForward, FindBackward, TillForward, TillBackward }
+
+@derive(std.Eq, std.Show)
+pub struct LastCharMotion {
+    pub kind: CharMotionKind,
+    pub target: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct LspPopup {
+    pub title: str,
+    pub text: str,
+    pub scroll: u64 = 0u64,
+}
+
+@derive(Copy, std.Eq, std.Show)
 pub enum ForgePending { None, Prs(PrFilter), Submit, Sync }
 
 @derive(std.Eq, std.Show)
@@ -163,7 +179,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, ForgeEditTarget, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, ForgeEditTarget, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm, LspDefinition }
 
 pub struct PickerItem { pub label: str, pub value: str, pub detail: str = "" }
 
@@ -204,6 +220,14 @@ pub struct Ui {
     pub scope: Scope
     pub review: Review,
     pub cursor: u64,
+    /// Horizontal cursor byte offset inside the current source row's raw text.
+    pub cursor_col: u64 = 0u64,
+    /// Preferred display cell column preserved across vertical cursor moves (NO_ROW = unset).
+    pub cursor_goal_col: u64 = NO_ROW,
+    /// Active `f`/`F`/`t`/`T` prompt waiting for its target character.
+    pub pending_char_motion: Option<CharMotionKind> = .None,
+    /// Last character find/till for `;` and `,` repetition.
+    pub last_char_motion: Option<LastCharMotion> = .None,
     /// Selected comment box index when the cursor is on a comment rather than a diff row.
     pub cursor_comment: Option<u64>,
     pub scroll: u64,
@@ -268,6 +292,12 @@ pub struct Ui {
     pub forge_job: Option<ForgeJob> = .None,
     pub forge_busy: str = "",
     pub forge_frame: u64 = 0u64,
+    pub lsp: LspSettings = LspSettings {},
+    pub lsp_job: Option<LspJob> = .None,
+    pub lsp_busy: str = "",
+    pub lsp_frame: u64 = 0u64,
+    pub lsp_popup: Option<LspPopup> = .None,
+    pub lsp_locations: Vec<LspLocation> = [],
     /// Stale draft id waiting for a live diff row/range to re-anchor onto.
     pub reanchor: Option<u64> = .None,
     /// Active TUI forge-submission summary/state/body flow.
@@ -499,6 +529,8 @@ fn apply_saved_view(mut ui: Ui, view: SavedView) -> bool {
     ui.scope = scope
     ui.pull = pull
     ui.cursor = 0u64
+    ui.cursor_col = 0u64
+    ui.cursor_goal_col = NO_ROW
     ui.cursor_comment = .None
     ui.scroll = 0u64
     true
@@ -542,6 +574,10 @@ fn start_grammar_job(mut ui: Ui, action: GrammarAction, name: str) {
         set_status(mut ui, "forge operation already in progress")
         return
     }
+    if ui.lsp_busy.len() > 0u64 {
+        set_status(mut ui, "LSP operation already in progress")
+        return
+    }
     let label: str = match action {
         GrammarAction.Install => "Installing grammar '${name}'",
         GrammarAction.Update => "Updating grammar '${name}'",
@@ -578,9 +614,15 @@ pub fn forge_busy_status(ui: Ui) -> str {
     "${grammar_spinner_char(ui.forge_frame)} ${ui.forge_busy} — working…"
 }
 
+pub fn lsp_busy_status(ui: Ui) -> str {
+    if ui.lsp_busy.len() == 0u64 { return "" }
+    "${grammar_spinner_char(ui.lsp_frame)} ${ui.lsp_busy} — working…"
+}
+
 fn active_busy_status(ui: Ui) -> str {
     if ui.forge_busy.len() > 0u64 { return forge_busy_status(ui) }
-    grammar_busy_status(ui)
+    if ui.grammar_busy.len() > 0u64 { return grammar_busy_status(ui) }
+    lsp_busy_status(ui)
 }
 
 pub fn take_forge_job(mut ui: Ui) -> Option<ForgeJob> {
@@ -589,11 +631,17 @@ pub fn take_forge_job(mut ui: Ui) -> Option<ForgeJob> {
     job
 }
 
+pub fn take_lsp_job(mut ui: Ui) -> Option<LspJob> {
+    let job: Option<LspJob> = move ui.lsp_job
+    ui.lsp_job = .None
+    job
+}
+
 fn start_forge_job(
     mut ui: Ui, kind: ForgeJobKind, forge: Forge, state: ReviewState, body: str, pr_id: str,
     periodic: bool = false, thread_id: str = "", root_id: str = "", comment_id: str = "", local_comment_id: u64 = 0u64,
 ) -> bool {
-    if ui.forge_busy.len() > 0u64 || ui.grammar_busy.len() > 0u64 { return false }
+    if ui.forge_busy.len() > 0u64 || ui.grammar_busy.len() > 0u64 || ui.lsp_busy.len() > 0u64 { return false }
     let consumer: str = forge_consumer(forge)
     let label: str = match kind {
         ForgeJobKind.Plan => "Checking ${consumer} for pending PR comments",
@@ -783,6 +831,7 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
             ui.visual = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
+            ui.pending_char_motion = .None
             ui.state = load_state_key(ui.git_dir, ui.review.branch.clone(), session)
             relocate_all(mut ui)
             let saved: bool = if ui.state.comments.len() > 0u64 { persist(mut ui) } else { true }
@@ -894,6 +943,7 @@ fn base_drift_signature(root: str, git_dir: str, scope: Scope, files: [FilePatch
 /// job: state must not be mutated under the user, and a PR-choice picker must not open over it.
 fn ui_modal_or_busy(ui: Ui) -> bool {
     if ui.pending_keys.len() > 0u64 { return true }
+    if ui.pending_char_motion is .Some(_) { return true }
     if ui.pending_clear { return true }
     if ui.input is .Some(_) { return true }
     if ui.visual is .Some(_) { return true }
@@ -904,6 +954,8 @@ fn ui_modal_or_busy(ui: Ui) -> bool {
     if ui.editor is .Some(_) { return true }
     if ui.forge_busy.len() > 0u64 { return true }
     if ui.grammar_busy.len() > 0u64 { return true }
+    if ui.lsp_busy.len() > 0u64 { return true }
+    if ui.lsp_popup is .Some(_) { return true }
     false
 }
 
@@ -2039,6 +2091,346 @@ fn ctrl(code: u32, mods: u8, ch: u32) -> bool {
     code == ch || code == ch - 32u32
 }
 
+fn is_source_row_kind(k: RowKind) -> bool {
+    k is RowKind.Ctx || k is RowKind.Add || k is RowKind.Del
+}
+
+fn source_row_text(ui: Ui, row: u64) -> Option<str> {
+    if row >= ui.review.rows.len() { return .None }
+    let r = ui.review.rows[row]
+    if is_source_row_kind(r.kind) { .Some(r.text.clone()) } else { .None }
+}
+
+fn first_nonspace_byte(text: str) -> u64 {
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b != 32u8 && b != 9u8 { return i }
+        i += 1u64
+    }
+    0u64
+}
+
+fn cursor_last_char_start(text: str) -> u64 {
+    if text.len() == 0u64 { return 0u64 }
+    let i = text.len() - 1u64
+    while i > 0u64 && !text.is_char_boundary(i) { i -= 1u64 }
+    i
+}
+
+fn cursor_clamp_byte(text: str, byte: u64) -> u64 {
+    if text.len() == 0u64 { return 0u64 }
+    let c: u64 = if byte >= text.len() { return cursor_last_char_start(text) } else { byte }
+    let i = c
+    while i > 0u64 && !text.is_char_boundary(i) { i -= 1u64 }
+    i
+}
+
+fn cell_width_prefix(text: str, byte: u64) -> u64 {
+    let b: u64 = std.num.min<u64>(byte, text.len())
+    std.text.str_width(text[0u64..b].clone())
+}
+
+/// Byte offset of the character occupying display cell `goal` (clamped to the last character).
+fn byte_for_cell(text: str, goal: u64) -> u64 {
+    if text.len() == 0u64 { return 0u64 }
+    let best: u64 = 0u64
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < text.len() {
+        if acc > goal { break }
+        let j0: u64 = i + 1u64
+        let j: u64 = loop (x: u64 = j0) {
+            if x >= text.len() || text.is_char_boundary(x) { break x }
+            continue(x + 1u64)
+        }
+        best = i
+        let w: u64 = std.text.str_width(text[i..j].clone())
+        acc += w
+        i = j
+    }
+    best
+}
+
+/// Recomputes the horizontal cursor byte offset from `cursor_goal_col` for the current row.
+pub fn sync_cursor_col(mut ui: Ui) {
+    let text_opt: Option<str> = source_row_text(ui, ui.cursor)
+    let .Some(text) = text_opt else {
+        ui.cursor_col = 0u64
+        return
+    }
+    if ui.cursor_goal_col == NO_ROW {
+        let b: u64 = first_nonspace_byte(text.clone())
+        ui.cursor_col = b
+        ui.cursor_goal_col = cell_width_prefix(text, b)
+    } else {
+        ui.cursor_col = byte_for_cell(text, ui.cursor_goal_col)
+    }
+}
+
+fn set_cursor_byte_col(mut ui: Ui, text: str, byte: u64) {
+    let col: u64 = cursor_clamp_byte(text.clone(), byte)
+    ui.cursor_col = col
+    ui.cursor_goal_col = cell_width_prefix(text, col)
+}
+
+fn cursor_source_line_or_status(mut ui: Ui) -> Option<str> {
+    if ui.cursor_comment is .Some(_) {
+        set_status(mut ui, "move to a diff line to move the cursor")
+        return .None
+    }
+    match source_row_text(ui, ui.cursor) {
+        .Some(t) => .Some(t),
+        .None => {
+            set_status(mut ui, "move to a source line to move the cursor")
+            .None
+        },
+    }
+}
+
+fn move_cursor_char(mut ui: Ui, right: bool) {
+    let text_opt = cursor_source_line_or_status(mut ui)
+    let .Some(text) = text_opt else { return }
+    let cur: u64 = cursor_clamp_byte(text.clone(), ui.cursor_col)
+    if right {
+        if cur < text.len() {
+            let j0: u64 = cur + 1u64
+            let nxt: u64 = loop (x: u64 = j0) {
+                if x >= text.len() || text.is_char_boundary(x) { break x }
+                continue(x + 1u64)
+            }
+            if nxt < text.len() { set_cursor_byte_col(mut ui, text, nxt) }
+        }
+    } else if cur > 0u64 {
+        let mut_prev = cur - 1u64
+        let prev: u64 = loop (x: u64 = mut_prev) {
+            if x == 0u64 || text.is_char_boundary(x) { break x }
+            continue(x - 1u64)
+        }
+        set_cursor_byte_col(mut ui, text, prev)
+    }
+}
+
+fn move_cursor_edge(mut ui: Ui, end: bool) {
+    let text_opt = cursor_source_line_or_status(mut ui)
+    let .Some(text) = text_opt else { return }
+    if end {
+        set_cursor_byte_col(mut ui, text.clone(), cursor_last_char_start(text))
+    } else {
+        set_cursor_byte_col(mut ui, text, 0u64)
+    }
+}
+
+fn move_cursor_to_row_col(mut ui: Ui, row: u64, text: str, byte_col: u64) -> bool {
+    if ui.visual is .Some(_) && !range_row_allowed(ui, row) {
+        set_status(mut ui, "range selection stays within one hunk")
+        return false
+    }
+    ui.cursor = row
+    ui.cursor_comment = .None
+    set_cursor_byte_col(mut ui, text, byte_col)
+    true
+}
+
+fn move_cursor_word(mut ui: Ui, forward: bool) {
+    let text_opt = cursor_source_line_or_status(mut ui)
+    let .Some(text) = text_opt else { return }
+    let tokens: Vec<LspToken> = lsp_line_tokens(text.clone())
+    let cur: u64 = cursor_clamp_byte(text.clone(), ui.cursor_col)
+    let target: Option<u64> = .None
+    if forward {
+        for i in 0..tokens.len() {
+            let t = tokens[i].clone()
+            if t.byte_start > cur { target = .Some(t.byte_start); break }
+        }
+        if target is .Some(_) {
+            let b = target ?? 0u64
+            set_cursor_byte_col(mut ui, text, b)
+            return
+        }
+        let row = ui.cursor + 1u64
+        while row < ui.review.rows.len() {
+            let rt = source_row_text(ui, row)
+            let .Some(next_text) = rt else { row += 1u64; continue }
+            let next_tokens: Vec<LspToken> = lsp_line_tokens(next_text.clone())
+            if next_tokens.len() == 0u64 { row += 1u64; continue }
+            let b: u64 = next_tokens[0u64].byte_start
+            let _ = move_cursor_to_row_col(mut ui, row, next_text, b)
+            return
+        }
+        set_status(mut ui, "no next word")
+    } else {
+        for i in 0..tokens.len() {
+            let t = tokens[i].clone()
+            if t.byte_start < cur { target = .Some(t.byte_start) }
+        }
+        if target is .Some(_) {
+            let b = target ?? 0u64
+            set_cursor_byte_col(mut ui, text, b)
+            return
+        }
+        let row: u64 = ui.cursor
+        while row > 0u64 {
+            row -= 1u64
+            let rt = source_row_text(ui, row)
+            let .Some(prev_text) = rt else { continue }
+            let prev_tokens: Vec<LspToken> = lsp_line_tokens(prev_text.clone())
+            if prev_tokens.len() == 0u64 { continue }
+            let b: u64 = prev_tokens[prev_tokens.len() - 1u64].byte_start
+            let _ = move_cursor_to_row_col(mut ui, row, prev_text, b)
+            return
+        }
+        set_status(mut ui, "no previous word")
+    }
+}
+
+fn move_cursor_word_end(mut ui: Ui) {
+    let text_opt = cursor_source_line_or_status(mut ui)
+    let .Some(text) = text_opt else { return }
+    let tokens: Vec<LspToken> = lsp_line_tokens(text.clone())
+    let cur: u64 = cursor_clamp_byte(text.clone(), ui.cursor_col)
+    let target: Option<u64> = .None
+    for i in 0..tokens.len() {
+        let t = tokens[i].clone()
+        let end: u64 = t.byte_start + t.name.len()
+        if end == 0u64 { continue }
+        let last: u64 = end - 1u64
+        if cur < t.byte_start || (cur >= t.byte_start && cur < last) {
+            target = .Some(last)
+            break
+        }
+    }
+    if target is .Some(_) {
+        let b = target ?? 0u64
+        set_cursor_byte_col(mut ui, text, b)
+        return
+    }
+    let row = ui.cursor + 1u64
+    while row < ui.review.rows.len() {
+        let rt = source_row_text(ui, row)
+        let .Some(next_text) = rt else { row += 1u64; continue }
+        let next_tokens: Vec<LspToken> = lsp_line_tokens(next_text.clone())
+        if next_tokens.len() == 0u64 { row += 1u64; continue }
+        let t = next_tokens[0u64].clone()
+        let b: u64 = t.byte_start + t.name.len() - 1u64
+        let _ = move_cursor_to_row_col(mut ui, row, next_text, b)
+        return
+    }
+    set_status(mut ui, "no next word end")
+}
+
+fn char_motion_prompt(kind: CharMotionKind) -> str {
+    match kind {
+        CharMotionKind.FindForward => "find character: press a character (Esc cancels)",
+        CharMotionKind.FindBackward => "find character backward: press a character (Esc cancels)",
+        CharMotionKind.TillForward => "till character: press a character (Esc cancels)",
+        CharMotionKind.TillBackward => "till character backward: press a character (Esc cancels)",
+    }
+}
+
+fn start_char_motion(mut ui: Ui, kind: CharMotionKind) {
+    let text_opt = cursor_source_line_or_status(mut ui)
+    let .Some(_) = text_opt else { return }
+    ui.pending_char_motion = .Some(kind)
+    ui.pending_keys.clear()
+    set_status(mut ui, char_motion_prompt(kind))
+}
+
+fn scalar_utf8_len(c: u32) -> u64 {
+    if c < 0x80u32 { 1u64 }
+    else if c < 0x800u32 { 2u64 }
+    else if c < 0x10000u32 { 3u64 }
+    else { 4u64 }
+}
+
+fn typeable_char_code(code: u32) -> bool {
+    if code < 32u32 || code == 127u32 || code > 0x10FFFFu32 { return false }
+    // Terminal named keys live in the private-use range.
+    if code >= 0xE000u32 && code <= 0xF8FFu32 { return false }
+    true
+}
+
+fn apply_char_motion(mut ui: Ui, kind: CharMotionKind, target: str) {
+    let text_opt = cursor_source_line_or_status(mut ui)
+    let .Some(text) = text_opt else { return }
+    let code: u32 = std.text.scalar_at(target.clone(), 0u64)
+    let cur: u64 = cursor_clamp_byte(text.clone(), ui.cursor_col)
+    let forward: bool = kind is CharMotionKind.FindForward || kind is CharMotionKind.TillForward
+    let till: bool = kind is CharMotionKind.TillForward || kind is CharMotionKind.TillBackward
+    let dest: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < text.len() {
+        let c: u32 = std.text.scalar_at(text.clone(), i)
+        if c == code {
+            if forward {
+                if i > cur {
+                    if till {
+                        if i > 0u64 {
+                            let mut_p = i - 1u64
+                            let prev: u64 = loop (x: u64 = mut_p) {
+                                if x == 0u64 || text.is_char_boundary(x) { break x }
+                                continue(x - 1u64)
+                            }
+                            dest = .Some(prev)
+                        }
+                    } else {
+                        dest = .Some(i)
+                    }
+                    break
+                }
+            } else if i < cur {
+                if till {
+                    let after: u64 = i + scalar_utf8_len(c)
+                    dest = .Some(std.num.min<u64>(after, cursor_last_char_start(text.clone())))
+                } else {
+                    dest = .Some(i)
+                }
+            }
+        }
+        i += scalar_utf8_len(c)
+    }
+    match dest {
+        .Some(b) => set_cursor_byte_col(mut ui, text, b),
+        .None => set_status(mut ui, "character '${target}' not found on this line"),
+    }
+}
+
+fn reverse_char_motion(kind: CharMotionKind) -> CharMotionKind {
+    match kind {
+        CharMotionKind.FindForward => CharMotionKind.FindBackward,
+        CharMotionKind.FindBackward => CharMotionKind.FindForward,
+        CharMotionKind.TillForward => CharMotionKind.TillBackward,
+        CharMotionKind.TillBackward => CharMotionKind.TillForward,
+    }
+}
+
+fn repeat_char_motion(mut ui: Ui, reverse: bool) {
+    let last_opt: Option<LastCharMotion> = ui.last_char_motion.clone()
+    let .Some(last) = last_opt else {
+        set_status(mut ui, "no previous find/till")
+        return
+    }
+    let kind: CharMotionKind = if reverse { reverse_char_motion(last.kind) } else { last.kind }
+    apply_char_motion(mut ui, kind, last.target)
+}
+
+fn handle_char_motion_key(mut ui: Ui, code: u32, mods: u8) {
+    let pending: Option<CharMotionKind> = ui.pending_char_motion
+    ui.pending_char_motion = .None
+    let .Some(kind) = pending else { return }
+    if code == terminal.KEY_ESCAPE {
+        set_status(mut ui, "character motion cancelled")
+        return
+    }
+    if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0u8 || !typeable_char_code(code) {
+        set_status(mut ui, "character motion cancelled")
+        return
+    }
+    let target: str = std.text.from_scalar(code)
+    ui.last_char_motion = .Some(LastCharMotion { kind, target: target.clone() })
+    apply_char_motion(mut ui, kind, target)
+}
+
 fn select_row(mut ui: Ui, row: u64) {
     if ui.visual is .Some(_) && !range_row_allowed(ui, row) {
         set_status(mut ui, "range selection stays within one hunk")
@@ -2046,6 +2438,7 @@ fn select_row(mut ui: Ui, row: u64) {
     }
     ui.cursor = row
     ui.cursor_comment = .None
+    sync_cursor_col(mut ui)
 }
 
 fn select_comment(mut ui: Ui, k: u64) {
@@ -2709,10 +3102,11 @@ fn nearest_non_fold_row(ui: Ui, file_hint: Option<u64>) -> u64 {
 /// stale index or a `rows.len()-1` fallback could otherwise strand it on a bottom `Fold` row.
 fn normalize_cursor(mut ui: Ui) {
     let n: u64 = ui.review.rows.len()
-    if n == 0u64 { ui.cursor = 0u64; return }
+    if n == 0u64 { ui.cursor = 0u64; ui.cursor_col = 0u64; return }
     if ui.cursor >= n || ui.review.rows[ui.cursor].kind is RowKind.Fold {
         ui.cursor = nearest_non_fold_row(ui, .None)
     }
+    sync_cursor_col(mut ui)
 }
 
 fn target_hunk_for_cursor(ui: Ui) -> Option<(u64, u64)> {
@@ -3536,9 +3930,15 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.search_query = ""
     ui.pending_clear = false
     ui.pending_keys.clear()
+    ui.pending_char_motion = .None
     ui.forge_job = .None
     ui.forge_busy = ""
     ui.forge_frame = 0u64
+    ui.lsp_job = .None
+    ui.lsp_busy = ""
+    ui.lsp_frame = 0u64
+    ui.lsp_popup = .None
+    ui.lsp_locations.clear()
     ui.pending_sync = .None
     ui.forge_pending = ForgePending.None
     ui.sync_auto_pending = false
@@ -4223,7 +4623,7 @@ fn sync_command(mut ui: Ui) needs { std.sys.Fs } {
 }
 
 fn sync_layer_idle(ui: Ui) -> bool {
-    !ui_modal_or_busy(ui) && ui.forge_job is .None && ui.grammar_job is .None
+    !ui_modal_or_busy(ui) && ui.forge_job is .None && ui.grammar_job is .None && ui.lsp_job is .None
 }
 
 /// Periodic sync scheduler: PR scope + configured forge + interval > 0, idle (no
@@ -4991,6 +5391,17 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             }
             return Outcome.Stay
         },
+        PickKind.LspDefinition => {
+            ui.picker = .None
+            let idx: u64 = try { std.num.parse_u64(value)? } catch { _ => NO_ROW }
+            if idx < ui.lsp_locations.len() {
+                let loc = ui.lsp_locations[idx].clone()
+                lsp_activate_location(mut ui, loc)
+            } else {
+                set_status(mut ui, "definition target no longer exists")
+            }
+            return Outcome.Stay
+        },
         PickKind.ClearAllConfirm => {
             ui.picker = .None
             if value == "yes" {
@@ -5047,6 +5458,274 @@ fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { s
             if changed { refilter(mut ui) }
             Outcome.Stay
         },
+    }
+}
+
+fn start_lsp_job(
+    mut ui: Ui, kind: LspQueryKind, fi: u64, side: Side, path: str, line: u64,
+    line_text: str, symbol: str, byte_col: u64,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if ui.forge_busy.len() > 0u64 || ui.grammar_busy.len() > 0u64 || ui.lsp_busy.len() > 0u64 {
+        set_status(mut ui, "another operation is in progress")
+        return
+    }
+    if fi >= ui.review.files.len() {
+        set_status(mut ui, "LSP target file no longer exists")
+        return
+    }
+    let lines: Vec<str> = if side is Side.Old {
+        ui.review.files[fi].old_lines.clone()
+    } else {
+        ui.review.files[fi].new_lines.clone()
+    }
+    let text: str = std.text.join(lines, "\n")
+    if text.len() > 0u64 { text.push("\n") }
+    let tmp: str = std.path.join(
+        std.sys.temp_dir(),
+        "bldiff-lsp-${std.sys.Process.pid()}-${line}-${byte_col}.txt",
+    )
+    let wrote: bool = try { std.sys.write_text(tmp.clone(), text)?; true } catch { _ => false }
+    if !wrote {
+        set_status(mut ui, "could not prepare LSP source snapshot")
+        return
+    }
+    let col: u64 = lsp_utf16_col(line_text, byte_col)
+    ui.lsp_job = .Some(LspJob {
+        kind,
+        path: path.clone(),
+        line,
+        column: col,
+        symbol: symbol.clone(),
+        source_file: tmp,
+        file_index: fi,
+        side,
+    })
+    ui.lsp_busy = if kind is LspQueryKind.Definition {
+        "Looking up definition for ${symbol}"
+    } else {
+        "Fetching docs for ${symbol}"
+    }
+    ui.lsp_frame = 0u64
+    ui.lsp_popup = .None
+    ui.picker = .None
+    ui.visual = .None
+    ui.pending_keys.clear()
+    ui.pending_clear = false
+    set_status(mut ui, "")
+}
+
+fn request_lsp(mut ui: Ui, kind: LspQueryKind) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if selected_is_stale(ui) {
+        set_status(mut ui, "stale comment selected — move to a diff line for LSP")
+        return
+    }
+    if ui.cursor_comment is .Some(_) {
+        set_status(mut ui, "move to a diff line for LSP")
+        return
+    }
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n {
+        set_status(mut ui, "nothing to query")
+        return
+    }
+    let r = ui.review.rows[ui.cursor].clone()
+    if r.file_index >= ui.review.files.len() {
+        set_status(mut ui, "move to a diff line for LSP")
+        return
+    }
+    let anchor_opt: Option<(Side, u64)> = r.anchor()
+    let .Some((side, line)) = anchor_opt else {
+        set_status(mut ui, "move to a source line for LSP")
+        return
+    }
+    if line == 0u64 {
+        set_status(mut ui, "move to a source line for LSP")
+        return
+    }
+    let fi: u64 = r.file_index
+    let path: str = ui.review.files[fi].path.clone()
+    if lsp_server_for_path(ui.lsp.clone(), path.clone()) is .None {
+        set_status(mut ui, "no language server configured for ${path} — add [lsp.<language>] in bldiff.toml")
+        return
+    }
+    let line_text: str = r.text.clone()
+    let tokens: Vec<LspToken> = lsp_line_tokens(line_text.clone())
+    if tokens.len() == 0u64 {
+        set_status(mut ui, "no symbol on this line")
+        return
+    }
+    let col: u64 = cursor_clamp_byte(line_text.clone(), ui.cursor_col)
+    let target: Option<LspToken> = .None
+    for i in 0..tokens.len() {
+        let t = tokens[i].clone()
+        let end: u64 = t.byte_start + t.name.len()
+        if col >= t.byte_start && col < end {
+            target = .Some(t)
+            break
+        }
+    }
+    let .Some(tok) = target else {
+        set_status(mut ui, "move cursor onto a symbol (h/l or w/W) for LSP")
+        return
+    }
+    start_lsp_job(mut ui, kind, fi, side, path, line, line_text, tok.name.clone(), tok.byte_start)
+}
+
+fn lsp_activate_location(mut ui: Ui, loc: LspLocation) {
+    if loc.path.len() == 0u64 || loc.line == 0u64 {
+        set_status(mut ui, "definition has no location")
+        return
+    }
+    match file_index(ui.review, loc.path.clone()) {
+        .Some(fi) => {
+            let fp = ui.review.files[fi]
+            let end: u64 = std.num.min<u64>(fp.row_end, ui.review.rows.len())
+            for r in fp.row_start..end {
+                match ui.review.rows[r].anchor() {
+                    .Some((s, ln)) => if s is Side.New && ln == loc.line {
+                        ui.lsp_popup = .None
+                        ui.picker = .None
+                        ui.focus = .Diff
+                        ui.visual = .None
+                        ui.pending_keys.clear()
+                        ui.pending_clear = false
+                        ui.cursor = r
+                        ui.cursor_comment = .None
+                        top_on_selection(mut ui)
+                        set_status(mut ui, "definition: ${loc.path}:${loc.line}")
+                        return
+                    },
+                    .None => (),
+                }
+            }
+        },
+        .None => (),
+    }
+    ui.lsp_popup = .None
+    ui.picker = .None
+    ui.editor = .Some(EditorJob.Open { path: loc.path.clone(), line: loc.line })
+    set_status(mut ui, "opening definition at ${loc.path}:${loc.line}")
+}
+
+pub fn finish_lsp_job(mut ui: Ui, job: LspJob, ok: bool, stdout: str, stderr: str) {
+    ui.lsp_busy = ""
+    ui.lsp_frame = 0u64
+    if !ok {
+        let out: str = flatten_grammar_output(stdout)
+        let err: str = flatten_grammar_output(stderr)
+        let detail: str = if err.len() > 0u64 { err } else if out.len() > 0u64 { out } else { "query failed".clone() }
+        set_status(mut ui, "LSP query failed: ${detail}")
+        return
+    }
+    let res_opt: Option<LspQueryResult> = try { .Some(std.json.decode<LspQueryResult>(stdout)?) } catch { _ => .None }
+    let .Some(res) = res_opt else {
+        set_status(mut ui, "LSP query failed: could not parse result")
+        return
+    }
+    if !res.ok {
+        set_status(mut ui, "LSP: ${res.error}")
+        return
+    }
+    match job.kind {
+        LspQueryKind.Definition => {
+            if res.locations.len() == 0u64 {
+                set_status(mut ui, "no definition found for ${job.symbol}")
+                return
+            }
+            if res.locations.len() == 1u64 {
+                let loc = res.locations[0u64].clone()
+                lsp_activate_location(mut ui, loc)
+                return
+            }
+            ui.lsp_locations = res.locations.clone()
+            let items: Vec<PickerItem> = []
+            for i in 0..res.locations.len() {
+                let loc = res.locations[i].clone()
+                let preview: str = if loc.text.len() > 0u64 { "  ${loc.text}" } else { "".clone() }
+                items.push(PickerItem {
+                    label: "${loc.path}:${loc.line}${preview}",
+                    value: "${i}",
+                })
+            }
+            open_picker(mut ui, PickKind.LspDefinition, "Definitions for ${job.symbol}", items, ScopeMode.Uncommitted, "")
+        },
+        LspQueryKind.Hover => {
+            let doc: str = res.hover.trim().clone()
+            if doc.len() == 0u64 {
+                set_status(mut ui, "no docs found for ${job.symbol}")
+                return
+            }
+            ui.lsp_popup = .Some(LspPopup {
+                title: "${job.symbol} — ${job.path}:${job.line}",
+                text: doc,
+                scroll: 0u64,
+            })
+            set_status(mut ui, "")
+        },
+    }
+}
+
+fn lsp_popup_inner_width(width: u64) -> u64 {
+    let max_w_avail: u64 = if width > 4u64 { width - 4u64 } else { 8u64 }
+    let box_w: u64 = std.num.min<u64>(max_w_avail, 88u64)
+    if box_w > 2u64 { box_w - 2u64 } else { 6u64 }
+}
+
+fn lsp_popup_lines(p: LspPopup, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let w: u64 = if width < 4u64 { 4u64 } else { width }
+    for raw in p.text.split("\n") {
+        let clean: str = raw.trim_end().clone()
+        for ch in wrap_chunks(clean, w, w, NO_ROW) {
+            out.push(ch.text.clone())
+        }
+    }
+    out
+}
+
+fn handle_lsp_popup(mut ui: Ui, code: u32, mods: u8) {
+    let p_opt: Option<LspPopup> = ui.lsp_popup.clone()
+    let .Some(p) = p_opt else { return }
+    if code == terminal.KEY_ESCAPE || code == 'q' || code == terminal.KEY_ENTER {
+        ui.lsp_popup = .None
+        return
+    }
+    let inner: u64 = lsp_popup_inner_width(ui.width)
+    let lines: Vec<str> = lsp_popup_lines(p.clone(), inner)
+    let win: FloatWindow = float_window(ui.width, ui.height, 88u64, lines.len())
+    let max_scroll: u64 = if lines.len() > win.rows { lines.len() - win.rows } else { 0u64 }
+    let page: u64 = if win.rows > 1u64 { win.rows - 1u64 } else { 1u64 }
+    let scroll: u64 = if p.scroll > max_scroll { max_scroll } else { p.scroll }
+    if code == terminal.KEY_DOWN || code == 'j' {
+        if scroll < max_scroll { scroll += 1u64 }
+    } else if code == terminal.KEY_UP || code == 'k' {
+        if scroll > 0u64 { scroll -= 1u64 }
+    } else if code == terminal.KEY_PAGE_DOWN || ctrl(code, mods, 'd') {
+        if scroll + page < max_scroll { scroll += page } else { scroll = max_scroll }
+    } else if code == terminal.KEY_PAGE_UP || ctrl(code, mods, 'u') {
+        if scroll > page { scroll -= page } else { scroll = 0u64 }
+    } else if code == 'g' || code == terminal.KEY_HOME {
+        scroll = 0u64
+    } else if code == 'G' || code == terminal.KEY_END {
+        scroll = max_scroll
+    }
+    ui.lsp_popup = .Some(LspPopup { title: p.title.clone(), text: p.text.clone(), scroll })
+}
+
+fn paint_lsp_popup(mut g: terminal.Grid, ui: Ui, pal: Palette) {
+    let p_opt: Option<LspPopup> = ui.lsp_popup.clone()
+    let .Some(p) = p_opt else { return }
+    let inner: u64 = lsp_popup_inner_width(g.cols)
+    let lines: Vec<str> = lsp_popup_lines(p.clone(), inner)
+    let win: FloatWindow = float_window(g.cols, g.rows, 88u64, lines.len())
+    let max_scroll: u64 = if lines.len() > win.rows { lines.len() - win.rows } else { 0u64 }
+    let scroll: u64 = if p.scroll > max_scroll { max_scroll } else { p.scroll }
+    paint_float_window(mut g, win, "LSP docs — ${p.title}", " ↑↓ scroll · Esc close ", pal)
+    let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
+    for k in 0..win.rows {
+        let idx: u64 = scroll + k
+        if idx >= lines.len() { break }
+        paint_window_row(mut g, win, k, lines[idx].clone(), panel)
     }
 }
 
@@ -5535,6 +6214,19 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "prev_symbol" => jump_symbol(mut ui, false),
         "next_symbol" => jump_symbol(mut ui, true),
         "file_picker" => open_file_picker(mut ui),
+        "cursor_left" => move_cursor_char(mut ui, false),
+        "cursor_right" => move_cursor_char(mut ui, true),
+        "cursor_line_start" => move_cursor_edge(mut ui, false),
+        "cursor_line_end" => move_cursor_edge(mut ui, true),
+        "next_word" => move_cursor_word(mut ui, true),
+        "prev_word" => move_cursor_word(mut ui, false),
+        "word_end" => move_cursor_word_end(mut ui),
+        "find_char_forward" => start_char_motion(mut ui, CharMotionKind.FindForward),
+        "find_char_backward" => start_char_motion(mut ui, CharMotionKind.FindBackward),
+        "till_char_forward" => start_char_motion(mut ui, CharMotionKind.TillForward),
+        "till_char_backward" => start_char_motion(mut ui, CharMotionKind.TillBackward),
+        "find_repeat" => repeat_char_motion(mut ui, false),
+        "find_repeat_reverse" => repeat_char_motion(mut ui, true),
         "prev_hunk" => jump_hunk(mut ui, false),
         "next_hunk" => jump_hunk(mut ui, true),
         "expand_hunk" => expand_hunk_command(mut ui, HUNK_EXPAND_STEP),
@@ -5596,6 +6288,8 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         "reload" => { let _ = reload(mut ui) },
         "scope_picker" => open_scope_picker(mut ui),
         "open_editor" => request_editor_at_cursor(mut ui),
+        "lsp_definition" => request_lsp(mut ui, LspQueryKind.Definition),
+        "lsp_hover" => request_lsp(mut ui, LspQueryKind.Hover),
         "search" => open_search(mut ui),
         "search_next" => jump_search(mut ui, true),
         "search_prev" => jump_search(mut ui, false),
@@ -5698,6 +6392,10 @@ fn handle_normal(mut ui: Ui, code: u32, mods: u8) -> Outcome needs { std.sys.Fs,
 
 pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
+    if ui.lsp_popup is .Some(_) {
+        handle_lsp_popup(mut ui, code, mods)
+        return Outcome.Stay
+    }
     if ui.submit_plan is .Some(_) {
         handle_submit_widget(mut ui, code, mods, kind)
         return Outcome.Stay
@@ -5705,6 +6403,10 @@ pub fn on_key(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.
     if ui.picker is .Some(_) { return handle_picker(mut ui, code, mods, kind) }
     if ui.input is .Some(_) { handle_composer(mut ui, code, mods, kind); return Outcome.Stay }
     if ui.search is .Some(_) { handle_search(mut ui, code, mods, kind); return Outcome.Stay }
+    if ui.pending_char_motion is .Some(_) {
+        handle_char_motion_key(mut ui, code, mods)
+        return Outcome.Stay
+    }
     handle_normal(mut ui, code, mods)
 }
 
@@ -6371,6 +7073,8 @@ fn hint_short_label(id: str) -> str {
         "scope_picker" => "scope".clone(),
         "help" => "help".clone(),
         "open_editor" => "editor".clone(),
+        "lsp_definition" => "def".clone(),
+        "lsp_hover" => "docs".clone(),
         "expand_hunk" => "+ctx".clone(),
         "collapse_hunk" => "-ctx".clone(),
         "expand_all_hunks" => "expand".clone(),
@@ -6425,6 +7129,9 @@ fn context_hint_ids(ui: Ui) -> Vec<str> {
                         for id in ["new_todo", "new_question", "new_comment", "toggle_range", "copy_selection", "mark_reviewed", "toggle_sidebar"] {
                             push_unique_id(mut out, id.clone())
                         }
+                    }
+                    for id in ["lsp_definition", "lsp_hover"] {
+                        push_unique_id(mut out, id.clone())
                     }
                 },
             }
@@ -6554,7 +7261,8 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let pal: Palette = ui.pal
     let picking: bool = ui.picker is .Some(_)
     let submit_open: bool = ui.submit_plan is .Some(_)
-    let dim: bool = picking || submit_open
+    let popup_open: bool = ui.lsp_popup is .Some(_)
+    let dim: bool = picking || submit_open || popup_open
     let selected_comment: u64 = ui.cursor_comment ?? NO_ROW
     let active_range: Option<RangeHighlight> = active_range_highlight(ui)
     // Header.
@@ -6682,6 +7390,20 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 let pref_len: u64 = if 2u64 <= body_w { 2u64 } else { body_w }
                 let _ = terminal.put_str_range(mut g, body_x, y_abs, pref_len, safe_line, 0u64, pref_len, g_style)
             }
+            // Horizontal cursor cell on source rows (the row background is already highlighted).
+            if !dim && ui.input is .None && selected_comment == NO_ROW && ln.row != NO_ROW && ln.row == ui.cursor
+                && (ln.class is VClass.Ctx || ln.class is VClass.Add || ln.class is VClass.Del)
+                && safe_line == ln.text && ln.row < ui.review.rows.len() {
+                let raw: str = ui.review.rows[ln.row].text.clone()
+                if raw.len() > 0u64 {
+                    let cbyte: u64 = cursor_clamp_byte(raw.clone(), ui.cursor_col)
+                    let cx: u64 = 2u64 + cell_width_prefix(raw.clone(), cbyte)
+                    if cx < body_w {
+                        let ch: str = cell_at(safe_line.clone(), cx)
+                        let _ = terminal.put_str(mut g, body_x + cx, y_abs, std.text.escape_term_hazards(ch), reverse_style())
+                    }
+                }
+            }
         }
         i += 1u64
         y += 1u64
@@ -6753,4 +7475,5 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     }
     let safe_footer: str = std.text.escape_term_hazards(footer)
     let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, " ${safe_footer}", muted_style(pal))
+    if popup_open { paint_lsp_popup(mut g, ui, pal) }
 }

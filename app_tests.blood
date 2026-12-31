@@ -35,6 +35,15 @@ priv fn press_text(mut ui: Ui, text: str) needs { std.sys.Fs, std.sys.Clock, std
     for c in text.chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
 }
 
+priv fn press_seq(mut ui: Ui, seq: str) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
+    let out: Outcome = Outcome.Stay
+    for c in parse_key_sequence(seq.clone()) {
+        out = on_key(mut ui, c.code, c.mods, terminal.KEY_PRESS)
+        if out is Outcome.Quit { return out }
+    }
+    out
+}
+
 test "tui key flow: comment, send, reload through the pure Ui" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-app")?
@@ -58,7 +67,7 @@ test "tui key flow: comment, send, reload through the pure Ui" {
         assert add_row != NO_ROW
         ui.cursor = add_row
         // 't' opens the composer, typing fills it, Ctrl-s saves a draft.
-        assert on_key(mut ui, 't', 0u8, terminal.KEY_PRESS) is Outcome.Stay
+        assert press_seq(mut ui, "<leader> t") is Outcome.Stay
         assert ui.input is .Some(_)
         for c in "handle this".chars() {
             let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS)
@@ -129,7 +138,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
         }
         assert add_row != NO_ROW && del_row != NO_ROW
         ui.cursor = add_row
-        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> e")
         assert ui.editor is .Some(_)
         match take_editor_job(mut ui) {
             .Some(EditorJob.Open { path, line }) => {
@@ -139,7 +148,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
         }
         assert ui.editor is .None
         ui.cursor = del_row
-        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> e")
         match take_editor_job(mut ui) {
             .Some(EditorJob.Open { path, line }) => {
                 assert path == "a.txt" && line == 2u64
@@ -149,7 +158,7 @@ test "editor key integration: e selects file and line, Ctrl-o hands off body" {
 
         // Composer Ctrl-o queues the current body; a successful edit replaces it at the end.
         ui.cursor = add_row
-        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> t")
         for c in "old body".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
         let _ = on_key(mut ui, 'o', terminal.MOD_CTRL, terminal.KEY_PRESS)
         match take_editor_job(mut ui) {
@@ -209,7 +218,7 @@ test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
         let _ = on_key(mut ui, 'N', 0u8, terminal.KEY_PRESS)
         assert ui.cursor == needle_rows[1]
         // Esc cancels without moving or replacing the committed query.
-        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "g g")
         let _ = on_key(mut ui, '/', 0u8, terminal.KEY_PRESS)
         press_text(mut ui, "two")
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
@@ -271,7 +280,7 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
         assert ui.cursor == 3u64 && ui.cursor_comment is .None
         let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
         assert ui.cursor == 2u64 && ui.cursor_comment is .Some(1u64)
-        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "g g")
         assert ui.cursor == 0u64 && ui.cursor_comment is .None
         // Built comment lines carry their comment index.
         let lines: Vec<VLine> = build_lines(ui)
@@ -292,7 +301,7 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
         press_nav(mut ui, '[', 'h')
         assert ui.cursor == 5u64
         // Thread and draft navigation, including sealed skipping and wrap.
-        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "g g")
         press_nav(mut ui, ']', 't')
         assert ui.cursor_comment is .Some(0u64)
         press_nav(mut ui, ']', 't')
@@ -305,7 +314,7 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
         assert ui.cursor_comment is .Some(0u64)
         press_nav(mut ui, '[', 't')
         assert ui.cursor_comment is .Some(3u64)
-        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "g g")
         press_nav(mut ui, ']', 'd')
         assert ui.cursor_comment is .Some(0u64)
         press_nav(mut ui, ']', 'd')
@@ -314,11 +323,11 @@ test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear stat
         assert ui.cursor_comment is .Some(3u64)
         press_nav(mut ui, ']', 'd')
         assert ui.cursor_comment is .Some(0u64)
-        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "g g")
         press_nav(mut ui, '[', 'd')
         assert ui.cursor_comment is .Some(3u64)
         // Edit draft: the original box hides while composing, save updates in place.
-        let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "g g")
         press_nav(mut ui, ']', 'd')
         assert ui.cursor_comment is .Some(0u64)
         let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
@@ -379,7 +388,7 @@ test "z centers selected line; configured keybind chains move and center" {
         let ui = make_test_ui(".", ".", rv, default_state(), [])
         ui.height = 11u64
         ui.cursor = 20u64
-        let _ = on_key(mut ui, 'z', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z z")
         assert ui.cursor == 20u64
         assert ui.scroll == 16u64
 
@@ -615,19 +624,19 @@ test "paint uses a two-line header, contextual footer, and which-key prompt" {
         assert !grid_row_text(g, 0u64).contains("forge: gh")
         assert grid_row_text(g, 1u64).contains("forge: gh") && grid_row_text(g, 1u64).contains("github.com/org/repo")
         assert grid_row_text(g, 2u64).contains("a.txt")
-        assert grid_row_text(g, 11u64).contains("t todo") && grid_row_text(g, 11u64).contains("? help")
+        assert grid_row_text(g, 11u64).contains("Space t todo") && grid_row_text(g, 11u64).contains("? help")
 
         // File-header context swaps hints to file actions.
         ui.cursor = 0u64
         let lines2: Vec<VLine> = build_lines(ui)
         let g2: terminal.Grid = terminal.new_grid(80u64, 12u64)
         paint(mut g2, ui, lines2.view_of())
-        assert grid_row_text(g2, 11u64).contains("Space collapse") && grid_row_text(g2, 11u64).contains("M file")
+        assert grid_row_text(g2, 11u64).contains("z a collapse") && grid_row_text(g2, 11u64).contains("M file")
 
         // Narrower footers drop whole low-priority hints instead of cutting words off.
         let narrow: str = context_footer(ui, 40u64)
         assert narrow.str_width() <= 40u64
-        assert narrow.contains("Space collapse") && narrow.contains("? help")
+        assert narrow.contains("z a collapse") && narrow.contains("? help")
         assert !narrow.contains("U prev")
 
         // A pending prefix shows its continuations instead of status/footer hints.
@@ -663,12 +672,15 @@ test "paint uses a two-line header, contextual footer, and which-key prompt" {
         // Custom keybinds show up in contextual hints.
         ui.input = .None
         ui.cursor = 2u64
-        ui.keymap = keymap_with([KeyBindSpec { key: "t", commands: ["mark_reviewed"] }])
+        ui.keymap = keymap_with([
+            KeyBindSpec { key: "t", commands: ["mark_reviewed"] },
+            KeyBindSpec { key: "m", commands: ["move_down"] },
+        ])
         let lines5: Vec<VLine> = build_lines(ui)
         let g5: terminal.Grid = terminal.new_grid(80u64, 12u64)
         paint(mut g5, ui, lines5.view_of())
         let foot5: str = grid_row_text(g5, 11u64)
-        assert foot5.contains("m reviewed") && !foot5.contains("t todo")
+        assert foot5.contains("t reviewed")
     }
 }
 
@@ -692,7 +704,7 @@ test "file picker filters changed files and jumps to the chosen header" {
         ui.height = 6u64
         ui.cursor = 1u64
         ui.visual = .Some(1u64)
-        let _ = on_key(mut ui, 'f', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> f")
         if ui.picker is .Some(p) {
             assert p.kind is PickKind.FilePicker && p.shown.len() == 2u64
             assert p.items[0].label.contains("a.txt") && p.items[0].label.contains("(current)")
@@ -1448,7 +1460,7 @@ test "discussion relocation anchors by file/side/lines and ranges cannot span fi
     // Cross-file visual range is rejected instead of capturing rows from both files.
     ui.cursor = 4u64
     ui.visual = .Some(1u64)
-    let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+    let _ = press_seq(mut ui, "<leader> t")
     assert ui.input is .None
     assert ui.status.contains("move to a changed")
     }
@@ -1775,7 +1787,7 @@ test "tui captures semantic anchor and refreshes it on reload" {
         }
         assert add_row != NO_ROW
         ui.cursor = add_row
-        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> t")
         for c in "check".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
         let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
         assert ui.state.comments.len() == 1u64
@@ -2144,7 +2156,7 @@ test "PR scene, scope sessions, and drafted comments survive a TUI restart" {
         }
         assert add_row != NO_ROW
         ui.cursor = add_row
-        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> t")
         press_text(mut ui, "PR draft")
         let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
         assert ui.state.comments.len() == 1u64 && ui.state.comments[0].body == "PR draft"
@@ -2199,7 +2211,7 @@ test "upward range selection opens the composer at the bottom of the range" {
         // Start the range at the bottom row and move the cursor upward before commenting.
         ui.visual = .Some(5u64)
         ui.cursor = 2u64
-        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> t")
         assert ui.input is .Some(_)
         assert ui.cursor == 5u64
         if ui.input is .Some(cp) {
@@ -2596,7 +2608,7 @@ test "comment families, discussion visibility, and range highlight" {
         assert row_in_range_highlight(ui, 3u64, hr) && !row_in_range_highlight(ui, 2u64, hr)
 
         // T hides the remote discussion layer; local comments and stale notes stay visible.
-        let _ = on_key(mut ui, 'T', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> T")
         assert !ui.show_threads
         assert ui.cursor_comment is .None
         let hidden: Vec<VLine> = build_lines(ui)
@@ -2604,7 +2616,7 @@ test "comment families, discussion visibility, and range highlight" {
             assert !(ln.class is .DiscussionHeader) && !(ln.class is .DiscussionBody) && !(ln.class is .DiscussionFooter)
             assert ln.text != "PR discussions (1)"
         }
-        let _ = on_key(mut ui, 'T', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> T")
         assert ui.show_threads
         let shown_again: Vec<VLine> = build_lines(ui)
         let mut_header_back: bool = false
@@ -3228,7 +3240,7 @@ test "range selection constrains the cursor to its hunk, including deletions" {
     assert ui.cursor == 5u64
     assert ui.status.contains("range selection stays within one hunk")
     // top/bottom clamp to the hunk bounds.
-    let _ = on_key(mut ui, 'g', 0u8, terminal.KEY_PRESS)
+    let _ = press_seq(mut ui, "g g")
     assert ui.cursor == 2u64
     let _ = on_key(mut ui, 'G', 0u8, terminal.KEY_PRESS)
     assert ui.cursor == 5u64
@@ -3530,7 +3542,7 @@ test "folded-line comment stays anchored through collapse and re-expansion" {
         let ctx_row: u64 = h0x + 1u64
         assert ui.review.rows[ctx_row].kind is RowKind.Ctx
         ui.cursor = ctx_row
-        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> t")
         for c in "note".chars() { let _ = on_key(mut ui, c, 0u8, terminal.KEY_PRESS) }
         let _ = on_key(mut ui, 's', terminal.MOD_CTRL, terminal.KEY_PRESS)
         assert ui.state.comments.len() == 1u64
@@ -3902,9 +3914,9 @@ test "review-progress keys mark hunks and files, advance, and toggle sidebar" {
         assert ui.visual is .None
 
         // b collapses/reopens the sidebar.
-        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> b")
         assert !ui.sidebar_open && sidebar_width(ui) == 0u64 && ui.status.contains("sidebar hidden")
-        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> b")
         assert ui.sidebar_open && ui.status.contains("sidebar shown")
 
         // U jumps to the previous unreviewed hunk (wrapping and skipping reviewed hunks).
@@ -4350,7 +4362,7 @@ test "Space toggles file and hunk collapse with arrows and refuses visual range"
         assert l0[0].text.starts_with("▾ ")
         // Collapse the file.
         ui.cursor = 0u64
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.status.contains("collapsed file: a.txt")
         assert ui.review.rows.len() == 1u64
         assert ui.cursor == 0u64
@@ -4360,7 +4372,7 @@ test "Space toggles file and hunk collapse with arrows and refuses visual range"
         // Search skips hidden rows: the changed line is gone from the projection.
         assert ui.review.rows.len() == 1u64
         // Expand the file back.
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.status.contains("expanded file: a.txt")
         assert ui.collapsed_files.len() == 0u64
         // Collapse the hunk under the hunk header.
@@ -4373,7 +4385,7 @@ test "Space toggles file and hunk collapse with arrows and refuses visual range"
         }
         assert hi == 1u64
         ui.cursor = hunk_header
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.status.contains("collapsed hunk")
         assert ui.collapsed_hunks.len() == 1u64
         let l2: Vec<VLine> = build_lines(ui)
@@ -4381,7 +4393,7 @@ test "Space toggles file and hunk collapse with arrows and refuses visual range"
         assert hunk_text.starts_with("▸ ")
         // Visual range refuses collapse.
         ui.visual = .Some(0u64)
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.status.contains("finish range selection before collapsing")
     }
 }
@@ -4401,7 +4413,7 @@ test "collapsed state clears on scope switch" {
         let git_dir: str = std.path.join(root, ".git")
         let ui = open(root, git_dir, Scope.default(), default_palette())
         ui.cursor = 0u64
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.collapsed_files.len() == 1u64
         assert finish_scope(mut ui, Scope { mode: ScopeMode.LastCommit, a: "", b: "" })
         assert ui.collapsed_files.len() == 0u64 && ui.collapsed_hunks.len() == 0u64
@@ -4656,7 +4668,7 @@ test "u/U skip hunks hidden inside a collapsed file" {
         let ui = make_test_ui(".", ".", rv, default_state(), [])
         // Collapse the first file (a.txt), leaving b.txt expanded.
         ui.cursor = 0u64
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.review.files[0].collapsed && !ui.review.files[1].collapsed
         // u from the top must land on b.txt's hunk, not the hidden a.txt hunk.
         ui.cursor = 0u64
@@ -4692,7 +4704,7 @@ test "collapse state prunes vanished hunk keys on reload" {
         // Collapse the second hunk (change at line 80).
         let h1 = hunk_header_row(ui.review, 0u64, 1u64) ?? 0u64
         ui.cursor = h1
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.collapsed_hunks.len() == 1u64
         assert ui.review.files[0].hunks[1].collapsed
 
@@ -4929,14 +4941,14 @@ test "focusable sidebar navigates, folds directories, jumps, and marks files/fol
         assert ui.focus is PaneFocus.Sidebar
         assert ui.sidebar_selected == "src/one.txt"
         let foot: str = context_footer(ui, 80u64)
-        assert foot.contains("j/k move") && foot.contains("Enter jump") && foot.contains("Space fold")
+        assert foot.contains("j/k move") && foot.contains("Enter jump") && foot.contains("z a fold")
         assert foot.contains("m review") && foot.contains("Tab diff")
 
         // k moves from the current file row to its parent directory; Space folds it.
         let _ = on_key(mut ui, 'k', 0u8, terminal.KEY_PRESS)
         assert ui.sidebar_selected == "src"
         assert ui.status.contains("focus") || ui.sidebar_selected == "src"
-        let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "z a")
         assert ui.status.contains("collapsed folder: src/")
         let folded = sidebar_rows(ui)
         assert folded.len() == 2u64 && folded[1].is_dir && folded[1].text.contains("▸ src/")
@@ -4954,9 +4966,9 @@ test "focusable sidebar navigates, folds directories, jumps, and marks files/fol
         // b hides the sidebar and returns focus to the diff when focused.
         let _ = on_key(mut ui, terminal.KEY_TAB, 0u8, terminal.KEY_PRESS)
         assert ui.focus is PaneFocus.Sidebar
-        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> b")
         assert !ui.sidebar_open && ui.focus is PaneFocus.Diff
-        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> b")
         assert ui.sidebar_open
 
         // Marking a selected file toggles its reviewed state.
@@ -4996,7 +5008,7 @@ test "focusable sidebar navigates, folds directories, jumps, and marks files/fol
         assert !ui.review.files[0].reviewed && !ui.review.files[1].reviewed
 
         // Diff-only commands are refused while the sidebar owns focus; Esc returns to diff.
-        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = press_seq(mut ui, "<leader> t")
         assert ui.input is .None && ui.status.contains("sidebar focused")
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
         assert ui.focus is PaneFocus.Diff && ui.status.contains("focus: diff")
@@ -5203,7 +5215,7 @@ test "collapsed hunk and file hide comment boxes and show dynamic hidden summary
     // Collapse hunk 0: its three comments disappear into a summary box under that hunk header.
     let h0 = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
     ui.cursor = h0
-    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    let _ = press_seq(mut ui, "z a")
     assert ui.status.contains("collapsed hunk")
     let lines1: Vec<VLine> = build_lines(ui)
     let hdr1: u64 = NO_ROW
@@ -5244,7 +5256,7 @@ test "collapsed hunk and file hide comment boxes and show dynamic hidden summary
 
     // Expanding hunk 0 restores its comment boxes and removes the summary.
     ui.cursor = hunk_header_row(ui.review, 0u64, 0u64) ?? 0u64
-    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    let _ = press_seq(mut ui, "z a")
     let lines2: Vec<VLine> = build_lines(ui)
     let saw_summary2: bool = false
     let saw_ask_five: bool = false
@@ -5256,7 +5268,7 @@ test "collapsed hunk and file hide comment boxes and show dynamic hidden summary
 
     // Collapsing the whole file counts every hidden comment under the file header.
     ui.cursor = 0u64
-    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    let _ = press_seq(mut ui, "z a")
     assert ui.status.contains("collapsed file")
     let lines3: Vec<VLine> = build_lines(ui)
     assert lines3.len() == 2u64
@@ -5264,7 +5276,7 @@ test "collapsed hunk and file hide comment boxes and show dynamic hidden summary
     assert lines3[1].class is .CollapseSummary
     assert lines3[1].text == "hidden: 1x ask, 1x todo, 2x comments"
     // Expanding the file restores all comments.
-    let _ = on_key(mut ui, 32u32, 0u8, terminal.KEY_PRESS)
+    let _ = press_seq(mut ui, "z a")
     let lines4: Vec<VLine> = build_lines(ui)
     let saw_all_comments: u64 = 0u64
     for ln in lines4 {
@@ -5323,5 +5335,295 @@ test "property: visual ranges allow every source row within one hunk" {
             assert tgt.quote.len() >= 1u64
             assert tgt.start_line <= tgt.end_line
         }
+    }
+}
+
+test "lsp hover popup renders and scrolls; definition results jump, pick, or open editor" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "const x = foo(bar)", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "return x", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch {
+                path: "a.txt", row_start: 0u64, row_end: 3u64,
+                old_lines: ["old".clone()], new_lines: ["const x = foo(bar)".clone(), "return x".clone()],
+            }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".git", rv, default_state(), [])
+        ui.width = 80u64
+        ui.height = 20u64
+        ui.lsp = LspSettings {
+            enabled: true,
+            servers: [LspServerConfig {
+                name: "txt".clone(), language_id: "plaintext".clone(),
+                command: ["/bin/true".clone()], extensions: ["txt".clone()],
+            }],
+        }
+        let hover_res = LspQueryResult {
+            ok: true, error: "", locations: [],
+            hover: "first doc line\nsecond doc line".clone(),
+        }
+        finish_lsp_job(mut ui, LspJob { kind: LspQueryKind.Hover, path: "a.txt".clone(), line: 1u64, column: 10u64, symbol: "foo".clone() }, true, std.json.encode(hover_res), "")
+        assert ui.lsp_popup is .Some(_)
+        let lines: Vec<VLine> = build_lines(ui)
+        let g: terminal.Grid = terminal.new_grid(80u64, 20u64)
+        paint(mut g, ui, lines.view_of())
+        let screen = ""
+        for rr in 0..20u64 { screen.push(grid_row_text(g, rr)); screen.push("\n") }
+        assert screen.contains("LSP docs") && screen.contains("first doc line") && screen.contains("second doc line")
+        // Esc closes the popup.
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.lsp_popup is .None
+
+        // Long hover scrolls with j/G/g and clamps at the bottom.
+        let mut_doc = ""
+        for i in 0..40u64 { mut_doc.push("doc line ${i}\n") }
+        let long_res = LspQueryResult { ok: true, error: "", locations: [], hover: mut_doc.clone() }
+        finish_lsp_job(mut ui, LspJob { kind: LspQueryKind.Hover, path: "a.txt".clone(), line: 1u64, column: 10u64, symbol: "foo".clone() }, true, std.json.encode(long_res), "")
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        if ui.lsp_popup is .Some(p) { assert p.scroll == 1u64 } else { assert false }
+        let _ = on_key(mut ui, 'G', 0u8, terminal.KEY_PRESS)
+        let max_scroll: u64 = if ui.lsp_popup is .Some(p) { p.scroll } else { 0u64 }
+        assert max_scroll > 1u64
+        let _ = press_seq(mut ui, "g g")
+        if ui.lsp_popup is .Some(p) { assert p.scroll == 0u64 } else { assert false }
+        let _ = on_key(mut ui, 'q', 0u8, terminal.KEY_PRESS)
+        assert ui.lsp_popup is .None
+
+        // Single definition in the current diff jumps to that New-side row.
+        let def_res = LspQueryResult {
+            ok: true, error: "", hover: "",
+            locations: [LspLocation { path: "a.txt".clone(), line: 2u64, column: 0u64, text: "return x".clone() }],
+        }
+        ui.cursor = 0u64
+        finish_lsp_job(mut ui, LspJob { kind: LspQueryKind.Definition, path: "a.txt".clone(), line: 1u64, column: 10u64, symbol: "foo".clone() }, true, std.json.encode(def_res), "")
+        assert ui.cursor == 2u64 && ui.editor is .None && ui.status.contains("definition: a.txt:2")
+
+        // Multiple definitions open a picker; Enter activates the chosen target.
+        let many_res = LspQueryResult {
+            ok: true, error: "", hover: "",
+            locations: [
+                LspLocation { path: "a.txt".clone(), line: 2u64, column: 0u64, text: "return x".clone() },
+                LspLocation { path: "other.rs".clone(), line: 9u64, column: 0u64, text: "fn foo()".clone() },
+            ],
+        }
+        finish_lsp_job(mut ui, LspJob { kind: LspQueryKind.Definition, path: "a.txt".clone(), line: 1u64, column: 10u64, symbol: "foo".clone() }, true, std.json.encode(many_res), "")
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.LspDefinition && p.items.len() == 2u64
+            assert p.items[1].label.contains("other.rs:9") && p.items[1].label.contains("fn foo()")
+        } else { assert false }
+        press_text(mut ui, "other")
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        match ui.editor {
+            .Some(EditorJob.Open { path, line }) => {
+                assert path == "other.rs" && line == 9u64
+            },
+            _ => assert false,
+        }
+        ui.editor = .None
+
+        // No definition and LSP errors surface as status text.
+        finish_lsp_job(mut ui, LspJob { kind: LspQueryKind.Definition, path: "a.txt".clone(), line: 1u64, column: 10u64, symbol: "nope".clone() }, true, std.json.encode(LspQueryResult { ok: true }), "")
+        assert ui.status.contains("no definition found for nope")
+        finish_lsp_job(mut ui, LspJob { kind: LspQueryKind.Definition, path: "a.txt".clone(), line: 1u64, column: 10u64, symbol: "foo".clone() }, true, std.json.encode(LspQueryResult { ok: false, error: "server failed" }), "")
+        assert ui.status == "LSP: server failed"
+    }
+}
+
+test "lsp key flow picks a symbol, starts a background job with snapshot, and reports missing config" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "const x = foo(bar)".clone(), old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "foo".clone(), old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch {
+                path: "a.txt", row_start: 0u64, row_end: 3u64,
+                old_lines: [], new_lines: ["const x = foo(bar)".clone(), "foo".clone()],
+            }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".git", rv, default_state(), [])
+        // No configured server -> friendly status and no job.
+        select_row(mut ui, 1u64)
+        assert ui.cursor_col == 0u64
+        let _ = press_seq(mut ui, "g d")
+        assert ui.lsp_job is .None && ui.lsp_busy == "" && ui.status.contains("no language server configured")
+        ui.lsp = LspSettings {
+            enabled: true,
+            servers: [LspServerConfig {
+                name: "txt".clone(), language_id: "plaintext".clone(),
+                command: ["/bin/true".clone()], extensions: ["txt".clone()],
+            }],
+        }
+        // Horizontal cursor navigation: h/l move one char, w/W jump identifiers.
+        let _ = on_key(mut ui, 'l', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 1u64
+        let _ = on_key(mut ui, 'h', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 0u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 6u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 10u64
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 6u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 10u64
+        // Cursor on foo starts definition lookup directly (no symbol picker).
+        let _ = press_seq(mut ui, "g d")
+        assert ui.picker is .None && ui.lsp_job is .Some(_)
+        if ui.lsp_job is .Some(job) {
+            assert job.kind is LspQueryKind.Definition && job.symbol == "foo"
+            assert job.path == "a.txt" && job.line == 1u64 && job.column == 10u64
+            let snap: str = try { std.sys.Fs.read_text(job.source_file.clone())? } catch { _ => "".clone() }
+            assert snap == "const x = foo(bar)\nfoo\n"
+            let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
+        } else { assert false }
+        ui.lsp_job = .None
+        ui.lsp_busy = ""
+        // Punctuation is not a symbol; End/char moves can target it before K/D.
+        // Move to line 2 and use Home + End; goal column clamps to the line end.
+        select_row(mut ui, 2u64)
+        assert ui.cursor_col == 2u64
+        let _ = on_key(mut ui, 'K', 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None && ui.lsp_job is .Some(_)
+        if ui.lsp_job is .Some(job) {
+            assert job.kind is LspQueryKind.Hover && job.symbol == "foo" && job.line == 2u64 && job.column == 0u64
+            let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
+        } else { assert false }
+        ui.lsp_job = .None
+        ui.lsp_busy = ""
+        let _ = on_key(mut ui, 'h', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'h', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 0u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 0u64
+        let _ = on_key(mut ui, 'l', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'l', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, terminal.KEY_END, 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 2u64
+        let _ = on_key(mut ui, terminal.KEY_HOME, 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 0u64
+    }
+}
+
+test "vim-style find/till, repeat, and word motions move the horizontal cursor" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.c", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "  int total = add(2, 3);", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.c", row_start: 0u64, row_end: 2u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".git", rv, default_state(), [])
+        select_row(mut ui, 1u64)
+        assert ui.cursor_col == 2u64
+        // w / w / b / e / e
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 6u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 14u64
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 6u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 10u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 16u64
+
+        // f / ; / , repeat; F backward; t stops just before the target.
+        let _ = on_key(mut ui, terminal.KEY_HOME, 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 0u64
+        let _ = on_key(mut ui, 'f', 0u8, terminal.KEY_PRESS)
+        assert ui.pending_char_motion is .Some(_)
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 4u64
+        let _ = on_key(mut ui, ';', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 6u64
+        let _ = on_key(mut ui, ';', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 8u64
+        let _ = on_key(mut ui, ',', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 6u64
+        let _ = on_key(mut ui, 'F', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'i', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 2u64
+        let _ = on_key(mut ui, 't', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, '(', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor_col == 16u64
+
+        // Esc cancels a pending find/till prompt without moving.
+        let _ = on_key(mut ui, 'T', 0u8, terminal.KEY_PRESS)
+        assert ui.pending_char_motion is .Some(_)
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.pending_char_motion is .None && ui.cursor_col == 16u64
+        assert ui.status.contains("cancelled")
+    }
+}
+
+test "word motions cross source line breaks and skip non-source rows" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.c", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "  int total = add(2, 3);", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "  return total;", old_no: 0u64, new_no: 2u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "", old_no: 0u64, new_no: 3u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "  done();", old_no: 0u64, new_no: 4u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [FilePatch { path: "a.c", row_start: 0u64, row_end: 6u64 }],
+            rows,
+        }
+        let ui = make_test_ui(".", ".git", rv, default_state(), [])
+        select_row(mut ui, 1u64)
+        // w moves across lines to the first word of the next source line.
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_col == 6u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_col == 14u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_col == 2u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_col == 9u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 5u64 && ui.cursor_col == 2u64
+        let _ = on_key(mut ui, 'w', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 5u64 && ui.cursor_col == 2u64 && ui.status.contains("no next word")
+
+        // b walks back to previous word starts, crossing rows and skipping headers/empties.
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_col == 9u64
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_col == 2u64
+        let _ = on_key(mut ui, 'b', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_col == 14u64
+
+        // e walks word ends and continues on the next source line.
+        select_row(mut ui, 1u64)
+        let _ = on_key(mut ui, terminal.KEY_HOME, 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_col == 4u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_col == 10u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 1u64 && ui.cursor_col == 16u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_col == 7u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.cursor_col == 13u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 5u64 && ui.cursor_col == 5u64
+        let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 5u64 && ui.cursor_col == 5u64 && ui.status.contains("no next word end")
     }
 }

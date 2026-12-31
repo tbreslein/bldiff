@@ -31,8 +31,10 @@ Works today:
   hints for pending prefixes, and viewport centering. The header is two lines
   (title, then left-aligned forge/origin indicator) so long titles never
   collide with the indicator. On large files the file header row stays pinned
-  at the top of the diff viewport when its real header scrolls off. =f= opens a
-  fuzzy file picker; choosing a file jumps to its header and tops the diff viewport. The
+  at the top of the diff viewport when its real header scrolls off.
+  =<leader> f= opens a fuzzy file picker; choosing a file jumps to its header
+  and tops the diff viewport. Source rows also have a cell-highlighted
+  horizontal cursor (=h/l=, =w/b/e=, =f/F/t/T=, =Home/End=). The
   cursor can land on a whole comment box, which highlights
   the box and lets you edit or delete drafts. Comments also capture an
   optional semantic anchor (enclosing function/class/definition) and relocate
@@ -42,7 +44,7 @@ Works today:
   Semantic anchors use optional tree-sitter grammar plugins when installed
   and fall back to a built-in structural scanner otherwise. Untrusted diff and
   PR text is sanitized for terminal control/BiDi hazards before painting.
-- Review-progress sidebar: a collapsible left sidebar (=b= toggles) lists the
+- Review-progress sidebar: a collapsible left sidebar (=<leader> b= toggles) lists the
   review files in diff order with staged/unstaged badges, per-file hunk
   progress, and reviewed marks. =m= marks the current hunk reviewed and
   advances to the next unreviewed hunk (or unmarks a reviewed one); =m= on a
@@ -64,8 +66,8 @@ Works today:
   (combined comment); =[todo]= and =[ask]= entries stay agent-local.
   Comments whose file is not in the PR/MR diff are discarded with a warning
   instead of failing the whole submission. The header shows the configured
-  forge and origin; =:= has =Switch forge=. Forge comment boxes use the =c=
-  comment kind with a yellow border.
+  forge and origin; =:= has =Switch forge=. Forge comment boxes use the
+  =<leader> c= comment kind with a yellow border.
 - Review sessions: comments are stored per scope (and per PR/MR session), and
   the last selected scope/PR is remembered per branch and restored on
   startup, so quitting during a PR review brings back the PR context and its
@@ -74,11 +76,23 @@ Works today:
   the session and rendered as distinct discussion boxes (cyan accent, author
   header, replies bulk-indented by =[ui] reply_indent=). =Y= syncs PR
   comments; syncing also runs on PR scope selection/restore and optionally
-  periodically (=[forge] sync_interval=). =T= toggles the remote discussion
+  periodically (=[forge] sync_interval=). =<leader> T= toggles the remote discussion
   layer, =Enter= collapses/expands, =R= replies, =E= edits one of your own
   comments (a picker appears when a thread has several), and =X= resolves or
   unresolves the selected discussion. Local comments are always visible; unanchored discussions appear
   in a bottom =PR discussions= section.
+- Read-only LSP: configure language servers in =[lsp.<language>]= and run
+  =g d= (definition) or =K= (hover docs) on a diff line. Each query runs in a
+  background child job with a snapshot of that old/new diff line's file side,
+  so commit/branch scopes and deleted-side lines query the reviewed content.
+  A horizontal cursor selects the exact symbol: =h/l= or =Left/Right= move one
+  character, =w/W= jump between identifiers, and =Home/End= jump to line
+  edges. =w/b/e= continue across source-line breaks; =g d=/=K= query the symbol
+  under that cursor (no extra picker); hover
+  opens a scrollable docs popup; definition jumps to the matching line when it
+  is visible in the diff, otherwise opens the target in =$EDITOR= (multiple
+  targets open a picker). Servers are never written to (no edit/rename/
+  formatting requests), and no server is started until a query is requested.
 - Eleven review scopes through a fuzzy picker: the original eight diff
   scopes plus My pull requests, My pull request reviews, and Any pull request
   (choosing a forge first if none is configured, then a fuzzy PR picker and
@@ -95,7 +109,7 @@ Works today:
   while a modal or background job is active, and re-runs it once the modal
   closes. In-flight PR sync results that finish under a modal/composer are
   held in memory and applied once the prompt closes (reconciling with the
-  latest saved session state). =Space= collapses/expands a file or hunk to
+  latest saved session state). =<leader> <leader>= or =z a= collapses/expands a file or hunk to
   its header row, with state that survives reloads and clears on scope switch/
   clear-all. PR listing, current-PR resolution, and own-comment deletion all
   run as background child jobs.
@@ -113,8 +127,10 @@ top-level lines, renamed/removed symbols, and ranges that span nodes fall back
 to quote relocation (see DESIGN §4).
 
 Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments cannot
-be edited (but can be deleted and retired if still unposted), and Tangled CLI
-comments are top-level (no inline/threaded or resolvable PR comments yet).
+be edited (but can be deleted and retired if still unposted), Tangled CLI
+comments are top-level (no inline/threaded or resolvable PR comments yet), and
+LSP support is intentionally read-only (definition and hover; no diagnostics,
+completion, rename, formatting, or persistent server session).
 
 * Requirements
 
@@ -165,8 +181,8 @@ The loop:
 
 1. The agent edits files and runs =bldiff show src/auth.ts:40= to point you
    at the change.
-2. You review in bldiff; =t= adds a =[todo]= (for the agent), =a= adds an
-   =[ask]= (payload =[question]=, for the agent), and =c= adds a PR comment
+2. You review in bldiff; =<leader> t= adds a =[todo]= (for the agent), =<leader> a= adds an
+   =[ask]= (payload =[question]=, for the agent), and =<leader> c= adds a PR comment
    (for forges) — optionally after =v= over a range. =Ctrl-s= or =Enter=
    saves the comment box.
 3. =s= seals all drafts into a submission. They stay visible marked sent.
@@ -196,42 +212,48 @@ The loop:
 
 | Key | Action |
 |-----+--------|
-| =j= / =k=, =Up= / =Down= | move one line or select the next/previous comment box |
+| =j= / =k=, =Up= / =Down= | move one line or select the next/previous comment box (horizontal cursor column is preserved) |
 | =Ctrl-d= / =Ctrl-u= | half page down / up |
-| =g= / =G= | top / bottom |
-| =z= | center the selected line in the viewport (cursor stays put) |
+| =g g= / =G= | top / bottom |
+| =z z= | center the selected line in the viewport (cursor stays put) |
 | =[= then =f= / =]= then =f= | previous / next file |
 | =[= then =s= / =]= then =s= | previous / next changed definition (function/class/...) within the current hunk (wraps inside the hunk; never crosses hunk boundaries) |
-| =f= | jump to file picker (fuzzy list of changed files; =Enter= jumps to its header and tops the diff viewport) |
+| =<leader> f= | jump to file picker (fuzzy list of changed files; =Enter= jumps to its header and tops the diff viewport) |
+| =h= / =l=, =Left= / =Right= | move the horizontal cursor one character left/right on the current source line (the cursor cell is highlighted; column is preserved across vertical moves) |
+| =w= / =b= / =e= | move the horizontal cursor to the next word / previous word / end of word, continuing across source-line breaks (skipping headers/empty lines) |
+| =f= / =F= / =t= / =T= + char | find/till a character forward/back on the current line; =;= / =,= repeat |
+| =Home= / =End= | move the horizontal cursor to the start / last character of the current line |
+| =g d= | LSP go to definition for the symbol under the horizontal cursor (jumps in the diff or opens =$EDITOR=) |
+| =K= | LSP hover docs for the symbol under the horizontal cursor (opens a scrollable read-only popup; =j/k=, =g/G=, =PgUp/PgDn= scroll, =q=/=Esc= closes) |
 | =[= then =h= / =]= then =h= | previous / next hunk (change block) |
 | =+= / =-= | expand / collapse the current hunk's hidden context by 10 lines per side |
 | =O= | expand all hidden context in the current file's hunks |
-| =Space= | collapse/expand the file header or hunk under the cursor (header rows prefix with =▸= collapsed / =▾= expanded) |
-| =b= | toggle the review-progress sidebar |
+| =<leader> <leader>= or =z a= | collapse/expand the file header or hunk under the cursor (header rows prefix with =▸= collapsed / =▾= expanded) |
+| =<leader> b= | toggle the review-progress sidebar |
 | =Tab= | toggle keyboard focus between the diff and the review sidebar (when the sidebar is focused, it has its own hints/footer; =Tab= or =Esc= returns to the diff) |
 | =m= | mark the current hunk reviewed (advance to next unreviewed) or unmark it; on a file header mark/unmark the whole file; in the focused sidebar mark the selected file or directory subtree |
 | =M= | mark/unmark the whole current file reviewed from anywhere in it |
 | =u= / =U= | jump to the next / previous unreviewed hunk (wraps) |
 | =[= then =t= / =]= then =t= | previous / next thread (comment) |
 | =[= then =d= / =]= then =d= | previous / next draft |
-| =v= | start / cancel range selection within one hunk, then move and press =t=/=a=/=c= |
-| =t= | add a =[todo]= for the agent on the current line |
-| =a= | add an =[ask]= (payload =[question]=) for the agent |
-| =c= | add a PR comment for the forge (yellow border in example config) |
+| =v= | start / cancel range selection within one hunk, then move and press =<leader> t=/=<leader> a=/=<leader> c= |
+| =<leader> t= | add a =[todo]= for the agent on the current line |
+| =<leader> a= | add an =[ask]= (payload =[question]=) for the agent |
+| =<leader> c= | add a PR comment for the forge (yellow border in example config) |
 | =y= | copy the current diff line, or the =v= range, as raw source lines (=+ / - / space diff prefixes stripped=) to the clipboard (=/usr/bin/pbcopy= / =wl-copy= / =xclip= / =xsel=, or OSC 52 fallback); =$BLDIFF_CLIPBOARD= overrides the command (whitespace-separated) |
 | =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
 | =r= | reload the diff; relocate comments, keeping stale ones in the bottom section |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
 | =?= | open the searchable help picker (context-first =Here= section, all commands grouped by task, filter by title/key/alias; =Esc= closes) |
 | =q=, =Ctrl-c= | quit |
-| =e= | open the current file at the cursor line in =$EDITOR= (=$VISUAL= then =$EDITOR= then =vi=) |
+| =<leader> e= | open the current file at the cursor line in =$EDITOR= (=$VISUAL= then =$EDITOR= then =vi=) |
 | =:= | open the command palette (grouped commands with configured keys or =unbound=; filter by title, id, group, alias, description, or key; recently run commands appear first) |
 | =/= | search the diff (case-insensitive) |
 | =n= / =N= | next / previous search match |
 | =Enter= | edit the selected draft; on a PR discussion toggle collapse/expand; confirm a pending re-anchor |
 | =A= | re-anchor the selected stale draft to the current live row or range (=v= selects a range, =Enter= confirms, =Esc= cancels) |
 | =x= | delete the selected draft, or remove a sealed comment from the current view |
-| =T= | toggle visibility of the remote PR discussion layer (local comments stay visible) |
+| =<leader> T= | toggle visibility of the remote PR discussion layer (local comments stay visible) |
 | =R= | reply to the selected PR discussion |
 | =E= | edit one of your own comments in the selected PR discussion (picker when several) |
 | =X= | resolve/unresolve the selected PR/MR discussion (GitHub/GitLab; Tangled not supported) |
@@ -286,14 +308,14 @@ leaves the cursor on a fold marker. A comment placed on expanded context stays
 anchored when that context collapses (relocating to the nearest visible line)
 and returns to its exact line when you expand again.
 
-Beyond the context folds, =Space= collapses a whole file or a single hunk to
+Beyond the context folds, =<leader> <leader>= (or =z a=) collapses a whole file or a single hunk to
 just its header row (header lines prefix with =▸= when collapsed, =▾= when
 expanded, combined with the =✓= reviewed mark as =▸ ✓ …=). Collapsed rows are
 absent from the projection, so navigation, search and =all_stops= naturally
 skip them. Comments hidden under a collapsed file or hunk are not rendered or
 selectable while folded; instead a comment-box-style summary row just below
 the folded header shows the hidden counts (e.g. =hidden: 2x ask, 1x todo, 3x
-comments=; grouped by ask/todo/comments, respecting =T= discussion visibility).
+comments=; grouped by ask/todo/comments, respecting =<leader> T= discussion visibility).
 Expanding the fold restores the actual comment boxes at their exact lines; an
 open selection on a comment hidden by the fold is cleared. File and hunk
 collapse state is kept in memory per view, survives =r= reloads by
@@ -319,13 +341,13 @@ focused, its selected row uses a full-row background instead. While a visual ran
 until the range is finished.
 
 =Tab= focuses the review sidebar for keyboard navigation (opening it if
-needed; =Tab= or =Esc= returns to the diff, and =b= hides it and returns
+needed; =Tab= or =Esc= returns to the diff, and =<leader> b= hides it and returns
 focus to the diff). The diff-current file keeps a `▌` gutter bar, while the
 sidebar-focused cursor is marked by a full-row background, so the two never
 look alike even with equal palette background defaults. In sidebar focus,
 =j= / =k= (and page/top/bottom keys)
 move across selectable directory/file rows (skipping review-state rows),
-=Space= collapses/expands a selected directory (stored as a directory key,
+=<leader> <leader>= / =z a= collapses/expands a selected directory (stored as a directory key,
 with =▸= / =▾= glyphs; files also toggle file collapse), =Enter= on a
 directory toggles it and on a file jumps the diff to its file header at the
 top of the viewport and returns focus to the diff, =m= / =M= mark the selected file (or the whole
@@ -373,7 +395,7 @@ open a second picker:
 - PR pickers use =gh pr list= / =glab mr list= / =tangled pull list=
   filtered by author/reviewer as requested (Tangled has no reviewer filter, so
   its review/any lists both show all open PRs);
-- the file picker (=f=) lists changed files in diff order (header summary +
+- the file picker (=<leader> f=) lists changed files in diff order (header summary +
   current marker, with reviewed ✓ marks) and Enter jumps to the chosen file's
   header and tops the diff viewport, clearing any active visual range;
 - scrollable result lists keep their scroll position while the cursor moves
@@ -553,7 +575,8 @@ Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
 (=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=,
 =show_fold_markers = bool=), =[forge]=
 (=sync_interval = N= seconds, 0 disables periodic sync), =[treesitter]=
-(grammar options), and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
+(grammar options), =[lsp]= / =[lsp.<language>]= (read-only language servers),
+and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
 (=red=, =bright-blue=, =grey= = =bright-black=, …), =default=, or an index
 string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
 sections and keys are ignored. Color keys:
@@ -568,13 +591,20 @@ a list of commands run in order. Key names are single characters or
 =Enter=, =Esc=, =Up=, =Down=, =Left=, =Right=, =Home=, =End=, =Tab=,
 =Space=, =Backspace=, =Delete=, =PageUp=, =PageDown=; modifiers are
 prefixed =Ctrl-=, =Alt-=, =Shift-= (e.g. =Ctrl-d=, =Alt-b=, =Ctrl-Shift-z=).
+Set =[keys] leader = "Space"= (or =,=, =\=, etc.) to change the leader key;
+any binding may use =<leader>=, e.g. ="<leader> f" = ["file_picker"]=.
 A later binding for the same sequence replaces the default; an empty list
 unbinds it. The example config mirrors every default binding and overrides
 the =[=/=]= navigation keys to chain movement and =center=:
 
 #+begin_src toml
 [keys]
-"z" = ["center"]
+leader = "Space"
+
+"z z" = ["center"]
+"<leader> f" = ["file_picker"]
+"<leader> <leader>" = ["toggle_collapse"]
+"g d" = ["lsp_definition"]
 "] f" = ["next_file", "center"]
 "[ f" = ["prev_file", "center"]
 ":" = ["command_palette"]
@@ -608,6 +638,26 @@ sync is skipped while a forge/grammar job is running or a picker/composer/
 search/submit/editor modal is open, and only reports status when something
 changed (errors are always reported). Manual =Y= resets the timer. Syncing
 also starts automatically when a PR scope is selected or restored.
+
+Read-only LSP servers are configured by language tables; no server starts
+until =g d= or =K= is pressed. =extensions= defaults to the known tree-sitter
+extensions for the language name (or the language name itself), and
+=language_id= defaults to the lowercase table name. =enabled = false= disables
+all LSP queries:
+
+#+begin_src toml
+[lsp]
+enabled = true
+
+[lsp.python]
+command = ["pyright-langserver", "--stdio"]
+language_id = "python"       # optional; defaults to table name
+extensions = ["py", "pyi"]   # optional; defaults from language name
+
+[lsp.rust]
+command = ["rust-analyzer"]
+extensions = ["rs"]
+#+end_src
 
 The =[treesitter]= table configures optional grammar plugins:
 
@@ -747,7 +797,7 @@ loop tick. See DESIGN §9/§13 and HANDOFF.md.
   =tangled comment create <id> --body=...=.
 
 Synced PR discussions are persisted with the session (root comment plus
-=remote_replies=) and shown by default after a PR scope sync; =T= toggles the
+=remote_replies=) and shown by default after a PR scope sync; =<leader> T= toggles the
 remote discussion layer (local agent notes and local PR comments always stay
 visible). Discussions anchor inline under their file/line when possible,
 otherwise they appear in a bottom =PR discussions= section (not stale
@@ -818,7 +868,8 @@ blood build -o bldiff
 # CI also runs these after `blood check` / `blood test` (dev shell provides python3/tmux)
 # Extra integration/performance checks (built binary + python3; pty/perf use tmux)
 python3 tests/fake_forge_cli.py   # stub gh/glab CLI args, JSON, errors
-python3 tests/pty_smoke.py        # real tmux host loop: collapse, auto-refresh, resize, async job, editor
+python3 tests/lsp_smoke.py        # fake read-only LSP server over Content-Length JSON-RPC
+python3 tests/pty_smoke.py        # real tmux host loop: collapse, auto-refresh, resize, LSP/forge jobs, editor
 python3 tests/perf_smoke.py       # launch, auto-reload latency, collapse response
 blood bench bench_tests.blood     # pure projection/collapse/relocation microbenchmarks
 #+end_src
@@ -843,11 +894,12 @@ color key and default keybind), the agent skill text, forge
 payload/argv/review-state mapping, PR and thread JSON parsers, Tangled
 ticket parsing, persisted discussion rendering/collapse/reply-edit/indent
 visibility, sync reconciliation of roots and replies, the periodic/auto sync
-scheduler and config, deterministic collapse/relocation and hunk-wide range
+scheduler and config, LSP config/framing/URI/token/result parsing and hover
+popup/definition flows, deterministic collapse/relocation and hunk-wide range
 property loops, and the TUI key flow headlessly through =Ui=. The scripts under
-=tests/= add fake forge CLI integration, a real tmux PTY host-loop smoke test,
-and local performance measurements; =blood bench= runs the pure benchmarks in
-=bench_tests.blood=.
+=tests/= add fake forge CLI integration, a fake LSP server smoke test, a real
+tmux PTY host-loop smoke test, and local performance measurements; =blood
+bench= runs the pure benchmarks in =bench_tests.blood=.
 
 | File | Role |
 |------+------|
@@ -860,7 +912,8 @@ and local performance measurements; =blood bench= runs the pure benchmarks in
 | =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
-| =config.blood= | config discovery and =[colors]=/[keys]=/[ui]=/[treesitter]=/[grammars.*]= parsing |
+| =config.blood= | config discovery and =[colors]=/[keys]=/[ui]=/[treesitter]=/[lsp.*]=/[grammars.*]= parsing |
+| =lsp.blood= | read-only LSP config helpers, Content-Length framing, JSON-RPC query client, definition/hover parsing |
 | =keys.blood= | command metadata, default keymap, key parsing/matching |
 | =input.blood= | readline layer and kill ring shared by composer and picker |
 | =editor.blood= | =$EDITOR= discovery, argv, launching, temp-file body roundtrip |

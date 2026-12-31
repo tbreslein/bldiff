@@ -12,6 +12,8 @@ pub struct ConfigFile {
     pub show_fold_markers: bool = false
     pub diff_style: DiffStyle = .Background
     pub syntax_highlighting: bool = true
+    pub lsp: LspSettings = LspSettings {}
+    pub leader: str = "Space"
 }
 
 pub fn default_config() -> ConfigFile {
@@ -65,7 +67,9 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
         sync_interval: parse_sync_interval(text.clone()),
         show_fold_markers: parse_show_fold_markers(text.clone()),
         diff_style: parse_diff_style(text.clone()),
-        syntax_highlighting: parse_syntax_highlighting(text),
+        syntax_highlighting: parse_syntax_highlighting(text.clone()),
+        lsp: parse_lsp_settings(text.clone()),
+        leader: parse_leader_token(text),
     })
 }
 
@@ -246,6 +250,20 @@ pub fn parse_keybind_specs(text: str) -> Vec<KeyBindSpec> {
         out.push(KeyBindSpec { key, commands: parse_string_array(line.value.clone()) })
     }
     out
+}
+
+/// Reads `[keys] leader = "Space"`; falls back to `Space` when absent/malformed.
+pub fn parse_leader_token(text: str) -> str {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "keys" { continue }
+        if unquote(line.key.clone()) != "leader" { continue }
+        let val: str = unquote(line.value.clone())
+        if parse_key_chord(val.clone()) is .Some(_) && std.text.ascii_lower_str(val.clone()) != "<leader>" {
+            return val
+        }
+        return "Space".clone()
+    }
+    "Space".clone()
 }
 
 /// Reads `[ui] reply_indent = N`; 4 when absent or malformed.
@@ -480,6 +498,80 @@ pub fn grammar_section_names(text: str) -> Vec<str> {
         }
     }
     out
+}
+
+fn lsp_section_name(section: str) -> Option<str> {
+    if !std.text.starts_with(section.clone(), "lsp.") || section.len() <= 4u64 { return .None }
+    let name: str = section[4u64..section.len()].trim().clone()
+    if valid_grammar_name(name.clone()) { .Some(name) } else { .None }
+}
+
+/// Parses `[lsp] enabled` and `[lsp.<language>]` server command tables.
+pub fn parse_lsp_settings(text: str) -> LspSettings {
+    let s: LspSettings = default_lsp_settings()
+    for line in parse_config_lines(text.clone()) {
+        if line.header {
+            match lsp_section_name(line.section.clone()) {
+                .Some(name) => {
+                    let found = false
+                    for cur in s.servers {
+                        if cur.name == name { found = true; break }
+                    }
+                    if !found {
+                        s.servers.push(LspServerConfig {
+                            name: name.clone(),
+                            language_id: std.text.ascii_lower_str(name.clone()),
+                            command: [],
+                            extensions: [],
+                        })
+                    }
+                },
+                .None => (),
+            }
+            continue
+        }
+        let key: str = unquote(line.key.clone())
+        let val: str = line.value.clone()
+        if line.section == "lsp" {
+            if key == "enabled" {
+                match parse_bool_value(val.clone()) {
+                    .Some(b) => s.enabled = b,
+                    .None => (),
+                }
+            }
+            continue
+        }
+        match lsp_section_name(line.section.clone()) {
+            .Some(sname) => {
+                for i in 0..s.servers.len() {
+                    if s.servers[i].name != sname { continue }
+                    let cur = s.servers[i].clone()
+                    if key == "command" {
+                        cur.command = parse_string_array(val.clone())
+                    } else if key == "language_id" || key == "language" || key == "id" {
+                        cur.language_id = unquote(val.clone())
+                    } else if key == "extensions" || key == "types" || key == "file_types" {
+                        cur.extensions = normalize_lsp_extensions(parse_string_array(val.clone()))
+                    }
+                    s.servers[i] = cur
+                }
+            },
+            .None => (),
+        }
+    }
+    for i in 0..s.servers.len() {
+        let cur = s.servers[i].clone()
+        if cur.extensions.len() == 0u64 && cur.name.len() > 0u64 {
+            let types: Vec<str> = [std.text.ascii_lower_str(cur.name.clone())]
+            for choice in known_grammar_choices() {
+                if choice.name == cur.name {
+                    types = choice.file_types.clone()
+                }
+            }
+            s.servers[i] = LspServerConfig { extensions: types, ..cur }
+        }
+    }
+    s
 }
 
 /// Applies the `[colors]` section of a TOML document to `pal`. Unknown sections and keys are

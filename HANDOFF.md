@@ -20,7 +20,47 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Latest — forge reliability
+## Latest — read-only LSP
+
+- New `lsp.blood`: `LspSettings` / `LspServerConfig` config models,
+  `lsp_server_for_path` extension matching, identifier token extraction and
+  UTF-16 column mapping, file-URI encoding/decoding, Content-Length framing
+  (`lsp_frame` / `lsp_pop_frame`), JSON-RPC client (`initialize` →
+  `initialized` → `textDocument/didOpen` → one `definition`/`hover` request,
+  answering server requests such as `workspace/configuration`, then aborting
+  the child), and definition/hover result parsing (Location, LocationLink,
+  MarkupContent, MarkedString arrays).
+- Config: `[lsp] enabled` + `[lsp.<language>]` with `command = [...]`,
+  optional `language_id` (default lowercase table name) and `extensions`
+  (default known grammar file types for that name, else the name). Example
+  config includes commented python/rust examples.
+- Keymap: configurable `[keys] leader = "Space"` with `<leader>` tokens in
+  bindings; default leader bindings `<leader> <leader>` collapse, `<leader> f`
+  file picker, `<leader> b` sidebar, `<leader> e` editor, `<leader> t/a/c`
+  todo/ask/PR comment, `<leader> T` PR threads. Vim-native `g g`, `g d`, `z z`,
+  `z a`, `h/l`, `w/b/e`, `f/F/t/T`, `;,` and `Home/End` are defaults;
+  plain `a`/`c` are free. Example config and the user's gearflake config were
+  updated.
+- TUI: horizontal cursor on source rows (`Ui.cursor_col`/`cursor_goal_col`,
+  cell highlighted in paint) with `h/l`/`Left/Right` char moves, `w/b/e` word
+  motions (continuing across source-line breaks), `f/F/t/T` find/till with
+  `;`/`,` repeat, `Home/End` line edges, and vertical column preservation;
+  `g d` (`lsp_definition`) and `K`
+  (`lsp_hover`) query the identifier under that cursor (no symbol picker). Queries run as background `bldiff lsp-query`
+  child jobs (`Ui.lsp_job`/`lsp_busy`/`lsp_frame`) with a temp snapshot of the
+  reviewed old/new side so commit/branch scopes and deleted-side lines send
+  the right content. Hover opens a scrollable `LspPopup`; definition jumps to
+  a visible diff row, opens `$EDITOR` when outside the diff, or opens
+  `PickKind.LspDefinition` for multiple targets.
+- Validation: full `blood test` (new keymap/motion tests included);
+  `tests/lsp_smoke.py` fake LSP server checks framing/
+  didOpen/positions/server-request replies/previews/no-config;
+  `tests/pty_smoke.py` exercises horizontal cursor + K hover popup and D jump
+  through the real tmux host loop. Read-only by design: no diagnostics/
+  completion/rename/formatting or persistent server session; definition
+  previews read worktree files.
+
+## Previous — forge reliability
 
 - GitLab retry idempotence: `submit_gitlab` writes a per-submission journal
   at `.git/bldiff/forge-attempts/glab-<id>.json` after each successful draft
@@ -915,7 +955,7 @@ Rough priority (details in DESIGN §9, §11, §12, §13):
    movement using the same bridge/node stream.~~ (done; see Latest; deeper
    query-based highlighting/structural diff remain future polish.)
 4. ~~File picker through `Picker`/`open_picker`/`paint_picker`; sticky file
-   context in header~~ (done; see Latest). Read-only LSP last.
+   context in header; read-only LSP~~ (done; see Latest).
    (Collapsible files/hunks landed above; the review-progress sidebar with
    hunk/file reviewed marks is promoted to `## Next steps` above.)
 

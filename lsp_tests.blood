@@ -1,0 +1,113 @@
+namespace bldiff
+
+test "lsp config parses commands, extensions, language ids, and enabled" {
+    let s: LspSettings = parse_lsp_settings("""
+[lsp]
+enabled = true
+
+[lsp.python]
+command = ["pyright-langserver", "--stdio"]
+extensions = [".py", "pyi"]
+
+[lsp.rust]
+command = ["rust-analyzer"]
+language_id = "rust"
+""")
+    assert s.enabled && s.servers.len() == 2u64
+    assert s.servers[0].name == "python" && s.servers[0].language_id == "python"
+    assert s.servers[0].command == ["pyright-langserver".clone(), "--stdio".clone()]
+    assert s.servers[0].extensions == ["py".clone(), "pyi".clone()]
+    assert s.servers[1].extensions == ["rs".clone()]
+    let py = lsp_server_for_path(s.clone(), "src/a.py")
+    assert py is .Some(_)
+    if py is .Some(srv) { assert srv.name == "python" } else { assert false }
+    let rs = lsp_server_for_path(s.clone(), "lib.rs")
+    assert rs is .Some(_)
+    assert lsp_server_for_path(s.clone(), "a.go") is .None
+    let off: LspSettings = parse_lsp_settings("[lsp]\nenabled = false\n[lsp.python]\ncommand = [\"x\"]\n")
+    assert !off.enabled && lsp_server_for_path(off, "a.py") is .None
+}
+
+test "lsp framing pops complete, partial, paged, and malformed Content-Length frames" {
+    let body: str = "{\"jsonrpc\":\"2.0\",\"result\":\"héllo\"}"
+    let frame: str = lsp_frame(body.clone())
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let bytes: Vec<u8> = std.bytes.of_str(frame.clone())
+    buf.push_bytes(bytes.view_of())
+    let p1: LspFramePop = lsp_pop_frame(mut buf)
+    assert p1.status is LspFrameStatus.Complete && p1.body == body
+    assert lsp_pop_frame(mut buf).status is LspFrameStatus.NeedMore
+
+    // Partial header/body arrives in pieces, including a second frame in the same buffer.
+    let body2: str = "{\"id\":2}"
+    let framed2: str = lsp_frame(body2.clone())
+    let all: Vec<u8> = std.bytes.of_str("${frame}${framed2}")
+    let buf2: std.bytes.Bytes = std.bytes.Bytes.new()
+    let cut: u64 = 10u64
+    buf2.push_bytes(all[0..cut])
+    assert lsp_pop_frame(mut buf2).status is LspFrameStatus.NeedMore
+    buf2.push_bytes(all[cut..all.len()])
+    assert lsp_pop_frame(mut buf2).body == body
+    assert lsp_pop_frame(mut buf2).body == body2
+
+    // Case-insensitive header and optional whitespace.
+    let buf3: std.bytes.Bytes = std.bytes.Bytes.new()
+    let raw3: Vec<u8> = std.bytes.of_str("content-length:\t3 \r\n\r\nabc")
+    buf3.push_bytes(raw3.view_of())
+    let p3: LspFramePop = lsp_pop_frame(mut buf3)
+    assert p3.status is LspFrameStatus.Complete && p3.body == "abc"
+
+    let buf4: std.bytes.Bytes = std.bytes.Bytes.new()
+    let raw4: Vec<u8> = std.bytes.of_str("Content-Type: x\r\n\r\n{}")
+    buf4.push_bytes(raw4.view_of())
+    assert lsp_pop_frame(mut buf4).status is LspFrameStatus.Error
+    assert lsp_find_header_end(raw4.view_of()) is .Some(15u64)
+}
+
+test "lsp file URIs percent-encode and decode round-trip" {
+    let path = "/tmp/a b#c%s.rs"
+    let uri = lsp_file_uri(path.clone())
+    assert uri == "file:///tmp/a%20b%23c%25s.rs"
+    assert lsp_uri_path(uri) == path
+    assert lsp_uri_path("/plain/path") == "/plain/path"
+    assert lsp_relative_path("/repo", "/repo/src/a.ts") == "src/a.ts"
+    assert lsp_relative_path("/repo/", "/repo/src/a.ts") == "src/a.ts"
+    assert lsp_relative_path("/repo", "/other/src/a.ts") == "/other/src/a.ts"
+}
+
+test "lsp tokens and UTF-16 columns map identifiers" {
+    let toks = lsp_line_tokens("let total = add(alpha_1, $$x);")
+    assert toks.len() == 5u64
+    assert toks[0].name == "let" && toks[0].byte_start == 0u64
+    assert toks[1].name == "total" && toks[1].byte_start == 4u64
+    assert toks[2].name == "add" && toks[2].byte_start == 12u64
+    assert toks[3].name == "alpha_1" && toks[3].byte_start == 16u64
+    assert toks[4].name == "$$x" && toks[4].byte_start == 25u64
+    // Emoji is 4 UTF-8 bytes but 2 UTF-16 code units.
+    let line = "a😀b"
+    assert lsp_utf16_col(line.clone(), 0u64) == 0u64
+    assert lsp_utf16_col(line.clone(), 1u64) == 1u64
+    assert lsp_utf16_col(line.clone(), 5u64) == 3u64
+    assert lsp_utf16_col(line, 99u64) == 4u64
+}
+
+test "lsp parses hover contents and definition locations/links" {
+    let hover: std.json.Value = std.json.decode<std.json.Value>("{\"contents\":{\"kind\":\"markdown\",\"value\":\"**foo** docs\"}}") ?? std.json.Value.Null
+    assert lsp_parse_hover_result(hover) == "**foo** docs"
+    let multi: std.json.Value = std.json.decode<std.json.Value>("{\"contents\":[\"plain\",{\"language\":\"ts\",\"value\":\"const x: number\"}]}") ?? std.json.Value.Null
+    assert lsp_parse_hover_result(multi) == "plain\n\nconst x: number"
+    assert lsp_parse_hover_result(std.json.Value.Null) == ""
+
+    let loc: std.json.Value = std.json.decode<std.json.Value>("{\"uri\":\"file:///repo/src/a.ts\",\"range\":{\"start\":{\"line\":4,\"character\":6},\"end\":{\"line\":4,\"character\":9}}}") ?? std.json.Value.Null
+    let locs: Vec<LspLocation> = lsp_parse_definition_result(loc, "/repo".clone())
+    assert locs.len() == 1u64
+    assert locs[0].path == "src/a.ts" && locs[0].line == 5u64 && locs[0].column == 6u64
+
+    let link: std.json.Value = std.json.decode<std.json.Value>("{\"targetUri\":\"file:///repo/lib/b.rs\",\"targetRange\":{\"start\":{\"line\":0,\"character\":0}},\"targetSelectionRange\":{\"start\":{\"line\":9,\"character\":2}}}") ?? std.json.Value.Null
+    let links: Vec<LspLocation> = lsp_parse_definition_result(link, "/repo".clone())
+    assert links.len() == 1u64 && links[0].path == "lib/b.rs" && links[0].line == 10u64 && links[0].column == 2u64
+
+    let arr: std.json.Value = std.json.decode<std.json.Value>("[{\"uri\":\"file:///repo/a.ts\",\"range\":{\"start\":{\"line\":0,\"character\":0}}},{\"uri\":\"file:///repo/b.ts\",\"range\":{\"start\":{\"line\":2,\"character\":1}}}]") ?? std.json.Value.Null
+    let many: Vec<LspLocation> = lsp_parse_definition_result(arr, "/repo".clone())
+    assert many.len() == 2u64 && many[1].path == "b.ts" && many[1].line == 3u64
+}

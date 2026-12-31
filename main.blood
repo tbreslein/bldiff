@@ -282,6 +282,7 @@ fn request_show(mut ui: Ui, arg: str) -> str {
             ui.reanchor = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
+            sync_cursor_col(mut ui)
             set_status(mut ui, "jumped to ${arg}")
             "ok".clone()
         },
@@ -302,6 +303,7 @@ fn request_next(mut ui: Ui) -> str {
             ui.reanchor = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
+            sync_cursor_col(mut ui)
             return "ok"
         }
         i += 1u64
@@ -316,6 +318,7 @@ fn request_next(mut ui: Ui) -> str {
             ui.reanchor = .None
             ui.pending_keys.clear()
             ui.pending_clear = false
+            sync_cursor_col(mut ui)
             return "ok"
         }
         j += 1u64
@@ -453,6 +456,65 @@ fn run_forge_delete(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.
     }
 }
 
+fn run_lsp_query_cli(root: str, args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let settings: LspSettings = match forced_config {
+        .Some(path) => match load_config_at(path.clone()) {
+            .Some(c) => c.lsp,
+            .None => {
+                eprint("bldiff: cannot read config '${path}'")
+                return 2
+            },
+        },
+        .None => load_config(root.clone()).lsp,
+    }
+    let path: str = "".clone()
+    let line: u64 = 0u64
+    let column: u64 = 0u64
+    let source_file: str = "".clone()
+    let kind: LspQueryKind = LspQueryKind.Definition
+    let kind_seen: bool = false
+    let i = 1u64
+    while i < args.len() {
+        let a: str = args[i].clone()
+        match a.clone() {
+            "--path" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --path needs a value"); return 2 }
+                path = args[i + 1u64].clone(); i += 2u64
+            },
+            "--line" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --line needs a value"); return 2 }
+                line = try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => { eprint("bldiff: lsp-query --line must be a number"); return 2 } }
+                i += 2u64
+            },
+            "--column" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --column needs a value"); return 2 }
+                column = try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => { eprint("bldiff: lsp-query --column must be a number"); return 2 } }
+                i += 2u64
+            },
+            "--source-file" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --source-file needs a value"); return 2 }
+                source_file = args[i + 1u64].clone(); i += 2u64
+            },
+            "--kind" => {
+                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --kind needs a value"); return 2 }
+                let k: str = args[i + 1u64].clone()
+                if k == "definition" { kind = LspQueryKind.Definition; kind_seen = true }
+                else if k == "hover" { kind = LspQueryKind.Hover; kind_seen = true }
+                else { eprint("bldiff: lsp-query --kind must be definition or hover"); return 2 }
+                i += 2u64
+            },
+            _ => { eprint("bldiff: lsp-query accepts --path, --line, --column, --source-file, and --kind"); return 2 },
+        }
+    }
+    if path.len() == 0u64 || line == 0u64 || source_file.len() == 0u64 || !kind_seen {
+        eprint("bldiff: lsp-query needs --path, --line, --source-file, and --kind")
+        return 2
+    }
+    let res: LspQueryResult = execute_lsp_query(root, settings, path, line, column, source_file, kind)
+    write_out("${std.json.encode(res)}\n")
+    0
+}
+
 fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
     let verb: str = if args.len() > 0u64 { args[0].clone() } else { "".clone() }
     if verb == "--help" || verb == "-h" || verb == "help" {
@@ -500,6 +562,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
     if verb == "pr-list" { return run_pr_list(root, args) }
     if verb == "current-pr" { return run_current_pr(root, args) }
     if verb == "forge-delete" { return run_forge_delete(root, args) }
+    if verb == "lsp-query" { return run_lsp_query_cli(root, args, forced_config) }
     if verb == "submit-plan" {
         let chosen_opt: Option<Forge> = .None
         let branch: str = "".clone()
@@ -886,6 +949,11 @@ struct ForgeChild {
     job: ForgeJob
 }
 
+struct LspChild {
+    child: std.sys.IoChild
+    job: LspJob
+}
+
 fn spawn_grammar_child(job: GrammarJob, forced_config: str) -> Option<GrammarChild> needs { std.sys.Process } {
     let exe: str = try { std.sys.Process.self_path()? } catch { _ => return .None }
     let cmd: std.sys.Command = std.sys.command(exe)
@@ -1093,6 +1161,78 @@ fn poll_forge_child(mut ui: Ui, move active: Option<ForgeChild>) -> Option<Forge
     }
 }
 
+fn spawn_lsp_child(job: LspJob, forced_config: str) -> Option<LspChild> needs { std.sys.Process, std.sys.Fs } {
+    let exe_opt: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { _ => .None }
+    let .Some(exe) = exe_opt else {
+        let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
+        return .None
+    }
+    let cmd: std.sys.Command = std.sys.command(exe)
+    if forced_config.len() > 0u64 {
+        std.sys.arg(mut cmd, "--config".clone())
+        std.sys.arg(mut cmd, forced_config.clone())
+    }
+    std.sys.arg(mut cmd, "lsp-query".clone())
+    std.sys.arg(mut cmd, "--path".clone())
+    std.sys.arg(mut cmd, job.path.clone())
+    std.sys.arg(mut cmd, "--line".clone())
+    std.sys.arg(mut cmd, "${job.line}")
+    std.sys.arg(mut cmd, "--column".clone())
+    std.sys.arg(mut cmd, "${job.column}")
+    std.sys.arg(mut cmd, "--source-file".clone())
+    std.sys.arg(mut cmd, job.source_file.clone())
+    std.sys.arg(mut cmd, "--kind".clone())
+    std.sys.arg(mut cmd, if job.kind is LspQueryKind.Definition { "definition".clone() } else { "hover".clone() })
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child_opt: Option<std.sys.IoChild> = try { .Some(std.sys.spawn_io(cmd, opts)?) } catch { _ => .None }
+    let .Some(child) = child_opt else {
+        let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
+        return .None
+    }
+    .Some(LspChild { child, job: job.clone() })
+}
+
+fn poll_lsp_child(mut ui: Ui, move active: Option<LspChild>) -> Option<LspChild> needs { std.sys.Process } {
+    let .Some(run) = move active else { return .None }
+    let waited: std.Option<std.sys.Exit> = try {
+        run.child.wait_within(0u64)?
+    } catch {
+        _ => {
+            run.child.abort()
+            finish_lsp_job(mut ui, run.job.clone(), false, "", "could not poll LSP command")
+            return .None
+        },
+    }
+    match waited {
+        .Some(_) => {
+            let output: std.sys.Output = try {
+                run.child.close()?
+            } catch {
+                _ => {
+                    finish_lsp_job(mut ui, run.job.clone(), false, "", "could not collect LSP output")
+                    return .None
+                },
+            }
+            let ok: bool = match output.status {
+                std.sys.Exit.Code { code } => code == 0u8,
+                _ => false,
+            }
+            finish_lsp_job(mut ui, run.job.clone(), ok, output.stdout, output.stderr)
+            .None
+        },
+        .None => {
+            ui.lsp_frame += 1u64
+            .Some(run)
+        },
+    }
+}
+
 fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup, TsPluginSys } {
     let pair = find_repo()
     let .Some(rp) = pair else {
@@ -1117,18 +1257,21 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     }
     let pal: Palette = loaded.palette
     let binds: Vec<KeyBindSpec> = loaded.keybinds
+    let leader: str = loaded.leader
     let reply_indent: u64 = loaded.reply_indent
     let grammar: GrammarSettings = loaded.grammar
     let sync_interval: u64 = loaded.sync_interval
     let show_fold_markers: bool = loaded.show_fold_markers
     let diff_style: DiffStyle = loaded.diff_style
     let syntax_highlighting: bool = loaded.syntax_highlighting
+    let lsp: LspSettings = loaded.lsp
     let cfg: tui.RunConfig = tui_config()
     let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar, true)
-    ui.keymap = keymap_with(binds)
+    ui.keymap = keymap_with_leader(binds, leader)
     ui.reply_indent = reply_indent
     ui.sync_interval = sync_interval
     ui.show_fold_markers = show_fold_markers
+    ui.lsp = lsp
     apply_display_settings(mut ui, diff_style, syntax_highlighting)
     let listener: Option<std.os.Fd> = listen(git_dir)
     let buf: [u8; 512] = [0u8; 512]
@@ -1139,6 +1282,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let first_host: bool = true
     let active_grammar: Option<GrammarChild> = .None
     let active_forge: Option<ForgeChild> = .None
+    let active_lsp: Option<LspChild> = .None
     while !quit && exit_code == 0u8 {
         let host: terminal.Host = tui.open_host(cfg)
         if !host.is_tty() {
@@ -1161,6 +1305,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             // 1. Feed terminal events.
             let animating: bool = active_grammar is .Some(_) || ui.grammar_job is .Some(_)
                 || active_forge is .Some(_) || ui.forge_job is .Some(_)
+                || active_lsp is .Some(_) || ui.lsp_job is .Some(_)
             let timeout_ns: u64 = if animating { 100_000_000u64 } else { 500_000_000u64 }
             let wait: u64 = std.u64.saturating_add(host.now(), timeout_ns)
             let got: i64 = host.read(wait, mut buf)
@@ -1231,6 +1376,24 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             }
             active_forge = poll_forge_child(mut ui, move next_forge)
             if had_forge || active_forge is .Some(_) || ui.forge_busy.len() > 0u64 { redraw = true }
+            // 1d. Start/drain a background read-only LSP query child.
+            let had_lsp: bool = active_lsp is .Some(_) || ui.lsp_job is .Some(_)
+            let current_lsp: Option<LspChild> = move active_lsp
+            let next_lsp: Option<LspChild> = match current_lsp {
+                .Some(run) => .Some(run),
+                .None => match take_lsp_job(mut ui) {
+                    .Some(job) => match spawn_lsp_child(job.clone(), forced_path.clone()) {
+                        .Some(run) => .Some(run),
+                        .None => {
+                            finish_lsp_job(mut ui, job, false, "", "could not start LSP query")
+                            .None
+                        },
+                    },
+                    .None => .None,
+                },
+            }
+            active_lsp = poll_lsp_child(mut ui, move next_lsp)
+            if had_lsp || active_lsp is .Some(_) || ui.lsp_busy.len() > 0u64 { redraw = true }
             if maybe_periodic_sync(mut ui) { redraw = true }
             // 2. Serve socket requests from the bldiff CLI.
             let served: bool = false
@@ -1307,6 +1470,16 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         .Some(run) => {
             let ForgeChild { child, job } = run
             let _ = job
+            std.sys.IoChild.abort(move child)
+        },
+        .None => (),
+    }
+    match move active_lsp {
+        .Some(run) => {
+            let LspChild { child, job } = run
+            if job.source_file.len() > 0u64 {
+                let _ = try { std.sys.Fs.remove(job.source_file)? } catch { _ => () }
+            }
             std.sys.IoChild.abort(move child)
         },
         .None => (),

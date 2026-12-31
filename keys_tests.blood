@@ -28,7 +28,7 @@ test "keymap applies overrides as command chains and resolves labels" {
     }
     assert bindings_for(km.view_of(), "move_down") == "j, Down"
     assert bindings_for(km.view_of(), "sync_pr") == "Y"
-    assert bindings_for(km.view_of(), "toggle_collapse") == "Space"
+    assert bindings_for(km.view_of(), "toggle_collapse") == "z a, Space Space"
     assert bindings_for(km.view_of(), "keybind_list") == ""
     assert command_title("center") == "Center selected line"
     assert command_title("toggle_collapse") == "Collapse/expand file or hunk"
@@ -49,11 +49,22 @@ test "command metadata and prefix hints drive discovery surfaces" {
         },
         .None => assert false,
     }
-    assert primary_binding(km.view_of(), "toggle_collapse") == "Space"
+    assert primary_binding(km.view_of(), "toggle_collapse") == "z a"
     match find_exact_binding(km.view_of(), parse_key_sequence("f").view_of()) {
         .Some(idx) => {
-            assert km[idx].commands.len() == 1u64 && km[idx].commands[0] == "file_picker"
+            assert km[idx].commands.len() == 1u64 && km[idx].commands[0] == "find_char_forward"
         },
+        .None => assert false,
+    }
+    assert bindings_for(keymap_with([]).view_of(), "file_picker") == "Space f"
+    assert bindings_for(keymap_with([]).view_of(), "lsp_definition") == "g d"
+    assert bindings_for(keymap_with([]).view_of(), "new_comment") == "Space c"
+    let leader_f: Vec<KeyChord> = parse_key_sequence("<leader> f")
+    assert leader_f.len() == 2u64 && leader_f[0].code == 32u32 && leader_f[1].code == 'f'
+    let comma_km: Vec<KeyBinding> = keymap_with_leader([], ",".clone())
+    assert bindings_for(comma_km.view_of(), "file_picker") == ", f"
+    match find_exact_binding(comma_km.view_of(), parse_key_sequence_with_leader("<leader> f", parse_key_chord(",") ?? KeyChord { code: 44u32, mods: 0u8 }).view_of()) {
+        .Some(idx) => assert comma_km[idx].commands[0] == "file_picker",
         .None => assert false,
     }
     assert primary_binding(km.view_of(), "keybind_list") == ""

@@ -234,3 +234,19 @@ test "palette defaults include discussion colors" {
     assert overridden.discussion == terminal.Color.Ansi { idx: 5u8 }
     assert overridden.discussion_bg == terminal.hex_color(0x101010u32)
 }
+
+test "keys leader parses with Space fallback and builds leader bindings" {
+    assert parse_leader_token("[keys]\nleader = \",\"\n") == ","
+    assert parse_leader_token("[keys]\nleader = \"Space\"\n") == "Space"
+    assert parse_leader_token("[keys]\nleader = \"<leader>\"\n") == "Space"
+    assert parse_leader_token("[keys]\nleader = \"bogus-multi\"\n") == "Space"
+    assert parse_leader_token("[colors]\nleader = \",\"\n") == "Space"
+    let specs = parse_keybind_specs("[keys]\nleader = \",\"\n\"<leader> f\" = [\"file_picker\"]\n")
+    assert specs.len() == 1u64 && specs[0].key == "<leader> f"
+    let km = keymap_with_leader(specs, ",".clone())
+    assert bindings_for(km, "file_picker") == ", f"
+    provide { std.sys.SystemFs } {
+        let cfg = load_config_at("example-config/bldiff.toml") ?? default_config()
+        assert cfg.leader == "Space"
+    }
+}

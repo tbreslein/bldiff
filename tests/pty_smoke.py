@@ -87,6 +87,37 @@ case "$*" in
 esac
 """)
 
+        fake_lsp = base / "fake_lsp.py"
+        fake_lsp.write_text("""import json, sys
+root_uri = ""
+def send(obj):
+    body = json.dumps(obj).encode()
+    sys.stdout.buffer.write(f"Content-Length: {len(body)}\\r\\n\\r\\n".encode() + body)
+    sys.stdout.buffer.flush()
+def read_msg():
+    h = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line or line in (b"\\r\\n", b"\\n"): break
+        k, _, v = line.decode().partition(":")
+        h[k.strip().lower()] = v.strip()
+    n = int(h.get("content-length", "0"))
+    data = sys.stdin.buffer.read(n)
+    return json.loads(data) if data else None
+while True:
+    msg = read_msg()
+    if msg is None: break
+    m, mid = msg.get("method"), msg.get("id")
+    if m == "initialize":
+        root_uri = msg.get("params", {}).get("rootUri", "")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"definitionProvider": True, "hoverProvider": True}}})
+    elif m == "textDocument/hover":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "FAKE LSP DOCS"}}})
+    elif m == "textDocument/definition":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"uri": root_uri + "/a.txt", "range": {"start": {"line": 29, "character": 0}, "end": {"line": 29, "character": 1}}}})
+    elif mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": None})
+""")
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
         subprocess.run(["git", "config", "user.email", "t@example.test"], cwd=root, check=True)
         subprocess.run(["git", "config", "user.name", "tester"], cwd=root, check=True)
@@ -115,11 +146,15 @@ esac
         }
         (state_dir / "main.json").write_text(json.dumps(state))
         (root / ".git" / "bldiff" / "forge").write_text("gh\n")
+        lsp_cfg = base / "lsp.toml"
+        lsp_cfg.write_text(
+            f'[lsp.txt]\ncommand = ["python3", "{fake_lsp}"]\nextensions = ["txt"]\n'
+        )
 
         session = f"bldiff-smoke-{os.getpid()}"
         env_cmd = (
             f"env PATH='{bin_dir}:{os.environ.get('PATH', '')}' "
-            f"VISUAL='{fake_editor}' EDITOR='{fake_editor}' '{bldiff}'"
+            f"VISUAL='{fake_editor}' EDITOR='{fake_editor}' '{bldiff}' --config '{lsp_cfg}'"
         )
         tmux("new-session", "-d", "-s", session, "-x", "100", "-y", "40", "-c", str(root), env_cmd)
         try:
@@ -127,13 +162,28 @@ esac
             # Cursor starts on the file header; move to hunk 0 and collapse it.
             send(session, "j")
             send(session, "Space")
+            send(session, "Space")
             wait_for(session, "hidden: 1x ask", 2.0)
             screen = capture(session)
             assert "▸ @@" in screen, screen
             assert "seeded ask" not in screen, screen
             # Expand restores the seeded ask box.
             send(session, "Space")
+            send(session, "Space")
             wait_for(session, "seeded ask", 2.0)
+
+            # Read-only LSP: K hovers a symbol (picker for multiple tokens), D jumps to definition.
+            for _ in range(5):
+                send(session, "j")
+            send(session, "w")
+            send(session, "K")
+            wait_for(session, "FAKE LSP DOCS", 6.0)
+            send(session, "q")
+            send(session, "g")
+            send(session, "d")
+            wait_for(session, "definition: a.txt:30", 6.0)
+            send(session, "g")
+            send(session, "g")
 
             # Auto-refresh: edit a nearby context line; no `r` pressed.
             lines = (root / "a.txt").read_text().splitlines(keepends=True)
@@ -162,6 +212,7 @@ esac
             wait_for(session, "synced PR comments", 6.0)
 
             # Editor suspend/reopen through the real host loop.
+            send(session, "Space")
             send(session, "e")
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline and not editor_log.exists():
