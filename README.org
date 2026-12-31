@@ -13,11 +13,11 @@ submissions can go to GitHub or GitLab.
 Draft comments never leave the repo: state lives under =.git/bldiff/= and is
 never committed or pushed.
 
-* Status — post-v0.2.1 working tree
+* Status — v1.3.0 (maintenance mode)
 
-The current tree includes the v0.2.1 tag plus the agent skill, forge review
-flow, PR scopes, and persisted PR discussions with sync controls (committed on
-main, not yet tagged).
+bldiff is feature-complete for its local review loop and released as
+=v1.3.0= with theming, a standalone Makefile/Nix build, and cleanup. The
+project is in maintenance mode: bug fixes, polish, and small focused features.
 
 Works today:
 
@@ -117,8 +117,10 @@ Works today:
   its header row, with state that survives reloads and clears on scope switch/
   clear-all. PR listing, current-PR resolution, and own-comment deletion all
   run as background child jobs.
-- Terminal-palette colors with a =bldiff.toml= override, a =--config= flag
-  and an example config.
+- Hardcoded default palette with built-in themes (including =terminal-ansi=
+  and gruvbox light/dark soft/medium/hard), user themes from
+  =~/.config/bldiff/themes/<name>.toml=, live theme preview via =Switch theme=,
+  a =bldiff.toml= override, a =--config= flag and an example config.
 
 Semantic anchors work out of the box with a built-in structural scanner for
 common brace languages (TypeScript/JavaScript, Rust, Go, C/C++, Java/Kotlin/
@@ -134,7 +136,7 @@ Not wired yet (see [[file:DESIGN.org][DESIGN.org]] §12): sealed comments cannot
 be edited (but can be deleted and retired if still unposted), Tangled CLI
 comments are top-level (no inline/threaded or resolvable PR comments yet), and
 LSP support is intentionally read-only (definition and hover; no diagnostics,
-completion, rename, formatting, or persistent server session).
+completion, rename, or formatting).
 
 * Requirements
 
@@ -150,11 +152,14 @@ completion, rename, formatting, or persistent server session).
 * Build
 
 #+begin_src sh
+# with Nix
 direnv allow          # or: nix develop
+nix build .#bldiff    # package built through make
+nix flake check       # runs make check/test/smoke/bench in a sandbox
+
+# without Nix: Blood 0.0.28 and make on PATH (Clang 16+ for native builds)
 blood pkg fetch       # once per checkout, installs package provenance receipts
-blood check
-blood test
-blood build -o bldiff
+make build            # -> ./bldiff
 #+end_src
 
 =package.lock= pins Blood's bundled packages (=tui=, =terminal=, =ui.tokens=, =fuzzy=, =diff=, =git=, =git.config= and
@@ -252,7 +257,7 @@ The loop:
 | =?= | open the searchable help picker (context-first =Here= section, all commands grouped by task, filter by title/key/alias; =Esc= closes) |
 | =q=, =Ctrl-c= | quit |
 | =<leader> e= | open the current file at the cursor line in =$EDITOR= (=$VISUAL= then =$EDITOR= then =vi=) |
-| =:= | open the command palette (grouped commands with configured keys or =unbound=; filter by title, id, group, alias, description, or key; recently run commands appear first) |
+| =:= | open the command palette (grouped commands with configured keys or =unbound=; filter by title, id, group, alias, description, or key with best fuzzy score first; recently run commands appear first) |
 | =/= | search the diff (case-insensitive) |
 | =n= / =N= | next / previous search match |
 | =Enter= | edit the selected draft; on a PR discussion toggle collapse/expand; confirm a pending re-anchor |
@@ -569,16 +574,35 @@ Colors live in a =Palette= loaded when the TUI starts:
 
 First existing file wins. =bldiff --config FILE= (also =-c FILE=,
 =--config=FILE=) skips discovery and loads FILE on top of the defaults; an
-unreadable file exits 2. Without a config file the default palette uses the
-terminal's 16-color ANSI palette (muted text ANSI 8, adds green, deletes red,
-files blue, hunks magenta) with =comment_bg= at 256-color 237,
-=comment_selected_bg= at 238, =comment_selected_border= at ANSI 7,
-=cursor_bg= at 238, =discussion= at ANSI cyan 6, and =discussion_bg= at
-256-color 236.
+unreadable file exits 2. Without a config file the default palette uses
+hardcoded colors (gruvsimple-inspired dark, independent of the terminal
+palette): =fg= =#d4be98=, muted =#7c6f64=, green adds, red deletes, blue
+files, magenta hunks, muted green/red diff backgrounds, and =discussion= /
+=discussion_bg= =#7daea3= / =#262626=. Prefer the terminal's 16-color ANSI
+palette? Select the =terminal-ansi= theme (muted ANSI 8, green adds, red
+deletes, blue files, magenta hunks, 256-color comment/discussion grays).
+
+Select a theme with =[ui] theme = "name"=. Built-ins: =default=,
+=terminal-ansi=, =gruvsimple=, =catppuccin-mocha=, =catppuccin-latte=,
+=tokyo-night=, =nord=, =dracula=, =solarized-light=, and gruvbox variants
+=gruvbox-dark-{soft,medium,hard}= / =gruvbox-light-{soft,medium,hard}=
+(background-specific soft/medium/hard palettes). User themes live in the =themes/=
+folder next to the global config.toml — =$XDG_CONFIG_HOME/bldiff/themes/= or
+=~/.config/bldiff/themes/=. Each =<name>.toml= file is a theme whose name is
+the filename stem; it accepts the same color syntax as =[colors]= (inside
+=[colors]= or as flat top-level keys) and may set only the keys it wants.
+User files override built-in themes with the same name. =[colors]= in the
+config applies on top of the selected theme. Unknown files/keys are ignored.
+
+Run =Switch theme= from the =:= command palette (unbound by default) to
+switch live: the picker sits just above the footer, selection or mouse hover
+previews the theme across the diff immediately, =Enter= commits it, and =Esc=
+restores the previous colors. The choice lasts for the session; set
+=[ui] theme= to persist it.
 
 Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
 (=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=,
-=show_fold_markers = bool=), =[forge]=
+=show_fold_markers = bool=, =theme = "name"=), =[forge]=
 (=sync_interval = N= seconds, 0 disables periodic sync), =[treesitter]=
 (grammar options), =[lsp]= / =[lsp.<language>]= (read-only language servers),
 and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
@@ -586,10 +610,11 @@ and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (
 string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
 sections and keys are ignored. Color keys:
 
-=fg=, =muted=, =file=, =hunk=, =add=, =del=, =add_bg=, =del_bg=, =todo=, =ask=, =comment=,
+=bg=, =fg=, =muted=, =file=, =hunk=, =add=, =del=, =add_bg=, =del_bg=, =todo=, =ask=, =comment=,
 =editing=, =sent=, =panel_bg=, =panel_border=, =range_bg=, =comment_bg=,
 =comment_selected_bg=, =comment_selected_border=, =cursor_bg=, =discussion=,
-=discussion_bg=.
+=discussion_bg=. =bg= fills the whole screen; =terminal-ansi= leaves it at the
+terminal default (=default=), while hardcoded themes paint their own base background.
 
 Keybinds live in a =[keys]= table, mapping a space-separated key sequence to
 a list of commands run in order. Key names are single characters or
@@ -784,7 +809,7 @@ copy uses =/usr/bin/pbcopy= (or =pbcopy=) on macOS and
 =wl-copy=/=xclip=/=xsel= on Linux, falling back to the terminal's OSC 52
 escape when no utility is available; =$BLDIFF_CLIPBOARD= overrides the
 command. A running TUI reacts to external =bldiff clear= within the 500 ms
-loop tick. See DESIGN §9/§13 and HANDOFF.md.
+loop tick. See DESIGN §9/§13.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
   created through =gh api repos/{owner}/{repo}/pulls/<n>/reviews= with the
@@ -866,19 +891,19 @@ grammar plugins are machine/global, not branch state: they live under
 * Development
 
 #+begin_src sh
-blood check
-blood test        # headless; no terminal or pty needed
-blood lint
-blood build -o bldiff
-
-# CI also runs these after `blood check` / `blood test` (dev shell provides python3/tmux)
-# Extra integration/performance checks (built binary + python3; pty/perf use tmux)
-python3 tests/fake_forge_cli.py   # stub gh/glab CLI args, JSON, errors
-python3 tests/lsp_smoke.py        # fake read-only LSP server over Content-Length JSON-RPC
-python3 tests/pty_smoke.py        # real tmux host loop: collapse, auto-refresh, resize, LSP/forge jobs, editor
-python3 tests/perf_smoke.py       # launch, auto-reload latency, collapse response
-blood bench bench_tests.blood     # pure projection/collapse/relocation microbenchmarks
+make check
+make test        # headless; no terminal or pty needed
+make lint
+make build
+make smoke       # builds, then fake forge/LSP, PTY, and perf smokes (python3 + tmux)
+make bench       # pure projection/collapse/relocation microbenchmarks
 #+end_src
+
+=make smoke= runs =tests/fake_forge_cli.py= (stub gh/glab CLI args, JSON,
+errors), =tests/lsp_smoke.py= (fake read-only LSP server over Content-Length
+JSON-RPC), =tests/pty_smoke.py= (real tmux host loop: collapse, auto-refresh,
+resize, LSP/forge jobs, editor), and =tests/perf_smoke.py= (launch,
+auto-reload latency, collapse response). CI runs the same Makefile targets.
 
 The suite covers markdown rendering, JSON round-trips (including old comment
 JSON without semantic fields), submission sealing and consumer cursors, git
@@ -917,8 +942,10 @@ bench= runs the pure benchmarks in =bench_tests.blood=.
 | =vendor/tree-sitter/= | vendored tree-sitter v0.27.1 C runtime + license (MIT/ICU) |
 | =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
 | =store.blood= | =.git/bldiff/= files and cursors |
+| =clipboard.blood= | platform clipboard command selection + stdin write for =y= copy |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
-| =config.blood= | config discovery and =[colors]=/[keys]=/[ui]=/[treesitter]=/[lsp.*]=/[grammars.*]= parsing |
+| =config.blood= | config discovery, theme file loading, and =[colors]=/[keys]=/[ui]=/[treesitter]=/[lsp.*]=/[grammars.*]= parsing |
+| =themes.blood= | built-in color themes |
 | =lsp.blood= | read-only LSP config helpers, Content-Length framing, persistent session pump, one-shot query client, definition/hover parsing |
 | =keys.blood= | command metadata, default keymap, key parsing/matching |
 | =input.blood= | readline layer and kill ring shared by composer and picker |
@@ -927,10 +954,10 @@ bench= runs the pure benchmarks in =bench_tests.blood=.
 | =skill.blood= | embedded agent skill markdown printed by =bldiff skill= |
 | =forge.blood= | GitHub/GitLab/Tangled command builders and submission sinks |
 | =main.blood= | CLI verbs, =wait= loop, =skill=, TUI host loop |
+| =tools/gen_pkg_cache.py= | offline Blood package cache used by =flake.nix= builds/checks |
 
 - [[file:DESIGN.org][DESIGN.org]] — decisions, rationale, roadmap, open
   questions, implementation status and config reference.
-- [[file:HANDOFF.md][HANDOFF.md]] — v0.2.1 state and remaining backlog.
 
 * Neovim and the agent
 

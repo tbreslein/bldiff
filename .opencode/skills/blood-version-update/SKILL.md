@@ -9,7 +9,7 @@ Inputs: TARGET is the Blood version to move to (if absent, read the latest relea
 
 Before changing anything, compare the old skill (or the previously pinned version's docs) with the updated skill and read the release notes. Work only in this repository. Check `git status` first and never commit pre-existing unrelated changes.
 
-This repo has no `AGENTS.md`. `README.org` and `DESIGN.org` are the design docs; `HANDOFF.md` is an older unrelated handoff — do not overwrite it, only note stale pin claims if relevant.
+This repo has no `AGENTS.md`. `README.org` and `DESIGN.org` are the design docs.
 
 If the orchestrator supplied cached hashes (`$HOME/Projects/.blood-versions/vTARGET/pins.env`), run `~/gearflake/scripts/bump-blood-flake.sh <TARGET> .` from this repo root instead of editing `flake.nix` by hand. Otherwise bump the Blood pin in `flake.nix` directly:
 - set `version = "TARGET"`
@@ -23,8 +23,7 @@ If the orchestrator supplied cached hashes (`$HOME/Projects/.blood-versions/vTAR
 Root package: `package.blood`, `package.lock` (`tui`, `terminal`, `ui.tokens`, `fuzzy`, `diff`, `git`, `git.config`). Verify from the repo root:
 
 ```sh
-nix develop --command env BLOOD_TOOLCHAIN=local blood check
-nix develop --command env BLOOD_TOOLCHAIN=local blood test   # 147 tests, headless, no pty needed
+nix develop --command make check test
 ```
 
 Expected bump breakages: manifest changes (e.g. required `Grant` `source` field, changed dep caps/FFI/callbacks), stale `package.lock` ref pins for the Blood tag, and removed/changed `tui`/`terminal`/`ui.tokens`/`git` APIs. Fix minimally.

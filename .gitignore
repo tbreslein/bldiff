@@ -2,7 +2,6 @@
 /result-*
 /.direnv
 **/.blood/
-spikes/lisp-gates/build/
 /.opencode/*
 !/.opencode/skills/
 /.opencode/skills/*

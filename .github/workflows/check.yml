@@ -16,13 +16,8 @@ jobs:
         with:
           nix_path: nixpkgs=channel:nixos-unstable
       - name: Check and test
-        run: nix develop --command bash -c 'set -euo pipefail; export BLOOD_TOOLCHAIN=local; blood check; blood test'
+        run: nix develop --command make check test
       - name: Build and integration smoke
-        run: |
-          nix develop --command bash -c 'set -euo pipefail; export BLOOD_TOOLCHAIN=local
-            blood build -o bldiff
-            python3 tests/fake_forge_cli.py
-            python3 tests/pty_smoke.py
-            python3 tests/perf_smoke.py'
+        run: nix develop --command make smoke
       - name: Bench smoke
-        run: nix develop --command bash -c 'set -euo pipefail; export BLOOD_TOOLCHAIN=local; blood bench bench_tests.blood --samples 3 --min-ms 5'
+        run: nix develop --command make bench

@@ -107,6 +107,7 @@ enum Stop { Row(u64), Comment(u64) }
 /// Default palette (ANSI/256 colors); `[colors]` in bldiff.toml overrides entries.
 @derive(Copy)
 pub struct Palette {
+    pub bg: terminal.Color
     pub fg: terminal.Color
     pub muted: terminal.Color
     pub file: terminal.Color
@@ -134,10 +135,40 @@ pub struct Palette {
 fn ansi(idx: u8) -> terminal.Color { terminal.Color.Ansi { idx } }
 fn indexed(idx: u8) -> terminal.Color { terminal.Color.Palette { idx } }
 
-/// Defaults: everything from the terminal's 16-color ANSI palette except comment backgrounds,
-/// which use 256-color grays 237/238 so comment text stays readable on themes where ANSI 8 is light.
+/// Default hardcoded palette (gruvsimple-inspired dark colors); independent of the terminal's
+/// color scheme. The old terminal-ANSI/256 palette is the built-in `terminal-ansi` theme.
 pub fn default_palette() -> Palette {
     Palette {
+        bg: terminal.hex_color(0x282828u32),
+        fg: terminal.hex_color(0xd4be98u32),
+        muted: terminal.hex_color(0x7c6f64u32),
+        file: terminal.hex_color(0x7daea3u32),
+        hunk: terminal.hex_color(0xd3869bu32),
+        add: terminal.hex_color(0xa9b665u32),
+        del: terminal.hex_color(0xea6962u32),
+        add_bg: terminal.hex_color(0x222920u32),
+        del_bg: terminal.hex_color(0x2e2123u32),
+        todo: terminal.hex_color(0xea6962u32),
+        ask: terminal.hex_color(0x7daea3u32),
+        comment: terminal.hex_color(0xd8a657u32),
+        editing: terminal.hex_color(0xa9b665u32),
+        sent: terminal.hex_color(0x7c6f64u32),
+        panel_bg: terminal.hex_color(0x363636u32),
+        panel_border: terminal.hex_color(0xd4be98u32),
+        range_bg: terminal.hex_color(0x363636u32),
+        comment_bg: terminal.hex_color(0x2e2e2eu32),
+        comment_selected_bg: terminal.hex_color(0x363636u32),
+        comment_selected_border: terminal.hex_color(0xd4be98u32),
+        cursor_bg: terminal.hex_color(0x3c3836u32),
+        discussion: terminal.hex_color(0x7daea3u32),
+        discussion_bg: terminal.hex_color(0x262626u32),
+    }
+}
+
+/// Terminal-palette option: terminal's 16-color ANSI palette with 256-color grays for comments.
+pub fn terminal_palette() -> Palette {
+    Palette {
+        bg: terminal.Color.Default,
         fg: terminal.Color.Default,
         muted: ansi(8u8),
         file: ansi(4u8),
@@ -179,7 +210,7 @@ pub struct Composer {
 }
 
 @derive(Copy, std.Eq, std.Show)
-pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, ForgeEditTarget, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm, LspDefinition }
+pub enum PickKind { Scope, CommitFirst, CommitSecond, BranchFirst, BranchSecond, Command, Keybinds, Help, FilePicker, Forge, ForgeEditTarget, PullRequest, GrammarInstall, GrammarCatalog, GrammarUpdateCatalog, ClearAllConfirm, LspDefinition, Theme }
 
 pub struct PickerItem { pub label: str, pub value: str, pub detail: str = "" }
 
@@ -284,6 +315,11 @@ pub struct Ui {
     pub height: u64,
     pub work_sig: str,
     pub pal: Palette,
+    /// Selectable themes (built-ins plus user files); populated at startup for the switch command.
+    pub themes: Vec<ThemeChoice> = [],
+    pub theme_name: str = "default",
+    /// Palette before a theme-picker preview; restored on cancel.
+    pub theme_original: Option<Palette> = .None,
     pub grammar: GrammarSettings = GrammarSettings {},
     pub grammar_prompts: Vec<str> = [],
     pub grammar_job: Option<GrammarJob> = .None,
@@ -368,6 +404,8 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         height: 24u64,
         work_sig: "",
         pal,
+        themes: builtin_themes(),
+        theme_name: default_theme_name(),
         grammar: grammar.clone(),
         grammar_prompts: [],
         grammar_job: .None,
@@ -1571,6 +1609,7 @@ fn sidebar_handle_command(mut ui: Ui, id: str) -> bool needs { std.sys.Fs } {
         "toggle_sidebar" => return false,
         "help" => return false,
         "command_palette" => return false,
+        "switch_theme" => return false,
         "keybind_list" => return false,
         "reload" => return false,
         "scope_picker" => return false,
@@ -4243,18 +4282,26 @@ fn clamp_picker_scroll(mut p: Picker, width: u64, height: u64) {
     if p.scroll > max_top { p.scroll = max_top }
 }
 
-fn picker_item_matches(keymap: [KeyBinding], p: Picker, item: PickerItem, q: str) -> bool {
-    if q.len() == 0u64 { return true }
-    if tui.fuzzy_score(q.clone(), item.label.clone()) is .Some(_) { return true }
-    if !(p.kind is PickKind.Command) && !(p.kind is PickKind.Help) { return false }
+fn picker_item_score(keymap: [KeyBinding], p: Picker, item: PickerItem, q: str) -> Option<i64> {
+    if q.len() == 0u64 { return .Some(0i64) }
+    let label_score: Option<i64> = tui.fuzzy_score(q.clone(), item.label.clone())
+    if !(p.kind is PickKind.Command) && !(p.kind is PickKind.Help) { return label_score }
+    let best: Option<i64> = label_score
     match command_info(item.value.clone()) {
         .Some(c) => {
             let aliases: str = std.text.join(c.aliases.clone(), " ")
             let hay: str = "${c.id} ${c.title} ${c.group} ${c.description} ${aliases} ${bindings_for(keymap, c.id.clone())}"
-            tui.fuzzy_score(q.clone(), hay) is .Some(_)
+            match tui.fuzzy_score(q.clone(), hay) {
+                .Some(sc) => match best {
+                    .None => best = .Some(sc),
+                    .Some(cur) => if sc > cur { best = .Some(sc) },
+                },
+                .None => (),
+            }
         },
-        .None => false,
+        .None => (),
     }
+    best
 }
 
 fn refilter(mut ui: Ui) {
@@ -4262,9 +4309,19 @@ fn refilter(mut ui: Ui) {
     let p = match move ui.picker { .Some(p) => p, .None => { ui.picker = .None; return } }
     p.shown.clear()
     let q: str = p.query.text()
+    let scores: Vec<i64> = Vec.filled<i64>(p.items.len(), 0i64)
     for i in 0..p.items.len() {
-        if picker_item_matches(keymap.view_of(), p, p.items[i].clone(), q.clone()) {
-            p.shown.push(i)
+        match picker_item_score(keymap.view_of(), p, p.items[i].clone(), q.clone()) {
+            .Some(sc) => {
+                p.shown.push(i)
+                scores[i] = sc
+            },
+            .None => (),
+        }
+    }
+    if q.len() > 0u64 && ((p.kind is PickKind.Command) || (p.kind is PickKind.Help)) {
+        p.shown.sort_by { a, b =>
+            if scores[a] != scores[b] { scores[b].cmp(scores[a]) } else { a.cmp(b) }
         }
     }
     if p.shown.len() == 0u64 { p.sel = 0u64 } else if p.sel >= p.shown.len() { p.sel = p.shown.len() - 1u64 }
@@ -5244,9 +5301,90 @@ fn finish_scope_with_pull(mut ui: Ui, move scope: Scope, pull: Option<PullReques
     ok
 }
 
+fn theme_palette_named(ui: Ui, name: str) -> Option<Palette> {
+    for t in ui.themes {
+        if t.name == name { return .Some(t.palette) }
+    }
+    .None
+}
+
+fn restore_theme_preview(mut ui: Ui) {
+    match ui.theme_original {
+        .Some(pal) => ui.pal = pal,
+        .None => (),
+    }
+    ui.theme_original = .None
+}
+
+fn preview_theme_picker(mut ui: Ui) {
+    let p = match ui.picker { .Some(p) => p.clone(), .None => return }
+    if !(p.kind is PickKind.Theme) { return }
+    if p.shown.len() == 0u64 || p.sel >= p.shown.len() {
+        match ui.theme_original {
+            .Some(pal) => ui.pal = pal,
+            .None => (),
+        }
+        return
+    }
+    let name: str = p.items[p.shown[p.sel]].value.clone()
+    match theme_palette_named(ui, name) {
+        .Some(pal) => ui.pal = pal,
+        .None => (),
+    }
+}
+
+fn open_theme_picker(mut ui: Ui) {
+    if ui.themes.len() == 0u64 { ui.themes = builtin_themes() }
+    let items: Vec<PickerItem> = []
+    for t in ui.themes { items.push(PickerItem { label: t.name.clone(), value: t.name.clone() }) }
+    ui.theme_original = .Some(ui.pal)
+    open_picker(mut ui, PickKind.Theme, "Theme", items, ScopeMode.Uncommitted, "")
+    let p = match ui.picker { .Some(p) => p.clone(), .None => return }
+    let np = p.clone()
+    for i in 0..p.shown.len() {
+        let val: str = p.items[p.shown[i]].value.clone()
+        if val == ui.theme_name {
+            np.sel = i
+            break
+        }
+    }
+    clamp_picker_scroll(mut np, ui.width, ui.height)
+    ui.picker = .Some(np)
+    preview_theme_picker(mut ui)
+}
+
+/// Mouse hover over the theme picker updates selection and previews its palette.
+pub fn on_mouse(mut ui: Ui, kind: u8, col: u64, row: u64) -> Outcome {
+    if kind != terminal.MOUSE_MOVE && kind != terminal.MOUSE_DRAG { return Outcome.Stay }
+    let p = match ui.picker { .Some(p) => p.clone(), .None => return Outcome.Stay }
+    if !(p.kind is PickKind.Theme) { return Outcome.Stay }
+    let n_items: u64 = p.shown.len()
+    if n_items == 0u64 { return Outcome.Stay }
+    let n_show: u64 = picker_window_rows(ui.height, n_items)
+    let win: FloatWindow = picker_float_window(p, ui.width, ui.height, n_show)
+    if col <= win.x0 || col >= win.x0 + win.w - 1u64 { return Outcome.Stay }
+    let first_item_row: u64 = win.y0 + 2u64
+    if row < first_item_row || row >= first_item_row + n_show { return Outcome.Stay }
+    let max_start: u64 = if n_items > n_show { n_items - n_show } else { 0u64 }
+    let start: u64 = if p.scroll > max_start { max_start } else { p.scroll }
+    let idx: u64 = start + (row - first_item_row)
+    if idx >= n_items { return Outcome.Stay }
+    let np = p.clone()
+    if np.sel != idx {
+        np.sel = idx
+        ui.picker = .Some(np)
+        preview_theme_picker(mut ui)
+    }
+    Outcome.Stay
+}
+
 fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     let p = match ui.picker { .Some(p) => p.clone(), .None => return Outcome.Stay }
-    if p.shown.len() == 0u64 || p.sel >= p.shown.len() { ui.picker = .None; return Outcome.Stay }
+    if p.shown.len() == 0u64 || p.sel >= p.shown.len() {
+        if p.kind is PickKind.Theme { restore_theme_preview(mut ui) }
+        ui.picker = .None
+        return Outcome.Stay
+    }
     let item = p.items[p.shown[p.sel]]
     let value: str = item.value.clone()
     match p.kind {
@@ -5424,24 +5562,37 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
             }
             return Outcome.Stay
         },
+        PickKind.Theme => {
+            ui.picker = .None
+            match theme_palette_named(ui, value.clone()) {
+                .Some(pal) => ui.pal = pal,
+                .None => (),
+            }
+            ui.theme_name = value.clone()
+            ui.theme_original = .None
+            set_status(mut ui, "theme: ${value}")
+            return Outcome.Stay
+        },
     }
     Outcome.Stay
 }
 
 fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, TsPluginSys } {
     if kind == terminal.KEY_RELEASE { return Outcome.Stay }
-    let p = match move ui.picker { .Some(p) => p, .None => { ui.picker = .None; return Outcome.Stay } }
+    let p = match ui.picker { .Some(p) => p.clone(), .None => { ui.picker = .None; return Outcome.Stay } }
     let n: u64 = p.shown.len()
     if code == terminal.KEY_DOWN || ctrl(code, mods, 'n') {
         if n > 0u64 { p.sel = if p.sel + 1u64 < n { p.sel + 1u64 } else { 0u64 } }
         clamp_picker_scroll(mut p, ui.width, ui.height)
         ui.picker = .Some(p)
+        preview_theme_picker(mut ui)
         return Outcome.Stay
     }
     if code == terminal.KEY_UP || ctrl(code, mods, 'p') {
         if n > 0u64 { p.sel = if p.sel > 0u64 { p.sel - 1u64 } else { n - 1u64 } }
         clamp_picker_scroll(mut p, ui.width, ui.height)
         ui.picker = .Some(p)
+        preview_theme_picker(mut ui)
         return Outcome.Stay
     }
     let before: u64 = p.query.rev()
@@ -5449,6 +5600,7 @@ fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { s
     let changed: bool = p.query.rev() != before
     match action {
         .Cancel => {
+            if p.kind is PickKind.Theme { restore_theme_preview(mut ui) }
             ui.picker = .None
             ui.after_picker.clear()
             Outcome.Stay
@@ -5468,7 +5620,10 @@ fn handle_picker(mut ui: Ui, code: u32, mods: u8, kind: u8) -> Outcome needs { s
         },
         _ => {
             ui.picker = .Some(p)
-            if changed { refilter(mut ui) }
+            if changed {
+                refilter(mut ui)
+                preview_theme_picker(mut ui)
+            }
             Outcome.Stay
         },
     }
@@ -6341,6 +6496,7 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
             }
         },
         "quit" => return Outcome.Quit,
+        "switch_theme" => open_theme_picker(mut ui),
         "command_palette" => open_command_palette(mut ui),
         "keybind_list" => open_keybind_list(mut ui),
         "install_grammar" => open_install_grammar_picker(mut ui),
@@ -6433,33 +6589,33 @@ fn make_style(fg: terminal.Color, bg: terminal.Color, attr: terminal.Attr) -> te
 
 fn style_class(pal: Palette, c: VClass, diff_style: DiffStyle) -> terminal.Style {
     match c {
-        VClass.File => make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD),
-        VClass.Hunk => make_style(pal.hunk, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.Ctx => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.File => make_style(pal.file, pal.bg, terminal.ATTR_BOLD),
+        VClass.Hunk => make_style(pal.hunk, pal.bg, terminal.ATTR_NONE),
+        VClass.Ctx => make_style(pal.fg, pal.bg, terminal.ATTR_NONE),
         VClass.Add => if diff_style is DiffStyle.Background {
             make_style(pal.fg, pal.add_bg, terminal.ATTR_NONE)
         } else if diff_style is DiffStyle.Foreground {
-            make_style(pal.add, terminal.Color.Default, terminal.ATTR_NONE)
+            make_style(pal.add, pal.bg, terminal.ATTR_NONE)
         } else {
-            make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE)
+            make_style(pal.fg, pal.bg, terminal.ATTR_NONE)
         },
         VClass.Del => if diff_style is DiffStyle.Background {
             make_style(pal.fg, pal.del_bg, terminal.ATTR_NONE)
         } else if diff_style is DiffStyle.Foreground {
-            make_style(pal.del, terminal.Color.Default, terminal.ATTR_NONE)
+            make_style(pal.del, pal.bg, terminal.ATTR_NONE)
         } else {
-            make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE)
+            make_style(pal.fg, pal.bg, terminal.ATTR_NONE)
         },
-        VClass.Meta => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.CommentTodo => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.CommentAsk => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.CommentNote => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.CommentSealed => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.DiscussionHeader => make_style(pal.discussion, terminal.Color.Default, terminal.ATTR_BOLD),
-        VClass.DiscussionBody => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.DiscussionFooter => make_style(pal.discussion, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.CollapseSummary => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.Composer => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Meta => make_style(pal.muted, pal.bg, terminal.ATTR_NONE),
+        VClass.CommentTodo => make_style(pal.fg, pal.bg, terminal.ATTR_NONE),
+        VClass.CommentAsk => make_style(pal.fg, pal.bg, terminal.ATTR_NONE),
+        VClass.CommentNote => make_style(pal.fg, pal.bg, terminal.ATTR_NONE),
+        VClass.CommentSealed => make_style(pal.muted, pal.bg, terminal.ATTR_NONE),
+        VClass.DiscussionHeader => make_style(pal.discussion, pal.bg, terminal.ATTR_BOLD),
+        VClass.DiscussionBody => make_style(pal.fg, pal.bg, terminal.ATTR_NONE),
+        VClass.DiscussionFooter => make_style(pal.discussion, pal.bg, terminal.ATTR_NONE),
+        VClass.CollapseSummary => make_style(pal.muted, pal.bg, terminal.ATTR_NONE),
+        VClass.Composer => make_style(pal.fg, pal.bg, terminal.ATTR_NONE),
     }
 }
 
@@ -6513,12 +6669,12 @@ fn border_color(pal: Palette, c: VClass) -> terminal.Color {
     }
 }
 
-fn reverse_style() -> terminal.Style {
-    make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
+fn reverse_style(pal: Palette) -> terminal.Style {
+    make_style(pal.bg, pal.fg, terminal.ATTR_NONE)
 }
 
 fn muted_style(pal: Palette) -> terminal.Style {
-    make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE)
+    make_style(pal.muted, pal.bg, terminal.ATTR_NONE)
 }
 
 fn repeat_text(s: str, n: u64) -> str {
@@ -6598,6 +6754,16 @@ fn float_window(width: u64, height: u64, max_w: u64, content_h: u64) -> FloatWin
     FloatWindow { x0, y0, w: box_w, h: box_h, inner, rows }
 }
 
+/// Bottom-anchored picker window sitting directly above the footer row.
+fn picker_float_window(p: Picker, width: u64, height: u64, n_show: u64) -> FloatWindow {
+    let win: FloatWindow = float_window(width, height, picker_max_width(p.kind), 1u64 + n_show)
+    if p.kind is PickKind.Theme {
+        let y0: u64 = if height > win.h + 1u64 { height - 1u64 - win.h } else { 0u64 }
+        return FloatWindow { y0, ..win }
+    }
+    win
+}
+
 fn paint_float_window(mut g: terminal.Grid, win: FloatWindow, title: str, hint: str, pal: Palette) {
     let border = make_style(pal.panel_border, pal.panel_bg, terminal.ATTR_BOLD)
     let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
@@ -6659,7 +6825,7 @@ fn paint_help_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     paint_float_window(mut g, win, p.title.clone(), " type to filter · ↑↓ scroll · Esc close ", pal)
     let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
     let panel_muted = make_style(pal.muted, pal.panel_bg, terminal.ATTR_NONE)
-    let selected = make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
+    let selected = reverse_style(pal)
     paint_window_row(mut g, win, 0u64, "/ ${p.query.text()}", panel)
     if n_items == 0u64 {
         paint_window_row(mut g, win, 1u64, "  (no matches)", panel_muted)
@@ -6710,18 +6876,19 @@ pub fn paint_picker(mut g: terminal.Grid, p: Picker, pal: Palette) {
     }
     let n_items: u64 = p.shown.len()
     let n_show: u64 = picker_window_rows(h, n_items)
-    let win: FloatWindow = float_window(w, h, 72u64, 1u64 + n_show)
+    let win: FloatWindow = picker_float_window(p, w, h, n_show)
     let hint: str = match p.kind {
         PickKind.Command => " type to filter · ↑↓ move · Enter run · Esc close ",
         PickKind.Keybinds => " ↑↓ scroll · Esc close ",
         PickKind.Help => " type to filter · ↑↓ scroll · Esc close ",
         PickKind.FilePicker => " type to filter · ↑↓ move · Enter jump · Esc cancel ",
+        PickKind.Theme => " type to filter · ↑↓/hover preview · Enter select · Esc cancel ",
         _ => " ↑↓ move · Enter pick · Esc cancel ",
     }
     paint_float_window(mut g, win, p.title.clone(), hint, pal)
     let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
     let panel_muted = make_style(pal.muted, pal.panel_bg, terminal.ATTR_NONE)
-    let selected = make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
+    let selected = reverse_style(pal)
     // Query row.
     let q: str = p.query.text()
     paint_window_row(mut g, win, 0u64, "/ ${q}", panel)
@@ -6823,7 +6990,7 @@ fn paint_submit_widget(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
     let border = make_style(pal.panel_border, pal.panel_bg, terminal.ATTR_BOLD)
     let panel = make_style(pal.fg, pal.panel_bg, terminal.ATTR_NONE)
     let header_normal = make_style(pal.fg, pal.panel_bg, terminal.ATTR_BOLD)
-    let selected = make_style(terminal.Color.Default, terminal.Color.Default, terminal.ATTR_REVERSE)
+    let selected = reverse_style(pal)
     if right_w > 0u64 && win.rows > 0u64 {
         for yy in win.y0 + 1u64..win.y0 + win.h - 1u64 {
             let _ = terminal.put_str(mut g, divider_x, yy, "│", border)
@@ -6897,7 +7064,7 @@ fn paint_submit_widget(mut g: terminal.Grid, plan: SubmitPlan, pal: Palette) {
                 paint_at_row(mut g, right_x, y, right_w, ch.text.clone(), panel)
                 if ch.caret_col != NO_ROW && ch.caret_col < right_w {
                     let cell: str = std.text.escape_term_hazards(cell_at(ch.text.clone(), ch.caret_col))
-                    let _ = terminal.put_str(mut g, right_x + ch.caret_col, y, cell, reverse_style())
+                    let _ = terminal.put_str(mut g, right_x + ch.caret_col, y, cell, reverse_style(pal))
                 }
             }
         }
@@ -6967,7 +7134,7 @@ fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palet
     let sw: u64 = sidebar_width(ui)
     if sw == 0u64 || height == 0u64 { return }
     let rows: Vec<SidebarRow> = sidebar_rows(ui)
-    let sep_style: terminal.Style = if dim { muted_style(pal) } else { make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE) }
+    let sep_style: terminal.Style = if dim { muted_style(pal) } else { make_style(pal.muted, pal.bg, terminal.ATTR_NONE) }
     for k in 0..height {
         let _ = terminal.put_str(mut g, sw, top + k, "│", sep_style)
     }
@@ -6975,7 +7142,7 @@ fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palet
         let title_style: terminal.Style = if dim {
             muted_style(pal)
         } else {
-            make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
+            make_style(pal.file, pal.bg, terminal.ATTR_BOLD)
         }
         paint_at_row(mut g, 0u64, top, sw, " ${rows[0].text}", title_style)
     }
@@ -7040,9 +7207,9 @@ fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palet
         } else if is_focus_row {
             make_style(fg, pal.comment_selected_bg, terminal.ATTR_BOLD)
         } else if r.current || r.is_dir {
-            make_style(fg, terminal.Color.Default, terminal.ATTR_BOLD)
+            make_style(fg, pal.bg, terminal.ATTR_BOLD)
         } else {
-            make_style(fg, terminal.Color.Default, terminal.ATTR_NONE)
+            make_style(fg, pal.bg, terminal.ATTR_NONE)
         }
         let y: u64 = top + 1u64 + k
         // The diff-current file gets a gutter bar; the focused sidebar row owns the background.
@@ -7052,7 +7219,7 @@ fn paint_sidebar(mut g: terminal.Grid, ui: Ui, top: u64, height: u64, pal: Palet
             } else if is_focus_row {
                 make_style(pal.file, pal.comment_selected_bg, terminal.ATTR_BOLD)
             } else {
-                make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
+                make_style(pal.file, pal.bg, terminal.ATTR_BOLD)
             }
             let _ = terminal.put_str(mut g, 0u64, y, "▌", gutter_style)
             paint_at_row(mut g, 1u64, y, sw - 1u64, r.text.clone(), style)
@@ -7272,10 +7439,15 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let h: u64 = g.rows
     if w == 0u64 || h == 0u64 { return }
     let pal: Palette = ui.pal
+    let base_style = make_style(pal.fg, pal.bg, terminal.ATTR_NONE)
+    for yy in 0..h {
+        let _ = terminal.put_str(mut g, 0u64, yy, repeat_text(" ", w), base_style)
+    }
     let picking: bool = ui.picker is .Some(_)
+    let theme_picking: bool = match ui.picker { .Some(p) => p.kind is PickKind.Theme, .None => false }
     let submit_open: bool = ui.submit_plan is .Some(_)
     let popup_open: bool = ui.lsp_popup is .Some(_)
-    let dim: bool = picking || submit_open || popup_open
+    let dim: bool = (picking && !theme_picking) || submit_open || popup_open
     let selected_comment: u64 = ui.cursor_comment ?? NO_ROW
     let active_range: Option<RangeHighlight> = active_range_highlight(ui)
     // Header.
@@ -7289,9 +7461,9 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let head_style: terminal.Style = if dim {
         muted_style(pal)
     } else if ui.dirty {
-        make_style(pal.todo, terminal.Color.Default, terminal.ATTR_BOLD)
+        make_style(pal.todo, pal.bg, terminal.ATTR_BOLD)
     } else {
-        make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD)
+        make_style(pal.file, pal.bg, terminal.ATTR_BOLD)
     }
     let _ = terminal.put_str_clipped(mut g, 0u64, 0u64, w, head, head_style)
     let ind_text: str = " ${std.text.escape_term_hazards(forge_indicator(ui))} "
@@ -7366,7 +7538,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 if ln.class is .Composer && ln.cursor_col != NO_ROW {
                     let x: u64 = cx + ln.cursor_col
                     if x < body_x + body_w {
-                        let _ = terminal.put_str(mut g, x, y_abs, std.text.escape_term_hazards(cell_at(content.clone(), ln.cursor_col)), reverse_style())
+                        let _ = terminal.put_str(mut g, x, y_abs, std.text.escape_term_hazards(cell_at(content.clone(), ln.cursor_col)), reverse_style(pal))
                     }
                 }
             }
@@ -7413,7 +7585,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                     let cx: u64 = 2u64 + cell_width_prefix(raw.clone(), cbyte)
                     if cx < body_w {
                         let ch: str = cell_at(safe_line.clone(), cx)
-                        let _ = terminal.put_str(mut g, body_x + cx, y_abs, std.text.escape_term_hazards(ch), reverse_style())
+                        let _ = terminal.put_str(mut g, body_x + cx, y_abs, std.text.escape_term_hazards(ch), reverse_style(pal))
                     }
                 }
             }
@@ -7455,13 +7627,13 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
         let caret: u64 = s.caret()
         let shown: str = " /${q}"
         let safe_shown: str = std.text.escape_term_hazards(shown.clone())
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, safe_shown.clone(), make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE))
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, safe_shown.clone(), make_style(pal.fg, pal.bg, terminal.ATTR_NONE))
         let safe: u64 = if caret > q.len() { q.len() } else { caret }
         let escaped_prefix: str = std.text.escape_term_hazards(q[0u64..safe].clone())
         let col: u64 = 2u64 + std.text.str_width(escaped_prefix)
         if col < w {
             let ch: str = cell_at(safe_shown.clone(), col)
-            let _ = terminal.put_str(mut g, col, foot, ch, reverse_style())
+            let _ = terminal.put_str(mut g, col, foot, ch, reverse_style(pal))
         }
         return
     }
@@ -7486,7 +7658,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
             ""
         }
         let safe_prompt: str = std.text.escape_term_hazards(prompt)
-        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, safe_prompt, make_style(pal.todo, terminal.Color.Default, terminal.ATTR_NONE))
+        let _ = terminal.put_str_clipped(mut g, 0u64, foot, w, safe_prompt, make_style(pal.todo, pal.bg, terminal.ATTR_NONE))
         return
     }
     let footer: str = if ui.status.len() > 0u64 {

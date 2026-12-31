@@ -1,6 +1,7 @@
 # bldiff colors — gruvsimple.nvim (Gruvbox-material-ish, dark) with lazygit-style roles:
 # green adds/editing, red deletes/todos, blue files/questions, grey muted/sent.
 [colors]
+bg = "#282828"
 fg = "#d4be98"
 muted = "#7c6f64"
 file = "#7daea3"
@@ -25,6 +26,8 @@ discussion = "#7daea3"
 discussion_bg = "#262626"
 
 [ui]
+# Built-in theme or <name>.toml in $XDG_CONFIG_HOME/bldiff/themes/ or ~/.config/bldiff/themes/.
+# theme = "gruvsimple"
 reply_indent = 4
 show_fold_markers = false
 # How added/removed lines are marked: "background" (muted green/red backgrounds),

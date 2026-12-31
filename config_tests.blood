@@ -52,7 +52,7 @@ test "local bldiff.toml is discovered before user config" {
 }
 
 test "example config lists every configurable color key" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let text: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
         let have: Vec<str> = colors_section_keys(text.clone())
         let keys: Vec<str> = color_keys()
@@ -65,7 +65,7 @@ test "example config lists every configurable color key" {
 }
 
 test "keybind table parses lists and example config mirrors all defaults" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let text = """
 [keys]
 "] f" = ["next_file", "center"]
@@ -163,7 +163,7 @@ sha256 = "abcd"
 }
 
 test "example config lists all builtin grammar sources and loads treesitter defaults" {
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let text: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
         let names = grammar_section_names(text.clone())
         for n in known_grammar_names().split(", ") {
@@ -225,10 +225,17 @@ test "forge sync_interval parses with default 0 and negative/malformed fallback"
     assert parse_sync_interval("[forge]\n# sync_interval = 99\n") == 0u64
 }
 
-test "palette defaults include discussion colors" {
+test "palette defaults use hardcoded colors and terminal-ansi stays available" {
     let pal = default_palette()
-    assert pal.discussion == terminal.Color.Ansi { idx: 6u8 }
-    assert pal.discussion_bg == terminal.Color.Palette { idx: 236u8 }
+    assert pal.bg == terminal.hex_color(0x282828u32)
+    assert pal.fg == terminal.hex_color(0xd4be98u32)
+    assert pal.discussion == terminal.hex_color(0x7daea3u32)
+    assert pal.discussion_bg == terminal.hex_color(0x262626u32)
+    let term = terminal_palette()
+    assert term.bg == terminal.Color.Default
+    assert term.fg == terminal.Color.Default
+    assert term.discussion == terminal.Color.Ansi { idx: 6u8 }
+    assert term.discussion_bg == terminal.Color.Palette { idx: 236u8 }
     let text = "[colors]\ndiscussion = \"magenta\"\ndiscussion_bg = \"#101010\"\n"
     let overridden: Palette = apply_palette_text(default_palette(), text)
     assert overridden.discussion == terminal.Color.Ansi { idx: 5u8 }
@@ -245,8 +252,121 @@ test "keys leader parses with Space fallback and builds leader bindings" {
     assert specs.len() == 1u64 && specs[0].key == "<leader> f"
     let km = keymap_with_leader(specs, ",".clone())
     assert bindings_for(km, "file_picker") == ", f"
-    provide { std.sys.SystemFs } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let cfg = load_config_at("example-config/bldiff.toml") ?? default_config()
         assert cfg.leader == "Space"
+    }
+}
+
+test "theme files accept flat keys and [colors], ignoring other sections" {
+    let text = """
+# shared theme
+fg = "#010203"
+[colors]
+add = "#112233"
+[other]
+del = "#ff0000"
+"""
+    let pal: Palette = apply_theme_text(default_palette(), text)
+    assert pal.fg == terminal.hex_color(0x010203u32)
+    assert pal.add == terminal.hex_color(0x112233u32)
+    assert pal.del == default_palette().del
+    assert parse_theme_name("[ui]\ntheme = \"nord\"\n") == "nord"
+    assert parse_theme_name("theme = \"nord\"\n") == "nord"
+    assert parse_theme_name("[colors]\ntheme = \"nope\"\n") == ""
+    assert parse_theme_name("").len() == 0u64
+}
+
+test "builtin themes include hardcoded default, terminal-ansi, and gruvbox variants" {
+    let themes = builtin_themes()
+    assert themes.len() == 15u64
+    let names: Vec<str> = []
+    for t in themes { names.push(t.name.clone()) }
+    for want in [
+        "default", "terminal-ansi", "gruvsimple",
+        "catppuccin-mocha", "catppuccin-latte", "tokyo-night", "nord", "dracula", "solarized-light",
+        "gruvbox-dark-soft", "gruvbox-dark-medium", "gruvbox-dark-hard",
+        "gruvbox-light-soft", "gruvbox-light-medium", "gruvbox-light-hard",
+    ] {
+        assert names.contains(want.clone())
+    }
+    assert themes[0u64].name == "default"
+    assert themes[0u64].palette.fg == terminal.hex_color(0xd4be98u32)
+    assert themes[1u64].name == "terminal-ansi"
+    assert themes[1u64].palette.fg == terminal.Color.Default
+    // The soft/medium/hard variants differ in their background-bearing keys.
+    let dark_soft_bg = terminal.Color.Default
+    let dark_medium_bg = terminal.Color.Default
+    let dark_hard_bg = terminal.Color.Default
+    let light_soft_bg = terminal.Color.Default
+    let dark_add = terminal.Color.Default
+    let light_add = terminal.Color.Default
+    for th in themes {
+        if th.name == "gruvbox-dark-soft" { dark_soft_bg = th.palette.panel_bg; dark_add = th.palette.add }
+        if th.name == "gruvbox-dark-medium" { dark_medium_bg = th.palette.panel_bg }
+        if th.name == "gruvbox-dark-hard" { dark_hard_bg = th.palette.panel_bg }
+        if th.name == "gruvbox-light-soft" { light_soft_bg = th.palette.panel_bg; light_add = th.palette.add }
+    }
+    assert dark_soft_bg == terminal.hex_color(0x32302fu32)
+    assert dark_medium_bg == terminal.hex_color(0x282828u32)
+    assert dark_hard_bg == terminal.hex_color(0x1d2021u32)
+    assert dark_add == terminal.hex_color(0xb8bb26u32)
+    assert light_soft_bg == terminal.hex_color(0xf2e5bcu32)
+    assert light_add == terminal.hex_color(0x79740eu32)
+    // Every non-terminal theme fills its foreground with a real color.
+    for t in themes {
+        assert t.name.len() > 0u64
+        if t.name != "terminal-ansi" { assert t.palette.fg != terminal.Color.Default }
+    }
+}
+
+test "theme name selects a builtin theme and config colors override it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-theme-cfg")?
+        defer t.close_quiet()
+        let path: str = std.path.join(t.path(), "bldiff.toml")
+        let _ = try { std.sys.write_text(path.clone(), "[ui]\ntheme = \"gruvsimple\"\n[colors]\ncomment = \"#445566\"\n")? } catch { _ => assert false }
+        let cfg = load_config_at(path.clone()) ?? default_config()
+        assert cfg.theme == "gruvsimple"
+        assert cfg.palette.fg == terminal.hex_color(0xd4be98u32)
+        assert cfg.palette.add == terminal.hex_color(0xa9b665u32)
+        assert cfg.palette.comment == terminal.hex_color(0x445566u32)
+        let example = load_config_at("example-config/bldiff.toml") ?? default_config()
+        assert example.theme == "default"
+    }
+}
+
+test "user themes load from the global themes folder and override builtins by name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.test.TempDir.with_prefix("bldiff-themes-dir")?
+        defer t.close_quiet()
+        let xdg: str = t.path()
+        let themes: str = std.path.join(std.path.join(xdg.clone(), "bldiff"), "themes")
+        std.sys.Fs.make_dir_all(themes.clone())?
+        let _ = try {
+            std.sys.write_text(std.path.join(themes.clone(), "sunset.toml"), "fg = \"#010203\"\n[colors]\nadd = \"#112233\"\n")?
+            std.sys.write_text(std.path.join(themes.clone(), "dracula.toml"), "[colors]\nadd = \"#abcdef\"\n")?
+            std.sys.write_text(std.path.join(std.path.join(xdg.clone(), "bldiff"), "config.toml"), "[ui]\ntheme = \"sunset\"\n")?
+        } catch { _ => assert false }
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("XDG_CONFIG_HOME", xdg.clone())])?
+        provide { std.sys.Env.Fixed(move env_map) } {
+            assert theme_dir() == .Some(themes.clone())
+            let all = available_themes()
+            assert all.len() == builtin_themes().len() + 1u64
+            let sunset_add: terminal.Color = terminal.Color.Default
+            let sunset_fg: terminal.Color = terminal.Color.Default
+            let dracula_add: terminal.Color = terminal.Color.Default
+            for th in all {
+                if th.name == "sunset" { sunset_add = th.palette.add; sunset_fg = th.palette.fg }
+                if th.name == "dracula" { dracula_add = th.palette.add }
+            }
+            assert sunset_fg == terminal.hex_color(0x010203u32)
+            assert sunset_add == terminal.hex_color(0x112233u32)
+            assert dracula_add == terminal.hex_color(0xabcdefu32)
+            let cfg = load_config_at(std.path.join(std.path.join(xdg.clone(), "bldiff"), "config.toml")) ?? default_config()
+            assert cfg.theme == "sunset"
+            assert cfg.palette.fg == terminal.hex_color(0x010203u32)
+            assert cfg.palette.add == terminal.hex_color(0x112233u32)
+        }
     }
 }

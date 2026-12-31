@@ -509,6 +509,26 @@ test "command palette groups commands, searches aliases, and keeps recent comman
     }
 }
 
+test "command palette ranks exact title matches above scattered description hits" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [], rows: [],
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
+        press_text(mut ui, "switch")
+        if ui.picker is .Some(p) {
+            assert p.shown.len() >= 2u64
+            let first: str = p.items[p.shown[0u64]].value.clone()
+            let second: str = p.items[p.shown[1u64]].value.clone()
+            assert (first == "switch_forge" && second == "switch_theme")
+                || (first == "switch_theme" && second == "switch_forge")
+        } else { assert false }
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+    }
+}
+
 test "help picker shows context first, uses live keymap, and searches aliases" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
         let rows: Vec<Row> = [
@@ -620,6 +640,7 @@ test "paint uses a two-line header, contextual footer, and which-key prompt" {
         let lines: Vec<VLine> = build_lines(ui)
         let g: terminal.Grid = terminal.new_grid(80u64, 12u64)
         paint(mut g, ui, lines.view_of())
+        assert terminal.cell_style(g, 79u64, 11u64).bg == ui.pal.bg
         assert grid_row_text(g, 0u64).contains("a very long title")
         assert !grid_row_text(g, 0u64).contains("forge: gh")
         assert grid_row_text(g, 1u64).contains("forge: gh") && grid_row_text(g, 1u64).contains("github.com/org/repo")
@@ -773,8 +794,8 @@ test "diff styles switch between background, gutter, foreground, and syntax warn
     let lines_g: Vec<VLine> = build_lines(ui)
     let gg: terminal.Grid = terminal.new_grid(80u64, 12u64)
     paint(mut gg, ui, lines_g.view_of())
-    assert terminal.cell_style(gg, 0u64, 5u64).fg == ui.pal.add && terminal.cell_style(gg, 0u64, 5u64).bg == terminal.Color.Default
-    assert terminal.cell_style(gg, 2u64, 5u64).fg == ui.pal.hunk && terminal.cell_style(gg, 2u64, 5u64).bg == terminal.Color.Default
+    assert terminal.cell_style(gg, 0u64, 5u64).fg == ui.pal.add && terminal.cell_style(gg, 0u64, 5u64).bg == ui.pal.bg
+    assert terminal.cell_style(gg, 2u64, 5u64).fg == ui.pal.hunk && terminal.cell_style(gg, 2u64, 5u64).bg == ui.pal.bg
     assert terminal.cell_style(gg, 5u64, 5u64).fg == ui.pal.fg
     assert terminal.cell_style(gg, 0u64, 4u64).fg == ui.pal.del && terminal.cell_style(gg, 2u64, 4u64).fg == ui.pal.fg
 
@@ -785,8 +806,8 @@ test "diff styles switch between background, gutter, foreground, and syntax warn
     let lines_f: Vec<VLine> = build_lines(ui)
     let fg: terminal.Grid = terminal.new_grid(80u64, 12u64)
     paint(mut fg, ui, lines_f.view_of())
-    assert terminal.cell_style(fg, 2u64, 5u64).fg == ui.pal.add && terminal.cell_style(fg, 2u64, 5u64).bg == terminal.Color.Default
-    assert terminal.cell_style(fg, 2u64, 4u64).fg == ui.pal.del && terminal.cell_style(fg, 2u64, 4u64).bg == terminal.Color.Default
+    assert terminal.cell_style(fg, 2u64, 5u64).fg == ui.pal.add && terminal.cell_style(fg, 2u64, 5u64).bg == ui.pal.bg
+    assert terminal.cell_style(fg, 2u64, 4u64).fg == ui.pal.del && terminal.cell_style(fg, 2u64, 4u64).bg == ui.pal.bg
 
     // Foreground with syntax explicitly off has no warning; background can disable syntax too.
     ui.status = "".clone()
@@ -5038,7 +5059,7 @@ test "focusable sidebar navigates, folds directories, jumps, and marks files/fol
         let pg: terminal.Grid = terminal.new_grid(80u64, 20u64)
         paint(mut pg, ui, plines.view_of())
         assert terminal.cell_text(pg, 0u64, 4u64) == "▌"
-        assert terminal.cell_style(pg, 1u64, 4u64).bg == terminal.Color.Default
+        assert terminal.cell_style(pg, 1u64, 4u64).bg == ui.pal.bg
         assert terminal.cell_style(pg, 1u64, 7u64).bg == ui.pal.comment_selected_bg
         assert terminal.cell_text(pg, 0u64, 7u64) != "▌"
         // Enter on the second file tops the diff viewport at its header.
@@ -5682,5 +5703,62 @@ test "word motions cross source line breaks and skip non-source rows" {
         assert ui.cursor == 5u64 && ui.cursor_col == 5u64
         let _ = on_key(mut ui, 'e', 0u8, terminal.KEY_PRESS)
         assert ui.cursor == 5u64 && ui.cursor_col == 5u64 && ui.status.contains("no next word end")
+    }
+}
+
+test "switch theme picker previews on selection and mouse hover, restores on cancel, commits on enter" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rv = Review {
+            branch: "main", base: "HEAD", head: "worktree", head_short: "abc1234", summary: "uncommitted",
+            files: [], rows: [],
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.themes = builtin_themes()
+        ui.width = 80u64
+        ui.height = 24u64
+        assert command_info("switch_theme") is .Some(_)
+        assert primary_binding(ui.keymap.view_of(), "switch_theme") == ""
+        assert run_command(mut ui, "switch_theme") is Outcome.Stay
+        assert ui.picker is .Some(_)
+        if ui.picker is .Some(p) {
+            assert p.kind is PickKind.Theme
+            assert p.shown.len() == builtin_themes().len()
+            assert p.sel == 0u64
+        } else { assert false }
+        // Arrow selection previews terminal-ansi then gruvsimple live.
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        assert ui.pal.fg == terminal.Color.Default
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        assert ui.pal.add == terminal.hex_color(0xa9b665u32)
+        if ui.picker is .Some(p) {
+            let n_show: u64 = picker_window_rows(ui.height, p.shown.len())
+            let win: FloatWindow = picker_float_window(p, ui.width, ui.height, n_show)
+            // The picker sits directly above the footer row (bottom border at height-2).
+            assert win.y0 + win.h == ui.height - 1u64
+            let g: terminal.Grid = terminal.new_grid(ui.width, ui.height)
+            let lines: Vec<VLine> = build_lines(ui)
+            paint(mut g, ui, lines.view_of())
+            assert grid_row_text(g, ui.height - 2u64).contains("Enter select")
+            // Mouse hover over gruvbox-dark-soft (index 3) selects and previews it.
+            let hover_row: u64 = win.y0 + 2u64 + 3u64
+            let hover_col: u64 = win.x0 + 2u64
+            let _ = on_mouse(mut ui, terminal.MOUSE_MOVE, hover_col, hover_row)
+            if ui.picker is .Some(q) { assert q.sel == 3u64 } else { assert false }
+            assert ui.pal.add == terminal.hex_color(0xb8bb26u32)
+        } else { assert false }
+        // Esc cancels and restores the original palette/theme.
+        let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert ui.theme_name == "default"
+        assert ui.pal.add == default_palette().add
+        // Reopen, move to gruvsimple, Enter commits it.
+        let _ = run_command(mut ui, "switch_theme")
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, terminal.KEY_DOWN, 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, terminal.KEY_ENTER, 0u8, terminal.KEY_PRESS)
+        assert ui.picker is .None
+        assert ui.theme_name == "gruvsimple"
+        assert ui.pal.add == terminal.hex_color(0xa9b665u32)
+        assert ui.status.contains("theme: gruvsimple")
     }
 }

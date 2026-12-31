@@ -1592,10 +1592,6 @@ pub fn load_forge_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoa
     }
 }
 
-pub fn fetch_sync_threads(forge: Forge, root: str, pr: PullRequest) -> ThreadLoadResult needs { std.sys.Process } {
-    load_forge_threads(forge, root, pr)
-}
-
 fn gh_repo_slug(root: str) -> Option<(str, str)> needs { std.sys.Process } {
     let r = run_tool(root, ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])
     if !r.ok { return .None }

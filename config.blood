@@ -5,6 +5,7 @@ namespace bldiff
 
 pub struct ConfigFile {
     pub palette: Palette
+    pub theme: str = "default"
     pub keybinds: Vec<KeyBindSpec>
     pub reply_indent: u64
     pub grammar: GrammarSettings
@@ -18,7 +19,7 @@ pub struct ConfigFile {
 
 pub fn default_config() -> ConfigFile {
     ConfigFile {
-        palette: default_palette(), keybinds: [], reply_indent: 4u64,
+        palette: default_palette(), theme: default_theme_name(), keybinds: [], reply_indent: 4u64,
         grammar: default_grammar_settings(), sync_interval: 0u64,
         show_fold_markers: false, diff_style: .Background, syntax_highlighting: true,
     }
@@ -49,7 +50,7 @@ fn exists_quiet(p: str) -> bool needs { std.sys.Fs } {
 /// Every key the `[colors]` table understands. The example config and its test track this list.
 pub fn color_keys() -> Vec<str> {
     [
-        "fg", "muted", "file", "hunk", "add", "del", "add_bg", "del_bg", "todo", "ask", "comment", "editing", "sent",
+        "bg", "fg", "muted", "file", "hunk", "add", "del", "add_bg", "del_bg", "todo", "ask", "comment", "editing", "sent",
         "panel_bg", "panel_border", "range_bg", "comment_bg",
         "comment_selected_bg", "comment_selected_border", "cursor_bg",
         "discussion", "discussion_bg",
@@ -57,10 +58,14 @@ pub fn color_keys() -> Vec<str> {
 }
 
 /// Loads one explicit config file on top of the defaults; `None` when it cannot be read.
-pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
+pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs, std.sys.Env } {
     let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+    let requested: str = parse_theme_name(text.clone())
+    let theme_name: str = if requested.len() > 0u64 { requested } else { default_theme_name() }
+    let base: Palette = theme_palette_for_name(theme_name.clone()) ?? default_palette()
     .Some(ConfigFile {
-        palette: apply_palette_text(default_palette(), text.clone()),
+        palette: apply_palette_text(base, text.clone()),
+        theme: theme_name,
         keybinds: parse_keybind_specs(text.clone()),
         reply_indent: parse_reply_indent(text.clone()),
         grammar: parse_grammar_settings(text.clone()),
@@ -89,7 +94,7 @@ pub fn load_config(root: str) -> ConfigFile needs { std.sys.Fs, std.sys.Env } {
 }
 
 /// Loads one explicit config file's palette; `None` when it cannot be read.
-pub fn load_palette_at(path: str) -> Option<Palette> needs { std.sys.Fs } {
+pub fn load_palette_at(path: str) -> Option<Palette> needs { std.sys.Fs, std.sys.Env } {
     match load_config_at(path) {
         .Some(c) => .Some(c.palette),
         .None => .None,
@@ -185,6 +190,7 @@ pub fn parse_color(raw: str) -> Option<terminal.Color> {
 /// Returns `pal` with palette key `key` replaced, when `key` names a palette color.
 pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette {
     match key {
+        "bg" => pal.bg = color,
         "fg" => pal.fg = color,
         "muted" => pal.muted = color,
         "file" => pal.file = color,
@@ -586,4 +592,87 @@ pub fn apply_palette_text(pal0: Palette, text: str) -> Palette {
         }
     }
     pal
+}
+
+/// Theme files accept either a `[colors]` table or flat `key = "value"` lines.
+pub fn apply_theme_text(pal0: Palette, text: str) -> Palette {
+    let pal: Palette = pal0
+    for line in parse_config_lines(text) {
+        if line.header { continue }
+        if line.section.len() > 0u64 && line.section != "colors" { continue }
+        match parse_color(line.value.clone()) {
+            .Some(c) => { pal = with_token(pal, line.key.clone(), c) },
+            .None => (),
+        }
+    }
+    pal
+}
+
+/// Reads `[ui] theme = "name"` (or a flat top-level `theme = "name"`); empty when absent.
+pub fn parse_theme_name(text: str) -> str {
+    for line in parse_config_lines(text) {
+        if line.header { continue }
+        if line.section.len() > 0u64 && line.section != "ui" { continue }
+        if unquote(line.key.clone()) == "theme" { return unquote(line.value.trim().clone()) }
+    }
+    "".clone()
+}
+
+/// Global user config directory next to which `themes/` lives.
+fn global_config_dir() -> Option<str> needs { std.sys.Env } {
+    let xdg: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg.len() > 0u64 { return .Some(std.path.join(xdg, "bldiff")) }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if home.len() > 0u64 {
+        return .Some(std.path.join(std.path.join(home, ".config"), "bldiff"))
+    }
+    .None
+}
+
+/// `$XDG_CONFIG_HOME/bldiff/themes` or `~/.config/bldiff/themes`.
+pub fn theme_dir() -> Option<str> needs { std.sys.Env } {
+    match global_config_dir() {
+        .Some(dir) => .Some(std.path.join(dir, "themes")),
+        .None => .None,
+    }
+}
+
+/// Built-in themes plus `<theme>.toml` files from the user themes directory (user files win on
+/// duplicate names).
+pub fn available_themes() -> Vec<ThemeChoice> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<ThemeChoice> = builtin_themes()
+    let .Some(dir) = theme_dir() else { return out }
+    let entries = try { std.sys.Fs.list(dir.clone())? } catch { _ => return out }
+    let files: Vec<str> = []
+    for e in entries {
+        if !(e.kind is std.sys.FileKind.File) { continue }
+        let fname: str = e.name.clone()
+        if std.text.starts_with(fname.clone(), ".") { continue }
+        if !std.text.ends_with(fname.clone(), ".toml") || fname.len() <= 5u64 { continue }
+        files.push(fname)
+    }
+    files.sort()
+    for file in files {
+        let name: str = file[0u64..file.len() - 5u64].clone()
+        if name.len() == 0u64 { continue }
+        let path: str = std.path.join(dir.clone(), file.clone())
+        let text: str = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+        let pal: Palette = apply_theme_text(default_palette(), text.clone())
+        let idx: Option<u64> = .None
+        for i in 0..out.len() {
+            if out[i].name == name { idx = .Some(i); break }
+        }
+        match idx {
+            .Some(i) => out[i] = ThemeChoice { name: name.clone(), palette: pal },
+            .None => out.push(ThemeChoice { name: name.clone(), palette: pal }),
+        }
+    }
+    out
+}
+
+pub fn theme_palette_for_name(name: str) -> Option<Palette> needs { std.sys.Fs, std.sys.Env } {
+    for t in available_themes() {
+        if t.name == name { return .Some(t.palette) }
+    }
+    .None
 }

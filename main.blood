@@ -1,7 +1,7 @@
 /// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `scope`, `wait`, `skill`.
 namespace bldiff
 
-pub const VERSION: str = "1.1.0"
+pub const VERSION: str = "1.3.0"
 
 fn usage() -> str {
     let s = "bldiff ${VERSION} — Blood Line Diff\n"
@@ -1459,6 +1459,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         load_config(root)
     }
     let pal: Palette = loaded.palette
+    let theme_name: str = loaded.theme.clone()
     let binds: Vec<KeyBindSpec> = loaded.keybinds
     let leader: str = loaded.leader
     let reply_indent: u64 = loaded.reply_indent
@@ -1470,6 +1471,8 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let lsp: LspSettings = loaded.lsp
     let cfg: tui.RunConfig = tui_config()
     let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar, true)
+    ui.themes = available_themes()
+    ui.theme_name = theme_name
     ui.keymap = keymap_with_leader(binds, leader)
     ui.reply_indent = reply_indent
     ui.sync_interval = sync_interval
@@ -1531,6 +1534,9 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                         },
                         terminal.Event.Key { code, mods, kind, .. } => {
                             if on_key(mut ui, code, mods, kind) is Outcome.Quit { quit = true }
+                        },
+                        terminal.Event.Mouse { kind, col, row, .. } => {
+                            if on_mouse(mut ui, kind, col.to_u64(), row.to_u64()) is Outcome.Quit { quit = true }
                         },
                         _ => (),
                     }

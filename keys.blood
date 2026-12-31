@@ -113,6 +113,7 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("submit_github", "Submit PR comments to GitHub", "Forge", "Submit pending PR comments to GitHub", ["github", "gh", "submit"]),
         cmd("submit_gitlab", "Submit PR comments to GitLab", "Forge", "Submit pending PR comments to GitLab", ["gitlab", "glab", "submit"]),
         cmd("submit_tangled", "Submit PR comments to Tangled", "Forge", "Submit pending PR comments to Tangled", ["tangled", "submit"]),
+        cmd("switch_theme", "Switch theme", "Setup", "Choose a color theme with live preview", ["theme", "themes", "colors", "palette"]),
         cmd("command_palette", "Open command palette", "Setup", "Open the searchable command palette", ["commands", "palette", "run"]),
         cmd("keybind_list", "List configured keybinds", "Setup", "Show the active configured keymap", ["keys", "keybindings", "shortcuts"]),
         cmd("install_grammar", "Install grammar", "Setup", "Install a tree-sitter grammar plugin", ["grammar", "tree-sitter", "language"]),
