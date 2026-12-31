@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Integration checks for bldiff's fake forge CLI syntax.
+"""Integration checks for hemd's fake forge CLI syntax.
 
 Builds no network calls: executable stub gh/glab/tangled scripts on PATH verify
 `pr-list`, `current-pr`, and `forge-delete` argument/JSON/error behavior of the
-built bldiff binary.
+built hemd binary.
 """
 
 from __future__ import annotations
@@ -29,14 +29,14 @@ def run(cmd: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.Complet
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bldiff", default=str(Path(__file__).resolve().parent.parent / "bldiff"))
+    ap.add_argument("--hemd", default=str(Path(__file__).resolve().parent.parent / "hemd"))
     args = ap.parse_args()
-    bldiff = Path(args.bldiff).resolve()
-    if not bldiff.is_file():
-        print(f"bldiff binary not found: {bldiff} (run `blood build -o bldiff` first)")
+    hemd = Path(args.hemd).resolve()
+    if not hemd.is_file():
+        print(f"hemd binary not found: {hemd} (run `blood build -o hemd` first)")
         return 2
 
-    with tempfile.TemporaryDirectory(prefix="bldiff-fake-forge-") as td:
+    with tempfile.TemporaryDirectory(prefix="hemd-fake-forge-") as td:
         root = Path(td) / "repo"
         bin_dir = Path(td) / "bin"
         root.mkdir()
@@ -102,11 +102,11 @@ exit 1
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         env["PWD"] = str(root)
 
-        def bldiff_run(*argv: str) -> subprocess.CompletedProcess[str]:
-            return run([str(bldiff), *argv], cwd=root, env=env)
+        def hemd_run(*argv: str) -> subprocess.CompletedProcess[str]:
+            return run([str(hemd), *argv], cwd=root, env=env)
 
         # GitHub PR listing with filter/JSON; verify both parser output and child args.
-        r = bldiff_run("pr-list", "--gh", "--filter", "mine")
+        r = hemd_run("pr-list", "--gh", "--filter", "mine")
         assert r.returncode == 0, (r.returncode, r.stderr)
         payload = json.loads(r.stdout)
         assert payload["error"] == "" and len(payload["items"]) == 1, payload
@@ -116,33 +116,33 @@ exit 1
         ), pr
 
         # GitLab MR listing with review filter.
-        r = bldiff_run("pr-list", "--glab", "--filter", "review")
+        r = hemd_run("pr-list", "--glab", "--filter", "review")
         assert r.returncode == 0, (r.returncode, r.stderr)
         payload = json.loads(r.stdout)
         assert payload["error"] == "" and payload["items"][0]["id"] == "9", payload
 
         # Current-PR resolution returns one-item JSON list (empty when absent; stub always has one).
-        r = bldiff_run("current-pr", "--gh")
+        r = hemd_run("current-pr", "--gh")
         assert r.returncode == 0, (r.returncode, r.stderr)
         payload = json.loads(r.stdout)
         assert len(payload["items"]) == 1 and payload["items"][0]["id"] == "7", payload
 
         # Forge delete success and failure exit codes/stderr.
-        r = bldiff_run("forge-delete", "--gh", "--pr-id", "7", "--comment-id", "c1")
+        r = hemd_run("forge-delete", "--gh", "--pr-id", "7", "--comment-id", "c1")
         assert r.returncode == 0, (r.returncode, r.stderr)
-        r = bldiff_run("forge-delete", "--glab", "--pr-id", "9", "--comment-id", "c9")
+        r = hemd_run("forge-delete", "--glab", "--pr-id", "9", "--comment-id", "c9")
         assert r.returncode == 1 and "note is gone" in r.stderr, (r.returncode, r.stderr)
 
         # Resolve/unresolve CLI paths for GitLab and GitHub GraphQL.
-        r = bldiff_run("forge-resolve", "--glab", "--pr-id", "9", "--thread-id", "disc1", "--root-id", "11", "--resolved", "true")
+        r = hemd_run("forge-resolve", "--glab", "--pr-id", "9", "--thread-id", "disc1", "--root-id", "11", "--resolved", "true")
         assert r.returncode == 0, (r.returncode, r.stderr)
-        r = bldiff_run("forge-resolve", "--gh", "--pr-id", "7", "--thread-id", "PRRT_1", "--root-id", "c1", "--resolved", "false")
+        r = hemd_run("forge-resolve", "--gh", "--pr-id", "7", "--thread-id", "PRRT_1", "--root-id", "c1", "--resolved", "false")
         assert r.returncode == 0, (r.returncode, r.stderr)
-        r = bldiff_run("forge-resolve", "--tangled", "--pr-id", "5", "--thread-id", "t1", "--root-id", "c1", "--resolved", "true")
+        r = hemd_run("forge-resolve", "--tangled", "--pr-id", "5", "--thread-id", "t1", "--root-id", "c1", "--resolved", "true")
         assert r.returncode == 1 and "Tangled" in r.stderr, (r.returncode, r.stderr)
 
         # GitLab draft posting retries after a midway create failure without duplicating comments.
-        sub_dir = root / ".git" / "bldiff" / "submissions"
+        sub_dir = root / ".git" / "hemd" / "submissions"
         sub_dir.mkdir(parents=True, exist_ok=True)
         submission = {
             "id": 1, "branch": "main", "base": "HEAD", "head": "worktree", "head_short": "abc",
@@ -155,11 +155,11 @@ exit 1
             "session": "uncommitted", "retired": False,
         }
         (sub_dir / "000001.json").write_text(json.dumps(submission))
-        r = bldiff_run("submit", "--glab", "--state", "comment", "--branch", "main", "--session", "uncommitted")
+        r = hemd_run("submit", "--glab", "--state", "comment", "--branch", "main", "--session", "uncommitted")
         assert r.returncode == 1 and "simulated draft create failure" in r.stderr, (r.returncode, r.stderr)
-        attempt = root / ".git" / "bldiff" / "forge-attempts" / "glab-1.json"
+        attempt = root / ".git" / "hemd" / "forge-attempts" / "glab-1.json"
         assert attempt.is_file() and json.loads(attempt.read_text())["created"] == [0], attempt.read_text()
-        r = bldiff_run("submit", "--glab", "--state", "comment", "--branch", "main", "--session", "uncommitted")
+        r = hemd_run("submit", "--glab", "--state", "comment", "--branch", "main", "--session", "uncommitted")
         assert r.returncode == 0, (r.returncode, r.stderr)
         assert "submitted submission #1 to glab (2 comment(s))" in r.stdout, r.stdout
         calls_after = log.read_text()
@@ -169,7 +169,7 @@ exit 1
         assert len(publishes) == 1, publishes
 
         # Scope falls back to the saved per-branch view when no TUI is listening.
-        view_dir = root / ".git" / "bldiff" / "views"
+        view_dir = root / ".git" / "hemd" / "views"
         view_dir.mkdir(parents=True, exist_ok=True)
         saved_view = {
             "mode": "branch_pair", "a": "main", "b": "feat",
@@ -177,20 +177,20 @@ exit 1
             "pull_source": "feat", "pull_target": "main", "pull_author": "alice",
         }
         (view_dir / "main.json").write_text(json.dumps(saved_view))
-        r = bldiff_run("scope", "--json")
+        r = hemd_run("scope", "--json")
         assert r.returncode == 0, (r.returncode, r.stderr)
         assert json.loads(r.stdout) == saved_view, r.stdout
-        r = bldiff_run("scope")
+        r = hemd_run("scope")
         assert r.returncode == 0 and "PR #7 — Fix bug (feat → main) by alice" in r.stdout, (r.returncode, r.stdout, r.stderr)
         (view_dir / "main.json").unlink()
-        r = bldiff_run("scope", "--json")
+        r = hemd_run("scope", "--json")
         assert r.returncode == 0, (r.returncode, r.stderr)
         assert json.loads(r.stdout)["mode"] == "uncommitted", r.stdout
 
         # Bad arguments fail with usage code 2 and do not invoke stubs.
-        r = bldiff_run("pr-list", "--gh")
+        r = hemd_run("pr-list", "--gh")
         assert r.returncode == 2 and "--filter" in r.stderr, (r.returncode, r.stderr)
-        r = bldiff_run("scope", "--bogus")
+        r = hemd_run("scope", "--bogus")
         assert r.returncode == 2 and "--json" in r.stderr, (r.returncode, r.stderr)
 
         calls = log.read_text()

@@ -1,8 +1,8 @@
-/// On-disk state for bldiff: branch-keyed drafts, immutable submissions, and per-consumer
-/// cursors, all under `<git-dir>/bldiff/`. Plain JSON files written through temp+rename.
-namespace bldiff
+/// On-disk state for hemd: branch-keyed drafts, immutable submissions, and per-consumer
+/// cursors, all under `<git-dir>/hemd/`. Plain JSON files written through temp+rename.
+namespace hemd
 
-pub const SUBDIR: str = "bldiff"
+pub const SUBDIR: str = "hemd"
 
 /// Escapes a branch name into one safe path component. `/` becomes `%2F`, other unusual bytes
 /// are percent-encoded, so branch stores never nest directories.
@@ -27,7 +27,7 @@ priv fn hex_digit(v: u8) -> str {
     hex[i..i + 1u64].clone()
 }
 
-/// `<git_dir>/bldiff`.
+/// `<git_dir>/hemd`.
 pub fn root_dir(git_dir: str) -> str { std.path.join(git_dir, SUBDIR) }
 
 pub fn branches_dir(git_dir: str) -> str { std.path.join(root_dir(git_dir), "branches") }
@@ -80,14 +80,14 @@ pub fn clear_state(git_dir: str, branch: str) -> bool needs { std.sys.Fs } {
     clear_state_key(git_dir, branch, "uncommitted")
 }
 
-/// Removes the entire `<git-dir>/bldiff` tree (state, sessions, views, submissions,
+/// Removes the entire `<git-dir>/hemd` tree (state, sessions, views, submissions,
 /// cursors, and forge choice). Missing directories count as already clear.
 pub fn clear_all_state(git_dir: str) -> bool needs { std.sys.Fs } {
     let dir: str = root_dir(git_dir)
     try { std.sys.Fs.remove_tree(dir)?; true } catch { _ => false }
 }
 
-/// True while the local bldiff state tree exists; used to notice external clears.
+/// True while the local hemd state tree exists; used to notice external clears.
 pub fn state_root_exists(git_dir: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(root_dir(git_dir))? } catch { _ => false }
 }

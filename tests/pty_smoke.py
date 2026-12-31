@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """PTY host-loop smoke test through tmux.
 
-Build first (`blood build -o bldiff`), then run:
-  python3 tests/pty_smoke.py [--bldiff PATH]
+Build first (`blood build -o hemd`), then run:
+  python3 tests/pty_smoke.py [--hemd PATH]
 
 Exercises the real terminal host loop: collapse summary box, auto-refresh on
 worktree/untracked drift, resize/sidebar hiding, background forge child jobs
@@ -58,17 +58,17 @@ def write_exec(path: Path, body: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bldiff", default=str(Path(__file__).resolve().parent.parent / "bldiff"))
+    ap.add_argument("--hemd", default=str(Path(__file__).resolve().parent.parent / "hemd"))
     args = ap.parse_args()
-    bldiff = Path(args.bldiff).resolve()
-    if not bldiff.is_file():
-        print(f"bldiff binary not found: {bldiff} (run `blood build -o bldiff` first)")
+    hemd = Path(args.hemd).resolve()
+    if not hemd.is_file():
+        print(f"hemd binary not found: {hemd} (run `blood build -o hemd` first)")
         return 2
     if shutil.which("tmux") is None:
         print("SKIP: tmux not available for PTY smoke test")
         return 0
 
-    with tempfile.TemporaryDirectory(prefix="bldiff-pty-") as td:
+    with tempfile.TemporaryDirectory(prefix="hemd-pty-") as td:
         base = Path(td)
         root = base / "repo"
         root.mkdir()
@@ -152,7 +152,7 @@ while True:
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
         subprocess.run(["git", "commit", "-qm", "init"], cwd=root, check=True)
         (root / "a.txt").write_text(new)
-        state_dir = root / ".git" / "bldiff" / "branches"
+        state_dir = root / ".git" / "hemd" / "branches"
         state_dir.mkdir(parents=True)
         state = {
             "next_id": 2,
@@ -162,17 +162,17 @@ while True:
             }],
         }
         (state_dir / "main.json").write_text(json.dumps(state))
-        (root / ".git" / "bldiff" / "forge").write_text("gh\n")
+        (root / ".git" / "hemd" / "forge").write_text("gh\n")
         lsp_cfg = base / "lsp.toml"
         lsp_cfg.write_text(
             f'[lsp.txt]\ncommand = ["python3", "{fake_lsp}"]\nextensions = ["txt"]\n'
         )
 
-        session = f"bldiff-smoke-{os.getpid()}"
+        session = f"hemd-smoke-{os.getpid()}"
         env_cmd = (
             f"env PATH='{bin_dir}:{os.environ.get('PATH', '')}' "
             f"FAKE_LSP_LOG='{lsp_log}' "
-            f"VISUAL='{fake_editor}' EDITOR='{fake_editor}' '{bldiff}' --config '{lsp_cfg}'"
+            f"VISUAL='{fake_editor}' EDITOR='{fake_editor}' '{hemd}' --config '{lsp_cfg}'"
         )
         tmux("new-session", "-d", "-s", session, "-x", "100", "-y", "40", "-c", str(root), env_cmd)
         try:

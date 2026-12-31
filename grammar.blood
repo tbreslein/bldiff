@@ -1,7 +1,7 @@
 /// Installed tree-sitter grammar plugins: cache layout/manifest, local compile via the system
 /// C compiler, known grammar sources, and review enrichment that prefers parsed definitions
 /// while keeping the built-in structural scanner/quote fallback.
-namespace bldiff
+namespace hemd
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct GrammarMeta {
@@ -151,16 +151,16 @@ struct KnownGrammar {
 
 /// Override cache root (used by tests and power users), else XDG data, else ~/.local/share.
 pub fn grammar_cache_root() -> Option<str> needs { std.sys.Env } {
-    match std.sys.Env.var_non_empty("BLDIFF_GRAMMAR_DIR") {
+    match std.sys.Env.var_non_empty("HEMD_GRAMMAR_DIR") {
         .Some(v) => return .Some(v),
         .None => (),
     }
     match std.sys.Env.var_non_empty("XDG_DATA_HOME") {
-        .Some(v) => return .Some(std.path.join(v, "bldiff/grammars")),
+        .Some(v) => return .Some(std.path.join(v, "hemd/grammars")),
         .None => (),
     }
     match std.sys.Env.var_non_empty("HOME") {
-        .Some(v) => .Some(std.path.join(v, ".local/share/bldiff/grammars")),
+        .Some(v) => .Some(std.path.join(v, ".local/share/hemd/grammars")),
         .None => .None,
     }
 }
@@ -514,7 +514,7 @@ fn copy_or_download(location: str, dest: str, tools: GrammarTools) -> (bool, str
     let loc: str = location.trim().clone()
     if loc.len() == 0u64 { return (false, "empty prebuilt plugin URL/path") }
     if is_http_location(loc.clone()) {
-        let curl: str = std.sys.Env.var_non_empty("BLDIFF_CURL") ?? "curl".clone()
+        let curl: str = std.sys.Env.var_non_empty("HEMD_CURL") ?? "curl".clone()
         let argv: Vec<str> = [curl.clone(), "-fsSL".clone(), "--retry".clone(), "1".clone(), "-o".clone(), dest.clone(), loc.clone()]
         let run = grammar_run_cmd("", argv)
         if run.missing { return (false, "curl '${curl}' not found — install curl or use a local prebuilt plugin path") }
@@ -629,7 +629,7 @@ priv fn load_prebuilt_registry(location: str) -> (bool, str, Vec<PrebuiltEntry>)
     let tmp_path: str = ""
     let text: str = ""
     if is_http_location(loc.clone()) {
-        tmp_path = std.path.join(std.sys.temp_dir(), "bldiff-grammar-registry-${std.sys.Process.pid()}.json")
+        tmp_path = std.path.join(std.sys.temp_dir(), "hemd-grammar-registry-${std.sys.Process.pid()}.json")
         let _ = try { std.sys.Fs.remove(tmp_path.clone())? } catch { _ => () }
         let (ok, err) = copy_or_download(loc.clone(), tmp_path.clone(), GrammarTools {})
         if !ok { return (false, err, entries) }
@@ -665,7 +665,7 @@ priv fn copy_dir_tree(from: str, to: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn prepare_source_only_grammar(entry_dir: str, name: str, tools: GrammarTools) -> (bool, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let tmp = std.path.join(std.sys.temp_dir(), "bldiff-grammar-gen-${name}-${std.sys.Process.pid()}")
+    let tmp = std.path.join(std.sys.temp_dir(), "hemd-grammar-gen-${name}-${std.sys.Process.pid()}")
     let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
     if !copy_dir_tree(entry_dir.clone(), tmp.clone()) {
         let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
@@ -997,7 +997,7 @@ pub fn grammar_install_named_tools(name: str, cache_root: str, tools: GrammarToo
             installed,
         }
     }
-    let tmp = std.path.join(std.sys.temp_dir(), "bldiff-grammar-${known.name}-${std.sys.Process.pid()}")
+    let tmp = std.path.join(std.sys.temp_dir(), "hemd-grammar-${known.name}-${std.sys.Process.pid()}")
     let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
     let git = grammar_git_cmd(tools.clone())
     let argv: Vec<str> = [git.clone(), "clone".clone(), "--quiet".clone(), "--depth".clone(), "1".clone()]
@@ -1057,7 +1057,7 @@ priv fn resolve_source_root(src: GrammarSourceConfig, tools: GrammarTools) -> Re
     if file_exists(source.clone()) {
         return ResolvedSource { ok: true, error: "", root: source, is_temp: false }
     }
-    let tmp = std.path.join(std.sys.temp_dir(), "bldiff-grammar-src-${std.sys.Process.pid()}")
+    let tmp = std.path.join(std.sys.temp_dir(), "hemd-grammar-src-${std.sys.Process.pid()}")
     let _ = try { std.sys.Fs.remove_tree(tmp.clone())? } catch { _ => () }
     let git = grammar_git_cmd(tools.clone())
     let argv: Vec<str> = [git.clone(), "clone".clone(), "--quiet".clone(), "--depth".clone(), "1".clone()]
@@ -1453,7 +1453,7 @@ priv fn update_one(meta: GrammarMeta, cache_root: str, settings: GrammarSettings
     let installed: Vec<str> = []
     InstallOutcome {
         ok: false,
-        error: "no update source recorded for '${meta.name}' — reinstall it with bldiff grammar install",
+        error: "no update source recorded for '${meta.name}' — reinstall it with hemd grammar install",
         installed,
     }
 }

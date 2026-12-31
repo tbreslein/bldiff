@@ -1,6 +1,6 @@
 /// Read-only LSP support: config models, token/position helpers, Content-Length framing, and a
 /// short-lived JSON-RPC client used by the `lsp-query` child verb (definition and hover only).
-namespace bldiff
+namespace hemd
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct LspServerConfig {
@@ -685,7 +685,7 @@ pub fn execute_lsp_query(
     let srv_opt: Option<LspServerConfig> = lsp_server_for_path(settings, path.clone())
     let .Some(srv) = srv_opt else {
         let ext: str = path_extension(path.clone())
-        return LspQueryResult { ok: false, error: "no language server configured for .${ext} (add [lsp.<language>] in bldiff.toml)".clone() }
+        return LspQueryResult { ok: false, error: "no language server configured for .${ext} (add [lsp.<language>] in hemd.toml)".clone() }
     }
     let text: str = try { std.sys.Fs.read_text(source_file.clone())? } catch { _ => return LspQueryResult { ok: false, error: "could not read LSP source snapshot".clone() } }
     let _ = try { std.sys.Fs.remove(source_file.clone())? } catch { _ => () }

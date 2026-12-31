@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn run_git_ok(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
     let cmd: std.sys.Command = std.sys.command("git")
@@ -46,7 +46,7 @@ priv fn press_seq(mut ui: Ui, seq: str) -> Outcome needs { std.sys.Fs, std.sys.C
 
 test "tui key flow: comment, send, reload through the pure Ui" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-app")?
+        let t = std.test.TempDir.with_prefix("hemd-app")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -236,7 +236,7 @@ test "search prompt finds rows case-insensitively, n/N cycle, Esc cancels" {
 
 test "cursor selects comment boxes; nav prefixes; edit/delete drafts; clear state" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-nav")?
+        let t = std.test.TempDir.with_prefix("hemd-nav")?
         defer t.close_quiet()
         let root: str = t.path()
         let rows: Vec<Row> = [
@@ -993,7 +993,7 @@ test "command palette opens grammar catalog with current file language first" {
 
 test "update grammar picker and update all commands work from the palette" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-update-cmd")?
+        let t = std.test.TempDir.with_prefix("hemd-update-cmd")?
         defer t.close_quiet()
         let repo = std.path.join(t.path(), "repo")
         try { std.sys.Fs.make_dir_all(repo.clone())? } catch { _ => assert false }
@@ -1026,7 +1026,7 @@ test "update grammar picker and update all commands work from the palette" {
         }
         let git_dir = std.path.join(repo.clone(), ".git")
         let ui = make_test_ui(repo, git_dir, rv, default_state(), [])
-        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("HEMD_GRAMMAR_DIR", cache.clone())])?
         provide { std.sys.Env.Fixed(move env_map) } {
             let _ = on_key(mut ui, ':', 0u8, terminal.KEY_PRESS)
             press_text(mut ui, "update grammar")
@@ -1102,7 +1102,7 @@ test "picker scroll stays put while moving inside the visible window" {
 
 test "stale comments are visible, editable, and never sealed" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-stale")?
+        let t = std.test.TempDir.with_prefix("hemd-stale")?
         defer t.close_quiet()
         let root: str = t.path()
         let old: [u8] = std.bytes.of_str("one\ntwo\n")
@@ -1186,7 +1186,7 @@ test "stale comments are visible, editable, and never sealed" {
 
 test "manual re-anchor moves stale draft to a live row and range" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-reanchor")?
+        let t = std.test.TempDir.with_prefix("hemd-reanchor")?
         defer t.close_quiet()
         let root: str = t.path()
         let rows: Vec<Row> = [
@@ -1267,7 +1267,7 @@ test "manual re-anchor moves stale draft to a live row and range" {
 
 test "manual re-anchor cancels and refuses live or sealed drafts" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-reanchor-refuse")?
+        let t = std.test.TempDir.with_prefix("hemd-reanchor-refuse")?
         defer t.close_quiet()
         let root: str = t.path()
         let rows: Vec<Row> = [
@@ -1312,7 +1312,7 @@ test "manual re-anchor cancels and refuses live or sealed drafts" {
 
 test "relocate clears stale semantic anchors and persist reports failures" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-anchor-clear")?
+        let t = std.test.TempDir.with_prefix("hemd-anchor-clear")?
         defer t.close_quiet()
         let rows: Vec<Row> = [
             Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
@@ -1541,7 +1541,7 @@ test "PR discussions render with authors, reply indentation, collapse, and actio
                 },
             ],
         }
-        let state_dir = std.test.TempDir.with_prefix("bldiff-prdoc")?
+        let state_dir = std.test.TempDir.with_prefix("hemd-prdoc")?
         defer state_dir.close_quiet()
         let ui = make_test_ui(".", state_dir.path(), rv, state, [add_row])
         ui.show_threads = true
@@ -1614,7 +1614,7 @@ test "PR discussions render with authors, reply indentation, collapse, and actio
         let _ = on_key(mut ui, terminal.KEY_ESCAPE, 0u8, terminal.KEY_PRESS)
         assert ui.input is .None
         // Choosing a PR scope without a configured forge opens the forge picker first.
-        let t = std.test.TempDir.with_prefix("bldiff-prscope")?
+        let t = std.test.TempDir.with_prefix("hemd-prscope")?
         defer t.close_quiet()
         ui.git_dir = t.path()
         let _ = on_key(mut ui, 'd', 0u8, terminal.KEY_PRESS)
@@ -1712,7 +1712,7 @@ test "ask_install prompts for a configured missing grammar and skip remembers th
                 file_types: ["mini".clone()],
             }],
         }
-        maybe_ask_grammar_with_root(mut ui, "/no/such/bldiff-cache".clone())
+        maybe_ask_grammar_with_root(mut ui, "/no/such/hemd-cache".clone())
         assert ui.picker is .Some(_)
         if ui.picker is .Some(p) {
             assert p.kind is PickKind.GrammarInstall
@@ -1723,14 +1723,14 @@ test "ask_install prompts for a configured missing grammar and skip remembers th
         assert ui.picker is .None
         assert ui.grammar_prompts.contains("mini".clone())
         assert ui.status.contains("skipped grammar")
-        maybe_ask_grammar_with_root(mut ui, "/no/such/bldiff-cache".clone())
+        maybe_ask_grammar_with_root(mut ui, "/no/such/hemd-cache".clone())
         assert ui.picker is .None
     }
 }
 
 test "ask_install yes queues grammar install with progress and sync run installs it" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-install-cmd")?
+        let t = std.test.TempDir.with_prefix("hemd-install-cmd")?
         defer t.close_quiet()
         let repo = std.path.join(t.path(), "repo")
         try { std.sys.Fs.make_dir_all(repo.clone())? } catch { _ => assert false }
@@ -1757,7 +1757,7 @@ test "ask_install yes queues grammar install with progress and sync run installs
                 file_types: ["mini".clone()],
             }],
         }
-        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("HEMD_GRAMMAR_DIR", cache.clone())])?
         provide { std.sys.Env.Fixed(move env_map) } {
             maybe_ask_grammar_with_root(mut ui, cache.clone())
             assert ui.picker is .Some(_)
@@ -1777,7 +1777,7 @@ test "ask_install yes queues grammar install with progress and sync run installs
 
 test "deferred startup auto grammar queues a progress job and suppresses ask prompt until done" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-auto-startup")?
+        let t = std.test.TempDir.with_prefix("hemd-auto-startup")?
         defer t.close_quiet()
         let repo = std.path.join(t.path(), "repo")
         try { std.sys.Fs.make_dir_all(repo.clone())? } catch { _ => assert false }
@@ -1799,7 +1799,7 @@ test "deferred startup auto grammar queues a progress job and suppresses ask pro
                 file_types: ["mini".clone()],
             }],
         }
-        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("HEMD_GRAMMAR_DIR", cache.clone())])?
         provide { std.sys.Env.Fixed(move env_map) } {
             let git_dir = std.path.join(repo.clone(), ".git")
             let ui = open(repo, git_dir, Scope.default(), default_palette(), grammar, true)
@@ -1817,7 +1817,7 @@ test "deferred startup auto grammar queues a progress job and suppresses ask pro
 
 test "tui captures semantic anchor and refreshes it on reload" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-anchor-app")?
+        let t = std.test.TempDir.with_prefix("hemd-anchor-app")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -2087,7 +2087,7 @@ test "composer box and caret stay visible when anchored at the viewport bottom" 
 
 test "resolve thread command queues forge jobs and updates local resolved state" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-resolve-thread")?
+        let t = std.test.TempDir.with_prefix("hemd-resolve-thread")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -2178,7 +2178,7 @@ test "edit picker chooses among multiple own comments in a PR discussion" {
 
 test "PR scene, scope sessions, and drafted comments survive a TUI restart" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-restore-pr")?
+        let t = std.test.TempDir.with_prefix("hemd-restore-pr")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -2273,7 +2273,7 @@ test "upward range selection opens the composer at the bottom of the range" {
 
 test "forge indicator, switch forge command, and background job feedback" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-forge-switch")?
+        let t = std.test.TempDir.with_prefix("hemd-forge-switch")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -2344,18 +2344,18 @@ test "forge indicator, switch forge command, and background job feedback" {
         } else { assert false }
 
         ui.forge_busy = "Submitting review to glab".clone()
-        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, true, "bldiff: submitted submission #2 to glab (1 comment(s))\n", "bldiff: warning: kept local\n")
+        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, true, "hemd: submitted submission #2 to glab (1 comment(s))\n", "hemd: warning: kept local\n")
         assert ui.status.contains("submitted submission #2 to glab")
         assert ui.status.contains("warning: kept local")
         ui.forge_busy = "Submitting review to glab".clone()
-        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, false, "", "bldiff: glab mr note draft create failed: nope\n")
+        finish_forge_job(mut ui, ForgeJob { kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment, body: "" }, false, "", "hemd: glab mr note draft create failed: nope\n")
         assert ui.status.contains("submit failed: glab mr note draft create failed: nope")
     }
 }
 
 test "sync completion reconciles state and deleting sealed comment retires pending submission" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-sync-app")?
+        let t = std.test.TempDir.with_prefix("hemd-sync-app")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -2432,7 +2432,7 @@ test "sync completion reconciles state and deleting sealed comment retires pendi
 
 test "periodic sync scheduler gates on PR scope, interval, modals, busy, and manual reset" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-sync-sched")?
+        let t = std.test.TempDir.with_prefix("hemd-sync-sched")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -2524,7 +2524,7 @@ test "periodic sync scheduler gates on PR scope, interval, modals, busy, and man
 
 test "selecting or restoring a PR scope auto-syncs once when a forge is configured" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-autosync")?
+        let t = std.test.TempDir.with_prefix("hemd-autosync")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -2680,7 +2680,7 @@ test "comment families, discussion visibility, and range highlight" {
 
 test "remote root deletion retires its pending submission copy" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-sync-del")?
+        let t = std.test.TempDir.with_prefix("hemd-sync-del")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -2716,7 +2716,7 @@ test "remote root deletion retires its pending submission copy" {
 
 test "sync clears pending label and adopts incoming discussion location" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-sync-merge")?
+        let t = std.test.TempDir.with_prefix("hemd-sync-merge")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -2841,7 +2841,7 @@ test "successful forge submission immediately queues a PR sync" {
             kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment,
             body: "", pr_id: "7".clone(),
         }
-        finish_forge_job(mut ui, send, true, "bldiff: submitted submission #3 to glab (1 comment(s))\n", "")
+        finish_forge_job(mut ui, send, true, "hemd: submitted submission #3 to glab (1 comment(s))\n", "")
         assert ui.status.contains("submitted submission #3 to glab")
         let queued = ui.forge_job ?? { assert false; ForgeJob { kind: ForgeJobKind.Sync, forge: Forge.GitHub, state: ReviewState.Comment, body: "" } }
         assert queued.kind is ForgeJobKind.Sync && queued.forge is Forge.GitLab
@@ -2859,7 +2859,7 @@ test "successful forge submission immediately queues a PR sync" {
             kind: ForgeJobKind.Send, forge: Forge.GitLab, state: ReviewState.Comment,
             body: "", pr_id: "7".clone(),
         }
-        finish_forge_job(mut ui2, failed, false, "", "bldiff: glab failed\n")
+        finish_forge_job(mut ui2, failed, false, "", "hemd: glab failed\n")
         assert ui2.status.contains("submit failed")
         assert ui2.forge_job is .None
     }
@@ -2908,7 +2908,7 @@ test "discussion replies are separated by a bar-only blank row" {
 
 test "submitting a PR reply or edit runs in the background with spinner feedback" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-reply-job")?
+        let t = std.test.TempDir.with_prefix("hemd-reply-job")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -2969,7 +2969,7 @@ test "submitting a PR reply or edit runs in the background with spinner feedback
         assert edit_job.kind is ForgeJobKind.Edit && edit_job.comment_id == "r2"
         assert edit_job.pr_id == "7" && edit_job.body == "edited reply"
         assert forge_busy_status(ui2).contains("Updating PR comment on glab")
-        finish_forge_job(mut ui2, edit_job, false, "", "bldiff: glab note update failed\n")
+        finish_forge_job(mut ui2, edit_job, false, "", "hemd: glab note update failed\n")
         assert ui2.status.contains("edit failed: glab note update failed")
         assert ui2.forge_job is .None && ui2.forge_busy == ""
     }
@@ -3001,10 +3001,10 @@ test "clipboard copy selection handles single lines, ranges, and raw diff text" 
         ui.cursor = 4u64
         assert selection_copy_text(ui) == .Some("old\nnew\nkeep".clone())
 
-        let t = std.test.TempDir.with_prefix("bldiff-copy-cmd")?
+        let t = std.test.TempDir.with_prefix("hemd-copy-cmd")?
         defer t.close_quiet()
         let out: str = std.path.join(t.path(), "clip.txt")
-        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "tee ${out}")])?
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("HEMD_CLIPBOARD", "tee ${out}")])?
         provide { std.sys.Env.Fixed(move env_map) } {
             let _ = on_key(mut ui, 'y', 0u8, terminal.KEY_PRESS)
         }
@@ -3013,7 +3013,7 @@ test "clipboard copy selection handles single lines, ranges, and raw diff text" 
         assert ui.visual is .None
         assert ui.status.contains("copied 3 lines to clipboard")
 
-        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_CLIPBOARD", "tee ${out}")])?
+        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("HEMD_CLIPBOARD", "tee ${out}")])?
         ui.cursor = 3u64
         provide { std.sys.Env.Fixed(move env_map2) } {
             let _ = on_key(mut ui, 'y', 0u8, terminal.KEY_PRESS)
@@ -3026,7 +3026,7 @@ test "clipboard copy selection handles single lines, ranges, and raw diff text" 
 
 test "TUI clear-all command confirms, wipes state, and resets view/forge" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-clear-all")?
+        let t = std.test.TempDir.with_prefix("hemd-clear-all")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3075,7 +3075,7 @@ test "TUI clear-all command confirms, wipes state, and resets view/forge" {
         assert state_root_exists(git_dir.clone())
         assert load_forge_choice(git_dir.clone()) is .Some(_)
 
-        // Confirming clears .git/bldiff and resets the in-memory TUI state (including a submit plan).
+        // Confirming clears .git/hemd and resets the in-memory TUI state (including a submit plan).
         ui.submit_plan = .Some(SubmitPlan {
             forge: Forge.GitHub, state: ReviewState.Comment,
             sub: Submission { id: 9u64, branch: "main".clone(), base: "".clone(), head: "".clone(), head_short: "".clone(), comments: [] },
@@ -3100,17 +3100,17 @@ test "TUI clear-all command confirms, wipes state, and resets view/forge" {
         assert ui.pull is .None && ui.submit_plan is .None
         assert ui.forge_job is .None && ui.forge_busy == ""
         assert ui.state_epoch == old_epoch + 1u64
-        assert ui.status.contains("cleared all bldiff state")
+        assert ui.status.contains("cleared all hemd state")
         // A late result from a queued job in the old state generation is ignored.
         finish_forge_job(mut ui, stale_job, true, std.json.encode(SyncPayload { threads: [] }), "")
-        assert ui.status.contains("cleared all bldiff state")
+        assert ui.status.contains("cleared all hemd state")
         assert ui.forge_busy == ""
     }
 }
 
 test "external clear-all is detected and resets the running TUI" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-ext-clear")?
+        let t = std.test.TempDir.with_prefix("hemd-ext-clear")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3134,7 +3134,7 @@ test "external clear-all is detected and resets the running TUI" {
         assert ui.state_present && ui.state.comments.len() == 1u64 && ui.forge_name == "gh"
         assert !check_external_clear(mut ui)
 
-        // External `bldiff clear`.
+        // External `hemd clear`.
         let _ = clear_all_state(git_dir.clone())
         assert check_external_clear(mut ui)
         assert !state_root_exists(git_dir.clone())
@@ -3178,7 +3178,7 @@ test "visual ranges cannot cross hunk headers or fold markers" {
 
 test "hunk expand/collapse/expand-all commands and fold-skipping navigation" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-hunk-ui")?
+        let t = std.test.TempDir.with_prefix("hemd-hunk-ui")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3350,7 +3350,7 @@ test "expand/collapse/expand-all are refused during an active visual range" {
 
 test "collapse moves the cursor to the owning hunk header when context folds away" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-collapse-cursor")?
+        let t = std.test.TempDir.with_prefix("hemd-collapse-cursor")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3421,7 +3421,7 @@ test "search never matches fold markers" {
 
 test "reload normalizes the cursor off a fold marker" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-reload-fold")?
+        let t = std.test.TempDir.with_prefix("hemd-reload-fold")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3460,7 +3460,7 @@ test "reload normalizes the cursor off a fold marker" {
 
 test "reloading with a stale selected comment never strands the cursor on a fold" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-stale-reload")?
+        let t = std.test.TempDir.with_prefix("hemd-stale-reload")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3557,7 +3557,7 @@ test "stale comment selection and edit/cancel never strand the cursor on a fold"
 
 test "folded-line comment stays anchored through collapse and re-expansion" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-fold-comment")?
+        let t = std.test.TempDir.with_prefix("hemd-fold-comment")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3669,7 +3669,7 @@ test "build_lines hides fold markers by default and shows them when configured" 
 
 test "hunk expansion state persists across reloads and resets on content or scope change" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-expand-reload")?
+        let t = std.test.TempDir.with_prefix("hemd-expand-reload")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3753,7 +3753,7 @@ test "hunk expansion state persists across reloads and resets on content or scop
 
 test "expand-all expansion persists while newly added hunks start collapsed" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-expand-all-reload")?
+        let t = std.test.TempDir.with_prefix("hemd-expand-all-reload")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -3922,7 +3922,7 @@ test "review-progress keys mark hunks and files, advance, and toggle sidebar" {
             files: a.files, rows: [], contexts: a.contexts,
         }
         rebuild_review_rows(mut rv)
-        let state_dir = std.test.TempDir.with_prefix("bldiff-progress")?
+        let state_dir = std.test.TempDir.with_prefix("hemd-progress")?
         defer state_dir.close_quiet()
         let ui = make_test_ui(".", state_dir.path(), rv, default_state(), [])
         assert ui.sidebar_open
@@ -4066,7 +4066,7 @@ test "paint shows staged sidebar badges, escapes paths, and hides sidebar on tog
 
 test "hunk review marks persist across reloads with expansion and reset on edit or scope" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-review-reload")?
+        let t = std.test.TempDir.with_prefix("hemd-review-reload")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4244,7 +4244,7 @@ test "sidebar tree groups directories, puts review state below names, and colors
 
 test "auto-refresh reloads on a new untracked file in uncommitted scope" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-autorefresh")?
+        let t = std.test.TempDir.with_prefix("hemd-autorefresh")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4265,7 +4265,7 @@ test "auto-refresh reloads on a new untracked file in uncommitted scope" {
 
 test "auto-refresh defers while a modal is open and reloads once allowed" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-autorefresh-defer")?
+        let t = std.test.TempDir.with_prefix("hemd-autorefresh-defer")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4292,7 +4292,7 @@ test "auto-refresh defers while a modal is open and reloads once allowed" {
 
 test "PR scope selection queues a list job and finish opens the picker or reports" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-prlist")?
+        let t = std.test.TempDir.with_prefix("hemd-prlist")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4334,7 +4334,7 @@ test "PR scope selection queues a list job and finish opens the picker or report
 
 test "manual sync without a selected PR resolves current PR and queues a sync" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-resolvepr")?
+        let t = std.test.TempDir.with_prefix("hemd-resolvepr")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4373,7 +4373,7 @@ test "manual sync without a selected PR resolves current PR and queues a sync" {
 
 test "own synced comment deletion queues a Delete job and removes it on success" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-delete-sync")?
+        let t = std.test.TempDir.with_prefix("hemd-delete-sync")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4478,7 +4478,7 @@ test "Space toggles file and hunk collapse with arrows and refuses visual range"
 
 test "collapsed state clears on scope switch" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-collapse-clear")?
+        let t = std.test.TempDir.with_prefix("hemd-collapse-clear")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4500,7 +4500,7 @@ test "collapsed state clears on scope switch" {
 
 test "resolve-PR finish ignores a changed scope/session or a PR selected meanwhile" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-resolvepr-scope")?
+        let t = std.test.TempDir.with_prefix("hemd-resolvepr-scope")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4535,7 +4535,7 @@ test "resolve-PR finish ignores a changed scope/session or a PR selected meanwhi
 
 test "delete of a reused local id leaves the new draft untouched" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-delete-reuse")?
+        let t = std.test.TempDir.with_prefix("hemd-delete-reuse")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4580,7 +4580,7 @@ test "delete of a reused local id leaves the new draft untouched" {
 
 test "PR list finish defers the picker while a modal is open and opens when allowed" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-prlist-defer")?
+        let t = std.test.TempDir.with_prefix("hemd-prlist-defer")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4611,7 +4611,7 @@ test "PR list finish defers the picker while a modal is open and opens when allo
 
 test "stale PR list finish is cancelled when the scope or session changed" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-prlist-stale")?
+        let t = std.test.TempDir.with_prefix("hemd-prlist-stale")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4638,7 +4638,7 @@ test "stale PR list finish is cancelled when the scope or session changed" {
 
 test "a new PR list clears pending picker state and stale choices" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-prlist-requeue")?
+        let t = std.test.TempDir.with_prefix("hemd-prlist-requeue")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4665,7 +4665,7 @@ test "a new PR list clears pending picker state and stale choices" {
 
 test "deferred PR picker stays blocked by a pending chord or clear-confirm" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-prlist-block")?
+        let t = std.test.TempDir.with_prefix("hemd-prlist-block")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4711,7 +4711,7 @@ test "deferred PR picker stays blocked by a pending chord or clear-confirm" {
 
 test "forge_busy blocks the deferred PR picker" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-prlist-busy")?
+        let t = std.test.TempDir.with_prefix("hemd-prlist-busy")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4758,7 +4758,7 @@ test "u/U skip hunks hidden inside a collapsed file" {
 
 test "collapse state prunes vanished hunk keys on reload" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-collapse-prune")?
+        let t = std.test.TempDir.with_prefix("hemd-collapse-prune")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4809,7 +4809,7 @@ test "collapse state prunes vanished hunk keys on reload" {
 
 test "auto-refresh defers while a pending chord or clear-confirm is active" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-autorefresh-pending")?
+        let t = std.test.TempDir.with_prefix("hemd-autorefresh-pending")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4842,7 +4842,7 @@ test "auto-refresh defers while a pending chord or clear-confirm is active" {
 
 test "commit scopes ignore worktree drift; uncommitted still auto-refreshes" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-lastcommit-drift")?
+        let t = std.test.TempDir.with_prefix("hemd-lastcommit-drift")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4874,7 +4874,7 @@ test "commit scopes ignore worktree drift; uncommitted still auto-refreshes" {
 
 test "commit and branch scopes auto-refresh when watched refs move" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-ref-drift")?
+        let t = std.test.TempDir.with_prefix("hemd-ref-drift")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -4921,7 +4921,7 @@ test "commit and branch scopes auto-refresh when watched refs move" {
 
 test "sync completion defers under an open modal and applies once closed" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-sync-defer")?
+        let t = std.test.TempDir.with_prefix("hemd-sync-defer")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -4989,7 +4989,7 @@ test "sync completion defers under an open modal and applies once closed" {
 
 test "focusable sidebar navigates, folds directories, jumps, and marks files/folders" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-sidebar-focus")?
+        let t = std.test.TempDir.with_prefix("hemd-sidebar-focus")?
         defer t.close_quiet()
         let root: str = t.path()
         let git_dir: str = std.path.join(root.clone(), ".git")
@@ -5095,7 +5095,7 @@ test "focusable sidebar navigates, folds directories, jumps, and marks files/fol
 
 test "startup arms the status throttle without an immediate status walk" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-status-arm")?
+        let t = std.test.TempDir.with_prefix("hemd-status-arm")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])
@@ -5201,7 +5201,7 @@ test "expand/collapse/expand-all context refuse a collapsed hunk" {
 
 test "a failed auto-reload clears the dirty badge and does not retry" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-autorefresh-fail")?
+        let t = std.test.TempDir.with_prefix("hemd-autorefresh-fail")?
         defer t.close_quiet()
         let root: str = t.path()
         // root is not a git repo, so the reload fails while the file signature still drifts.
@@ -5224,7 +5224,7 @@ test "a failed auto-reload clears the dirty badge and does not retry" {
 
 test "staged scope gates drift on the index, not the worktree" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-staged-gate")?
+        let t = std.test.TempDir.with_prefix("hemd-staged-gate")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git_ok(root, ["init", "-q", "-b", "main"])

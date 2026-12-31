@@ -1,5 +1,5 @@
 /// Built-in color themes. User themes live in `<global config dir>/themes/<name>.toml`.
-namespace bldiff
+namespace hemd
 
 pub struct ThemeChoice {
     pub name: str

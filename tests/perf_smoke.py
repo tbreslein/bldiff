@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Practical local performance smoke benchmark for bldiff.
+"""Practical local performance smoke benchmark for hemd.
 
-Build first (`blood build -o bldiff`), then run:
-  python3 tests/perf_smoke.py [--bldiff PATH] [--files N] [--lines N]
+Build first (`blood build -o hemd`), then run:
+  python3 tests/perf_smoke.py [--hemd PATH] [--files N] [--lines N]
 
 Measures launch-to-first-paint, auto-reload latency after a worktree edit,
 and Space collapse/expand round-trip in a real tmux terminal. Pure-function
@@ -43,20 +43,20 @@ def wait_for(session: str, needle: str, timeout: float) -> float:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bldiff", default=str(Path(__file__).resolve().parent.parent / "bldiff"))
+    ap.add_argument("--hemd", default=str(Path(__file__).resolve().parent.parent / "hemd"))
     ap.add_argument("--files", type=int, default=12)
     ap.add_argument("--lines", type=int, default=300)
     ap.add_argument("--reloads", type=int, default=3)
     args = ap.parse_args()
-    bldiff = Path(args.bldiff).resolve()
-    if not bldiff.is_file():
-        print(f"bldiff binary not found: {bldiff} (run `blood build -o bldiff` first)")
+    hemd = Path(args.hemd).resolve()
+    if not hemd.is_file():
+        print(f"hemd binary not found: {hemd} (run `blood build -o hemd` first)")
         return 2
     if shutil.which("tmux") is None:
         print("SKIP: tmux not available for performance smoke")
         return 0
 
-    with tempfile.TemporaryDirectory(prefix="bldiff-perf-") as td:
+    with tempfile.TemporaryDirectory(prefix="hemd-perf-") as td:
         root = Path(td) / "repo"
         root.mkdir()
         subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
@@ -73,8 +73,8 @@ def main() -> int:
         for f in range(args.files):
             (root / f"file{f}.txt").write_text("".join(new_lines))
 
-        session = f"bldiff-perf-{os.getpid()}"
-        tmux("new-session", "-d", "-s", session, "-x", "120", "-y", "40", "-c", str(root), f"'{bldiff}'")
+        session = f"hemd-perf-{os.getpid()}"
+        tmux("new-session", "-d", "-s", session, "-x", "120", "-y", "40", "-c", str(root), f"'{hemd}'")
         try:
             startup = wait_for(session, "modified  file0.txt", 10.0)
             reloads: list[float] = []

@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn grammar_test_lines(text: str) -> Vec<str> {
     let b: [u8] = std.bytes.of_str(text)
@@ -44,7 +44,7 @@ test "grammar names, symbols, manifest parsing, and content-regex filtering" {
         assert entries[0].name == "mini"
         assert entries[0].file_types == ["mini".clone()]
 
-        let t = std.test.TempDir.with_prefix("bldiff-manifest")?
+        let t = std.test.TempDir.with_prefix("hemd-manifest")?
         defer t.close_quiet()
         let text = "{\"grammars\":[{\"name\":\"flow\",\"file-types\":[\"js\"],\"content-regex\":\"@flow\"},{\"name\":\"mini\",\"path\":\".\",\"file-types\":[\"mini\"]}]}"
         let wrote = try { std.sys.write_text(std.path.join(t.path(), "tree-sitter.json"), text)?; true } catch { _ => false }
@@ -130,7 +130,7 @@ test "syntax highlight extraction maps leaf node kinds to line spans" {
 
 test "grammar install compiles fixture plugin, parses nodes, enriches review, and removes" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar")?
         defer t.close_quiet()
         let cache = std.path.join(t.path(), "grammars")
         let outcome = grammar_install_dir("tests/fixtures/mini-grammar", cache.clone(), "fixture")
@@ -246,7 +246,7 @@ priv fn grammar_copy_text(from: str, to: str) needs { std.sys.Fs } {
 
 test "C++ scanner grammar compiles and scanner participates in parsing" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-cpp")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-cpp")?
         defer t.close_quiet()
         let cache = std.path.join(t.path(), "cache")
         let outcome = grammar_install_dir("tests/fixtures/mini-cpp-grammar", cache.clone(), "fixture-cpp")
@@ -280,7 +280,7 @@ test "C++ scanner grammar compiles and scanner participates in parsing" {
 
 test "prebuilt grammar registry and config prebuilt downloads verify sha256 and update" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-prebuilt")?
+        let t = std.test.TempDir.with_prefix("hemd-prebuilt")?
         defer t.close_quiet()
         let base = t.path()
         let build_cache = std.path.join(base.clone(), "build")
@@ -328,7 +328,7 @@ test "prebuilt grammar registry and config prebuilt downloads verify sha256 and 
 
 test "configured grammar source/path, auto_install, tool overrides, and prompt selection" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-cfg")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-cfg")?
         defer t.close_quiet()
         let repo = std.path.join(t.path(), "repo")
         let src_root = std.path.join(repo, "grammars/mini/src")
@@ -412,7 +412,7 @@ priv fn grammar_test_git(dir: str, args: Vec<str>) needs { std.sys.Process, std.
 
 test "load_review_with respects the treesitter enabled flag" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-toggle")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-toggle")?
         defer t.close_quiet()
         let cache = std.path.join(t.path(), "cache")
         let installed = grammar_install_dir("tests/fixtures/mini-grammar", cache.clone(), "fixture")
@@ -426,13 +426,13 @@ test "load_review_with respects the treesitter enabled flag" {
         grammar_test_git(root.clone(), ["add", "-A"])
         grammar_test_git(root.clone(), ["commit", "-qm", "init"])
         try { std.sys.write_text(std.path.join(root.clone(), "a.mini"), "fn add {\n  y;\n}\n")? } catch { _ => assert false }
-        let env_map = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache.clone())])?
+        let env_map = std.sys.EnvMap.from_in(.Exact, [("HEMD_GRAMMAR_DIR", cache.clone())])?
         let on: Review = provide { std.sys.Env.Fixed(move env_map) } {
             load_review_with(root.clone(), Scope.default(), true)?
         }
         assert on.contexts.len() == 1u64 && on.contexts[0].new_defs.len() == 1u64
         assert on.contexts[0].new_defs[0].name == "add"
-        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("BLDIFF_GRAMMAR_DIR", cache)])?
+        let env_map2 = std.sys.EnvMap.from_in(.Exact, [("HEMD_GRAMMAR_DIR", cache)])?
         let off: Review = provide { std.sys.Env.Fixed(move env_map2) } {
             load_review_with(root.clone(), Scope.default(), false)?
         }
@@ -442,7 +442,7 @@ test "load_review_with respects the treesitter enabled flag" {
 
 test "grammar update rebuilds installed grammars and reports errors" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-update")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-update")?
         defer t.close_quiet()
         let cache = std.path.join(t.path(), "cache")
         let source_cfg = GrammarSourceConfig {
@@ -498,7 +498,7 @@ test "grammar update rebuilds installed grammars and reports errors" {
 
 test "source-only grammar auto-generates in a temp copy via tree-sitter CLI" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-gen")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-gen")?
         defer t.close_quiet()
         let base = t.path()
         grammar_copy_text("tests/fixtures/mini-grammar/src/parser.c", std.path.join(base.clone(), "fixture-parser.c"))
@@ -550,7 +550,7 @@ test "source-only grammar auto-generates in a temp copy via tree-sitter CLI" {
 
 test "configured alias names update and remove the installed manifest grammar" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-alias")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-alias")?
         defer t.close_quiet()
         let cache = std.path.join(t.path(), "cache")
         let settings = GrammarSettings {
@@ -586,7 +586,7 @@ test "configured alias names update and remove the installed manifest grammar" {
 
 test "grammar remove clears all installed siblings sharing a configured alias" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-remove-siblings")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-remove-siblings")?
         defer t.close_quiet()
         let cache = t.path()
         for name in ["typescript", "tsx"] {
@@ -612,7 +612,7 @@ test "grammar remove clears all installed siblings sharing a configured alias" {
 
 test "grammar install reports missing sources and compile failures gracefully" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-grammar-bad")?
+        let t = std.test.TempDir.with_prefix("hemd-grammar-bad")?
         defer t.close_quiet()
         let cache = std.path.join(t.path(), "grammars")
         let missing = grammar_install_dir(std.path.join(t.path(), "nope"), cache.clone(), "nope")
@@ -637,7 +637,7 @@ test "grammar install reports missing sources and compile failures gracefully" {
         assert !bad_outcome.ok && bad_outcome.error.contains("compiling grammar 'broken' failed")
 
         // A missing command is distinguishable from a compile failure.
-        assert !command_available("bldiff-no-such-tool".clone())
+        assert !command_available("hemd-no-such-tool".clone())
         let unknown = grammar_install_named("nope".clone(), cache.clone())
         assert !unknown.ok && unknown.error.contains("unknown grammar")
     }

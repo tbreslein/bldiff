@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn draft() -> Comment {
     Comment {
@@ -22,7 +22,7 @@ test "branch_key escapes slashes and keeps plain names" {
 
 test "state and submissions roundtrip, send seals drafts once" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-    let t = std.test.TempDir.with_prefix("bldiff-store")?
+    let t = std.test.TempDir.with_prefix("hemd-store")?
     defer t.close_quiet()
     let git_dir = t.path()
     let state = StateData { next_id: 2u64, comments: [draft()] }
@@ -58,7 +58,7 @@ test "state and submissions roundtrip, send seals drafts once" {
 
 test "seal_drafts skips stale ids and leaves them unsealed" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-store-stale")?
+        let t = std.test.TempDir.with_prefix("hemd-store-stale")?
         defer t.close_quiet()
         let git_dir = t.path()
         let live = draft()
@@ -90,7 +90,7 @@ test "id_text pads small ids and leaves large ids intact" {
 
 test "scope session states are separate and saved views roundtrip" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-sessions")?
+        let t = std.test.TempDir.with_prefix("hemd-sessions")?
         defer t.close_quiet()
         let git_dir = t.path()
         save_state(git_dir, "main", StateData { next_id: 2u64, comments: [draft()] })?
@@ -125,9 +125,9 @@ test "scope session states are separate and saved views roundtrip" {
     }
 }
 
-test "clear_all_state removes the whole bldiff tree" {
+test "clear_all_state removes the whole hemd tree" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-clear-all")?
+        let t = std.test.TempDir.with_prefix("hemd-clear-all")?
         defer t.close_quiet()
         let git_dir = t.path()
         save_state(git_dir, "main", StateData { next_id: 2u64, comments: [draft()] })?
@@ -145,7 +145,7 @@ test "clear_all_state removes the whole bldiff tree" {
 
 test "pending submission retirement and session filtering" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-retire")?
+        let t = std.test.TempDir.with_prefix("hemd-retire")?
         defer t.close_quiet()
         let git_dir = t.path()
         // Sealed comments remember submission + session; another session stays separate.
@@ -191,7 +191,7 @@ test "pending submission retirement and session filtering" {
 
 test "review progress persists per branch/session and corrupt files fall back empty" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-progress")?
+        let t = std.test.TempDir.with_prefix("hemd-progress")?
         defer t.close_quiet()
         let git_dir: str = t.path()
         let pr_session = "pr:7:feat:main"

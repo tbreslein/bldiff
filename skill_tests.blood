@@ -1,17 +1,17 @@
-namespace bldiff
+namespace hemd
 
-test "bldiff skill text teaches the review loop and CLI verbs" {
+test "hemd skill text teaches the review loop and CLI verbs" {
     let s: str = skill_text()
-    assert std.text.starts_with(s, "# bldiff review skill")
-    assert s.contains("bldiff wait")
-    assert s.contains("bldiff wait --json")
-    assert s.contains("bldiff show")
-    assert s.contains("bldiff next")
-    assert s.contains("bldiff scope [--json]")
+    assert std.text.starts_with(s, "# hemd review skill")
+    assert s.contains("hemd wait")
+    assert s.contains("hemd wait --json")
+    assert s.contains("hemd show")
+    assert s.contains("hemd next")
+    assert s.contains("hemd scope [--json]")
     assert s.contains("pull_source")
-    assert s.contains("bldiff submit")
+    assert s.contains("hemd submit")
     assert s.contains("[todo]")
     assert s.contains("[question]")
     assert s.contains("quoted lines")
-    assert s.ends_with("bldiff wait`.\n")
+    assert s.ends_with("hemd wait`.\n")
 }

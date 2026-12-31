@@ -1,46 +1,46 @@
-/// bldiff CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `scope`, `wait`, `skill`.
-namespace bldiff
+/// hemd CLI: the TUI (no arguments) and the agent-facing verbs `show`, `next`, `scope`, `wait`, `skill`.
+namespace hemd
 
-pub const VERSION: str = "1.3.0"
+pub const VERSION: str = "1.4.0"
 
 fn usage() -> str {
-    let s = "bldiff ${VERSION} — Blood Line Diff\n"
+    let s = "hemd ${VERSION} — Hunk Evaluation & Markup of Diffs\n"
     s.push("\n")
     s.push("usage:\n")
-    s.push("  bldiff [--config FILE] review uncommitted changes in the TUI\n")
-    s.push("  bldiff show <path[:line]>   move the running TUI to a file or line\n")
-    s.push("  bldiff next            move the running TUI to the next changed file\n")
-    s.push("  bldiff scope [--json]  print the active review scope (falls back to the saved view)\n")
-    s.push("  bldiff wait [--json]   print the next sealed submission (blocks until one exists)\n")
-    s.push("  bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge\n")
-    s.push("  bldiff clear           remove all local bldiff state (.git/bldiff)\n")
-    s.push("  bldiff skill           print the agent skill in markdown\n")
-    s.push("  bldiff grammar install <name|dir>  fetch/compile/download a tree-sitter grammar plugin\n")
-    s.push("  bldiff grammar update [name...]  rebuild installed grammar plugins\n")
-    s.push("  bldiff grammar list    list installed grammar plugins\n")
-    s.push("  bldiff grammar remove <name>  remove an installed grammar plugin\n")
-    s.push("  bldiff grammar doctor  check compiler/git/cache and installed grammars\n")
-    s.push("  bldiff --help | --version\n")
+    s.push("  hemd [--config FILE] review uncommitted changes in the TUI\n")
+    s.push("  hemd show <path[:line]>   move the running TUI to a file or line\n")
+    s.push("  hemd next            move the running TUI to the next changed file\n")
+    s.push("  hemd scope [--json]  print the active review scope (falls back to the saved view)\n")
+    s.push("  hemd wait [--json]   print the next sealed submission (blocks until one exists)\n")
+    s.push("  hemd submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge\n")
+    s.push("  hemd clear           remove all local hemd state (.git/hemd)\n")
+    s.push("  hemd skill           print the agent skill in markdown\n")
+    s.push("  hemd grammar install <name|dir>  fetch/compile/download a tree-sitter grammar plugin\n")
+    s.push("  hemd grammar update [name...]  rebuild installed grammar plugins\n")
+    s.push("  hemd grammar list    list installed grammar plugins\n")
+    s.push("  hemd grammar remove <name>  remove an installed grammar plugin\n")
+    s.push("  hemd grammar doctor  check compiler/git/cache and installed grammars\n")
+    s.push("  hemd --help | --version\n")
     s
 }
 
 fn grammar_usage() -> str {
-    let s = "bldiff grammar — optional tree-sitter grammar plugins for semantic anchors\n"
+    let s = "hemd grammar — optional tree-sitter grammar plugins for semantic anchors\n"
     s.push("\n")
     s.push("usage:\n")
-    s.push("  bldiff grammar install <name|dir>  build a local grammar dir, fetch a known grammar, or download prebuilt\n")
+    s.push("  hemd grammar install <name|dir>  build a local grammar dir, fetch a known grammar, or download prebuilt\n")
     s.push("                                     known: ${known_grammar_names()}\n")
-    s.push("  bldiff grammar update [name...]    rebuild installed grammars from config/builtin/recorded source\n")
-    s.push("  bldiff grammar list                list installed grammars\n")
-    s.push("  bldiff grammar remove <name>       remove an installed grammar\n")
-    s.push("  bldiff grammar doctor              check compiler, git, cache, and plugins\n")
+    s.push("  hemd grammar update [name...]    rebuild installed grammars from config/builtin/recorded source\n")
+    s.push("  hemd grammar list                list installed grammars\n")
+    s.push("  hemd grammar remove <name>       remove an installed grammar\n")
+    s.push("  hemd grammar doctor              check compiler, git, cache, and plugins\n")
     s.push("\n")
-    s.push("Installed grammars live in $$BLDIFF_GRAMMAR_DIR, $$XDG_DATA_HOME/bldiff/grammars,\n")
-    s.push("or ~/.local/share/bldiff/grammars. Config: [treesitter] enabled, auto_install,\n")
+    s.push("Installed grammars live in $$HEMD_GRAMMAR_DIR, $$XDG_DATA_HOME/hemd/grammars,\n")
+    s.push("or ~/.local/share/hemd/grammars. Config: [treesitter] enabled, auto_install,\n")
     s.push("auto_update ([] off / \"all_installed\" / list), ask_install, git, tree_sitter, cc, cxx,\n")
     s.push("prebuilt_registry (JSON manifest path/URL);\n")
     s.push("[grammars.<name>] source, path, ref, types, prebuilt (URL/path), sha256.\n")
-    s.push("Missing grammars/tools never break the TUI: bldiff falls back to its built-in\n")
+    s.push("Missing grammars/tools never break the TUI: hemd falls back to its built-in\n")
     s.push("structural scanner and quote anchors.\n")
     s
 }
@@ -60,7 +60,7 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
         .Some(path) => match load_config_at(path.clone()) {
             .Some(c) => c.grammar,
             .None => {
-                eprint("bldiff: cannot read config '${path}'")
+                eprint("hemd: cannot read config '${path}'")
                 return 2
             },
         },
@@ -86,12 +86,12 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
         for i in 1..args.len() { names.push(args[i].clone()) }
         let root = grammar_cache_root()
         let .Some(cache_root) = root else {
-            eprint("bldiff: no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
+            eprint("hemd: no grammar cache directory (set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
             return 2
         }
         let outcome = grammar_update(settings.clone(), cache_root, names)
         for line in outcome.updated { write_out("${line}\n") }
-        for e in outcome.errors { eprint("bldiff: ${e}") }
+        for e in outcome.errors { eprint("hemd: ${e}") }
         if outcome.ok { return 0 } else { return 1 }
     }
     if sub == "list" {
@@ -117,19 +117,19 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
     if sub == "install" {
         let arg: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
         if arg.len() == 0u64 {
-            eprint("bldiff: grammar install needs a grammar name or local directory")
+            eprint("hemd: grammar install needs a grammar name or local directory")
             return 2
         }
         let root = grammar_cache_root()
         let .Some(cache_root) = root else {
-            eprint("bldiff: no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
+            eprint("hemd: no grammar cache directory (set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
             return 2
         }
         let outcome = grammar_install_with(arg, cache_root.clone(), settings.clone())
         if !outcome.ok {
-            eprint("bldiff: ${outcome.error}")
+            eprint("hemd: ${outcome.error}")
             if outcome.installed.len() > 0u64 {
-                eprint("bldiff: installed before failure: ${std.text.join(outcome.installed, ", ")}")
+                eprint("hemd: installed before failure: ${std.text.join(outcome.installed, ", ")}")
             }
             return 1
         }
@@ -139,17 +139,17 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
     if sub == "remove" {
         let name: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
         if name.len() == 0u64 {
-            eprint("bldiff: grammar remove needs a grammar name")
+            eprint("hemd: grammar remove needs a grammar name")
             return 2
         }
         let root = grammar_cache_root()
         let .Some(cache_root) = root else {
-            eprint("bldiff: no grammar cache directory")
+            eprint("hemd: no grammar cache directory")
             return 2
         }
         let (ok, msg) = grammar_remove(cache_root, name)
         if !ok {
-            eprint("bldiff: ${msg}")
+            eprint("hemd: ${msg}")
             return 1
         }
         write_out("${msg}\n")
@@ -158,7 +158,7 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
     if sub == "doctor" {
         match grammar_cache_root() {
             .Some(root) => write_out("cache: ${root}\n"),
-            .None => write_out("cache: (unset — set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)\n"),
+            .None => write_out("cache: (unset — set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)\n"),
         }
         let tools = settings.tools()
         let cc: str = grammar_cc_cmd(tools.clone())
@@ -204,7 +204,7 @@ fn run_grammar(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys
         }
         return 0
     }
-    eprint("bldiff: unknown grammar command '${sub}' (try 'bldiff grammar --help')")
+    eprint("hemd: unknown grammar command '${sub}' (try 'hemd grammar --help')")
     2
 }
 
@@ -366,7 +366,7 @@ fn run_scope(root: str, git_dir: str, args: Vec<str>) -> u8 needs { std.sys.Stdi
             json = true
             i += 1u64
         } else {
-            eprint("bldiff: scope accepts only --json")
+            eprint("hemd: scope accepts only --json")
             return 2
         }
     }
@@ -397,12 +397,12 @@ fn run_wait(git_dir: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock
             .Some(sub) => {
                 let text: str = if json { std.json.encode(sub) } else { render_markdown(sub.clone()) }
                 if !write_out_checked(text) || (json && !write_out_checked("\n")) {
-                    eprint("bldiff: could not write submission #${sub.id} to stdout")
+                    eprint("hemd: could not write submission #${sub.id} to stdout")
                     return 1
                 }
                 let advanced: bool = try { write_cursor(git_dir, "agent", sub.id)?; true } catch { _ => false }
                 if !advanced {
-                    eprint("bldiff: could not advance the agent wait cursor (submission #${sub.id} may be delivered again)")
+                    eprint("hemd: could not advance the agent wait cursor (submission #${sub.id} may be delivered again)")
                     return 1
                 }
                 return 0
@@ -416,12 +416,12 @@ fn run_client(git_dir: str, line: str) -> u8 needs { std.sys.Stdio, std.os.Libc,
     match request(git_dir, line) {
         .Some(reply) => {
             if std.text.starts_with(reply, "ok") { 0 } else {
-                eprint("bldiff: ${reply}")
+                eprint("hemd: ${reply}")
                 1
             }
         },
         .None => {
-            eprint("bldiff: no running TUI for this repository")
+            eprint("hemd: no running TUI for this repository")
             1
         },
     }
@@ -438,19 +438,19 @@ fn run_pr_list(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.P
             "--glab" => { forge_opt = .Some(Forge.GitLab); i += 1u64 },
             "--tangled" => { forge_opt = .Some(Forge.Tangled); i += 1u64 },
             "--filter" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: pr-list --filter needs a value"); return 2 }
+                if i + 1u64 >= args.len() { eprint("hemd: pr-list --filter needs a value"); return 2 }
                 let .Some(f) = parse_pr_filter(args[i + 1u64].clone()) else {
-                    eprint("bldiff: pr-list --filter must be mine, review, or any")
+                    eprint("hemd: pr-list --filter must be mine, review, or any")
                     return 2
                 }
                 filter_opt = .Some(f)
                 i += 2u64
             },
-            _ => { eprint("bldiff: pr-list accepts --gh, --glab, --tangled, and --filter"); return 2 },
+            _ => { eprint("hemd: pr-list accepts --gh, --glab, --tangled, and --filter"); return 2 },
         }
     }
-    let .Some(forge) = forge_opt else { eprint("bldiff: pr-list needs --gh, --glab, or --tangled"); return 2 }
-    let .Some(filter) = filter_opt else { eprint("bldiff: pr-list needs --filter"); return 2 }
+    let .Some(forge) = forge_opt else { eprint("hemd: pr-list needs --gh, --glab, or --tangled"); return 2 }
+    let .Some(filter) = filter_opt else { eprint("hemd: pr-list needs --filter"); return 2 }
     let res = list_pull_requests(forge, root, filter)
     write_out("${std.json.encode(res)}\n")
     0
@@ -465,10 +465,10 @@ fn run_current_pr(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sy
             "--gh" => { forge_opt = .Some(Forge.GitHub); i += 1u64 },
             "--glab" => { forge_opt = .Some(Forge.GitLab); i += 1u64 },
             "--tangled" => { forge_opt = .Some(Forge.Tangled); i += 1u64 },
-            _ => { eprint("bldiff: current-pr accepts --gh, --glab, or --tangled"); return 2 },
+            _ => { eprint("hemd: current-pr accepts --gh, --glab, or --tangled"); return 2 },
         }
     }
-    let .Some(forge) = forge_opt else { eprint("bldiff: current-pr needs --gh, --glab, or --tangled"); return 2 }
+    let .Some(forge) = forge_opt else { eprint("hemd: current-pr needs --gh, --glab, or --tangled"); return 2 }
     let items: Vec<PullRequest> = []
     match current_pull_request(forge, root.clone()) {
         .Some(pr) => items.push(pr),
@@ -490,24 +490,24 @@ fn run_forge_delete(root: str, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.
             "--glab" => { forge_opt = .Some(Forge.GitLab); i += 1u64 },
             "--tangled" => { forge_opt = .Some(Forge.Tangled); i += 1u64 },
             "--pr-id" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: forge-delete --pr-id needs a value"); return 2 }
+                if i + 1u64 >= args.len() { eprint("hemd: forge-delete --pr-id needs a value"); return 2 }
                 pr_id = args[i + 1u64].clone()
                 i += 2u64
             },
             "--comment-id" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: forge-delete --comment-id needs a value"); return 2 }
+                if i + 1u64 >= args.len() { eprint("hemd: forge-delete --comment-id needs a value"); return 2 }
                 comment_id = args[i + 1u64].clone()
                 i += 2u64
             },
-            _ => { eprint("bldiff: forge-delete accepts --gh, --glab, --tangled, --pr-id, and --comment-id"); return 2 },
+            _ => { eprint("hemd: forge-delete accepts --gh, --glab, --tangled, --pr-id, and --comment-id"); return 2 },
         }
     }
-    let .Some(forge) = forge_opt else { eprint("bldiff: forge-delete needs --gh, --glab, or --tangled"); return 2 }
-    if pr_id.len() == 0u64 { eprint("bldiff: forge-delete needs --pr-id"); return 2 }
-    if comment_id.len() == 0u64 { eprint("bldiff: forge-delete needs --comment-id"); return 2 }
+    let .Some(forge) = forge_opt else { eprint("hemd: forge-delete needs --gh, --glab, or --tangled"); return 2 }
+    if pr_id.len() == 0u64 { eprint("hemd: forge-delete needs --pr-id"); return 2 }
+    if comment_id.len() == 0u64 { eprint("hemd: forge-delete needs --comment-id"); return 2 }
     let pr = PullRequest { id: pr_id, title: "".clone(), source: "".clone(), target: "".clone(), author: "".clone() }
     match delete_forge_comment(forge, root, pr, comment_id) {
-        .Some(err) => { eprint("bldiff: ${err}"); return 1 },
+        .Some(err) => { eprint("hemd: ${err}"); return 1 },
         .None => 0,
     }
 }
@@ -517,7 +517,7 @@ fn run_lsp_query_cli(root: str, args: Vec<str>, forced_config: Option<str>) -> u
         .Some(path) => match load_config_at(path.clone()) {
             .Some(c) => c.lsp,
             .None => {
-                eprint("bldiff: cannot read config '${path}'")
+                eprint("hemd: cannot read config '${path}'")
                 return 2
             },
         },
@@ -534,36 +534,36 @@ fn run_lsp_query_cli(root: str, args: Vec<str>, forced_config: Option<str>) -> u
         let a: str = args[i].clone()
         match a.clone() {
             "--path" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --path needs a value"); return 2 }
+                if i + 1u64 >= args.len() { eprint("hemd: lsp-query --path needs a value"); return 2 }
                 path = args[i + 1u64].clone(); i += 2u64
             },
             "--line" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --line needs a value"); return 2 }
-                line = try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => { eprint("bldiff: lsp-query --line must be a number"); return 2 } }
+                if i + 1u64 >= args.len() { eprint("hemd: lsp-query --line needs a value"); return 2 }
+                line = try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => { eprint("hemd: lsp-query --line must be a number"); return 2 } }
                 i += 2u64
             },
             "--column" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --column needs a value"); return 2 }
-                column = try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => { eprint("bldiff: lsp-query --column must be a number"); return 2 } }
+                if i + 1u64 >= args.len() { eprint("hemd: lsp-query --column needs a value"); return 2 }
+                column = try { std.num.parse_u64(args[i + 1u64].clone())? } catch { _ => { eprint("hemd: lsp-query --column must be a number"); return 2 } }
                 i += 2u64
             },
             "--source-file" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --source-file needs a value"); return 2 }
+                if i + 1u64 >= args.len() { eprint("hemd: lsp-query --source-file needs a value"); return 2 }
                 source_file = args[i + 1u64].clone(); i += 2u64
             },
             "--kind" => {
-                if i + 1u64 >= args.len() { eprint("bldiff: lsp-query --kind needs a value"); return 2 }
+                if i + 1u64 >= args.len() { eprint("hemd: lsp-query --kind needs a value"); return 2 }
                 let k: str = args[i + 1u64].clone()
                 if k == "definition" { kind = LspQueryKind.Definition; kind_seen = true }
                 else if k == "hover" { kind = LspQueryKind.Hover; kind_seen = true }
-                else { eprint("bldiff: lsp-query --kind must be definition or hover"); return 2 }
+                else { eprint("hemd: lsp-query --kind must be definition or hover"); return 2 }
                 i += 2u64
             },
-            _ => { eprint("bldiff: lsp-query accepts --path, --line, --column, --source-file, and --kind"); return 2 },
+            _ => { eprint("hemd: lsp-query accepts --path, --line, --column, --source-file, and --kind"); return 2 },
         }
     }
     if path.len() == 0u64 || line == 0u64 || source_file.len() == 0u64 || !kind_seen {
-        eprint("bldiff: lsp-query needs --path, --line, --source-file, and --kind")
+        eprint("hemd: lsp-query needs --path, --line, --source-file, and --kind")
         return 2
     }
     let res: LspQueryResult = execute_lsp_query(root, settings, path, line, column, source_file, kind)
@@ -578,7 +578,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         return 0
     }
     if verb == "--version" || verb == "-V" {
-        write_out("bldiff ${VERSION}\n")
+        write_out("hemd ${VERSION}\n")
         return 0
     }
     if verb == "skill" {
@@ -587,18 +587,18 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
     }
     if verb == "clear" {
         if args.len() > 1u64 {
-            eprint("bldiff: clear takes no arguments")
+            eprint("hemd: clear takes no arguments")
             return 2
         }
         let pair_opt = find_repo()
         let .Some(rp) = pair_opt else {
-            eprint("bldiff: not inside a git repository")
+            eprint("hemd: not inside a git repository")
             return 2
         }
         let (root, git_dir) = rp
         let state_dir: str = root_dir(git_dir)
         if !clear_all_state(git_dir) {
-            eprint("bldiff: could not clear ${state_dir}")
+            eprint("hemd: could not clear ${state_dir}")
             return 1
         }
         write_out("cleared ${state_dir}\n")
@@ -611,7 +611,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
     }
     let pair = find_repo()
     let .Some(rp) = pair else {
-        eprint("bldiff: not inside a git repository")
+        eprint("hemd: not inside a git repository")
         return 2
     }
     let (root, git_dir) = rp
@@ -631,17 +631,17 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
                 "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
                 "--branch" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --branch needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --branch needs a value"); return 2 }
                     branch = args[i + 1u64].clone()
                     i += 2u64
                 },
                 "--session" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --session needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --session needs a value"); return 2 }
                     session = args[i + 1u64].clone()
                     i += 2u64
                 },
                 _ => {
-                    eprint("bldiff: submit-plan accepts --gh, --glab, --tangled, --branch, or --session")
+                    eprint("hemd: submit-plan accepts --gh, --glab, --tangled, --branch, or --session")
                     return 2
                 },
             }
@@ -654,7 +654,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             },
         }
         let .Some(f) = chosen else {
-            eprint("bldiff: no forge selected")
+            eprint("hemd: no forge selected")
             return 2
         }
         let outcome = build_submit_plan(f, root.clone(), git_dir.clone(), branch, session)
@@ -664,7 +664,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 return 0
             },
             .None => {
-                eprint("bldiff: ${outcome.error}")
+                eprint("hemd: ${outcome.error}")
                 return 1
             },
         }
@@ -680,26 +680,26 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
                 "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
                 "--pr-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --pr-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --pr-id needs a value"); return 2 }
                     pr_id = args[i + 1u64].clone()
                     i += 2u64
                 },
                 _ => {
-                    eprint("bldiff: sync-plan accepts --gh, --glab, --tangled, and --pr-id")
+                    eprint("hemd: sync-plan accepts --gh, --glab, --tangled, and --pr-id")
                     return 2
                 },
             }
         }
         let .Some(f) = chosen_opt else {
-            eprint("bldiff: sync-plan needs --gh, --glab, or --tangled")
+            eprint("hemd: sync-plan needs --gh, --glab, or --tangled")
             return 2
         }
         if pr_id.len() == 0u64 {
-            eprint("bldiff: sync-plan needs --pr-id")
+            eprint("hemd: sync-plan needs --pr-id")
             return 2
         }
         match forge_auth_error(f, root.clone()) {
-            .Some(e) => { eprint("bldiff: ${e}"); return 1 },
+            .Some(e) => { eprint("hemd: ${e}"); return 1 },
             .None => (),
         }
         let pr = PullRequest {
@@ -711,7 +711,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         }
         let res = load_forge_threads(f, root, pr)
         if res.error.len() > 0u64 {
-            eprint("bldiff: ${res.error}")
+            eprint("hemd: ${res.error}")
             return 1
         }
         write_out("${std.json.encode(SyncPayload { threads: res.items })}\n")
@@ -733,42 +733,42 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
                 "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
                 "--pr-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --pr-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --pr-id needs a value"); return 2 }
                     pr_id = args[i + 1u64].clone()
                     i += 2u64
                 },
                 "--thread-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --thread-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --thread-id needs a value"); return 2 }
                     thread_id = args[i + 1u64].clone()
                     i += 2u64
                 },
                 "--root-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --root-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --root-id needs a value"); return 2 }
                     root_id = args[i + 1u64].clone()
                     i += 2u64
                 },
                 "--comment-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --comment-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --comment-id needs a value"); return 2 }
                     comment_id = args[i + 1u64].clone()
                     i += 2u64
                 },
                 "--body" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --body needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --body needs a value"); return 2 }
                     body = args[i + 1u64].clone()
                     i += 2u64
                 },
                 _ => {
-                    eprint("bldiff: forge-reply/forge-edit got an unknown argument")
+                    eprint("hemd: forge-reply/forge-edit got an unknown argument")
                     return 2
                 },
             }
         }
         let .Some(f) = chosen_opt else {
-            eprint("bldiff: forge-reply/forge-edit needs --gh, --glab, or --tangled")
+            eprint("hemd: forge-reply/forge-edit needs --gh, --glab, or --tangled")
             return 2
         }
         if pr_id.len() == 0u64 {
-            eprint("bldiff: forge-reply/forge-edit needs --pr-id")
+            eprint("hemd: forge-reply/forge-edit needs --pr-id")
             return 2
         }
         let pr = PullRequest {
@@ -796,7 +796,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             reply_forge_thread(f, root.clone(), pr, thread, body)
         } else {
             if comment_id.len() == 0u64 {
-                eprint("bldiff: forge-edit needs --comment-id")
+                eprint("hemd: forge-edit needs --comment-id")
                 return 2
             }
             let target = ForgeComment {
@@ -809,7 +809,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
         }
         match err {
             .Some(e) => {
-                eprint("bldiff: ${e}")
+                eprint("hemd: ${e}")
                 return 1
             },
             .None => return 0,
@@ -829,15 +829,15 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 "--glab" => { chosen_opt = .Some(Forge.GitLab); i += 1u64 },
                 "--tangled" => { chosen_opt = .Some(Forge.Tangled); i += 1u64 },
                 "--pr-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --pr-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --pr-id needs a value"); return 2 }
                     pr_id = args[i + 1u64].clone(); i += 2u64
                 },
                 "--thread-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --thread-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --thread-id needs a value"); return 2 }
                     thread_id = args[i + 1u64].clone(); i += 2u64
                 },
                 "--root-id" => {
-                    if i + 1u64 >= args.len() { eprint("bldiff: --root-id needs a value"); return 2 }
+                    if i + 1u64 >= args.len() { eprint("hemd: --root-id needs a value"); return 2 }
                     root_id = args[i + 1u64].clone(); i += 2u64
                 },
                 "--resolved" => {
@@ -846,22 +846,22 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                     i += 2u64
                 },
                 _ => {
-                    eprint("bldiff: forge-resolve got an unknown argument")
+                    eprint("hemd: forge-resolve got an unknown argument")
                     return 2
                 },
             }
         }
         let .Some(f) = chosen_opt else {
-            eprint("bldiff: forge-resolve needs --gh, --glab, or --tangled")
+            eprint("hemd: forge-resolve needs --gh, --glab, or --tangled")
             return 2
         }
         if pr_id.len() == 0u64 || thread_id.len() == 0u64 {
-            eprint("bldiff: forge-resolve needs --pr-id and --thread-id")
+            eprint("hemd: forge-resolve needs --pr-id and --thread-id")
             return 2
         }
         let pr = PullRequest { id: pr_id, title: "".clone(), source: "".clone(), target: "".clone(), author: "".clone() }
         match set_forge_thread_resolved(f, root, pr, thread_id, root_id, resolved) {
-            .Some(e) => { eprint("bldiff: ${e}"); return 1 },
+            .Some(e) => { eprint("hemd: ${e}"); return 1 },
             .None => return 0,
         }
     }
@@ -880,11 +880,11 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 "--tangled" => { chosen = .Some(Forge.Tangled); i += 1u64 },
                 "--state" => {
                     if i + 1u64 >= args.len() {
-                        eprint("bldiff: --state needs a value")
+                        eprint("hemd: --state needs a value")
                         return 2
                     }
                     let .Some(st) = parse_review_state(args[i + 1u64].clone()) else {
-                        eprint("bldiff: unknown review state (use comment, approved, or request-changes)")
+                        eprint("hemd: unknown review state (use comment, approved, or request-changes)")
                         return 2
                     }
                     state_opt = .Some(st)
@@ -892,7 +892,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 },
                 "--body" => {
                     if i + 1u64 >= args.len() {
-                        eprint("bldiff: --body needs a value")
+                        eprint("hemd: --body needs a value")
                         return 2
                     }
                     body_opt = .Some(args[i + 1u64].clone())
@@ -900,7 +900,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 },
                 "--branch" => {
                     if i + 1u64 >= args.len() {
-                        eprint("bldiff: --branch needs a value")
+                        eprint("hemd: --branch needs a value")
                         return 2
                     }
                     branch_opt = .Some(args[i + 1u64].clone())
@@ -908,7 +908,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                 },
                 "--session" => {
                     if i + 1u64 >= args.len() {
-                        eprint("bldiff: --session needs a value")
+                        eprint("hemd: --session needs a value")
                         return 2
                     }
                     session_opt = .Some(args[i + 1u64].clone())
@@ -918,7 +918,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                     if std.text.starts_with(a.clone(), "--state=") {
                         let val: str = a[8u64..a.len()].clone()
                         let .Some(st) = parse_review_state(val) else {
-                            eprint("bldiff: unknown review state (use comment, approved, or request-changes)")
+                            eprint("hemd: unknown review state (use comment, approved, or request-changes)")
                             return 2
                         }
                         state_opt = .Some(st)
@@ -933,7 +933,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
                         session_opt = .Some(a[10u64..a.len()].clone())
                         i += 1u64
                     } else {
-                        eprint("bldiff: submit accepts --gh, --glab, --tangled, --state, --body, --branch, or --session")
+                        eprint("hemd: submit accepts --gh, --glab, --tangled, --state, --body, --branch, or --session")
                         return 2
                     }
                 },
@@ -963,7 +963,7 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
             .None => prompt_forge_choice(mut prompter),
         }
         let .Some(f) = forge else {
-            eprint("bldiff: no forge selected")
+            eprint("hemd: no forge selected")
             return 2
         }
         let _ = try { save_forge_choice(git_dir.clone(), forge_consumer(f))? } catch { _ => () }
@@ -976,13 +976,13 @@ fn run_cli(args: Vec<str>, forced_config: Option<str>) -> u8 needs { std.sys.Std
     if verb == "scope" { return run_scope(root, git_dir, args) }
     if verb == "show" {
         let arg: str = if args.len() > 1u64 { args[1].clone() } else { "".clone() }
-        if arg.len() == 0u64 { eprint("bldiff: show needs <path[:line]>"); return 2 }
+        if arg.len() == 0u64 { eprint("hemd: show needs <path[:line]>"); return 2 }
         return run_client(git_dir, "show ${arg}")
     }
     if verb == "next" {
         return run_client(git_dir, "next")
     }
-    eprint("bldiff: unknown command '${verb}' (try bldiff --help)")
+    eprint("hemd: unknown command '${verb}' (try hemd --help)")
     2
 }
 
@@ -1439,7 +1439,7 @@ fn lsp_runtime_shutdown(move rt: LspRuntime) needs { std.sys.Fs, std.sys.Process
 fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.os.Libc, terminal.HostSys, terminal.TermWakeCtlSys, std.os.ExitCleanup, TsPluginSys } {
     let pair = find_repo()
     let .Some(rp) = pair else {
-        eprint("bldiff: not inside a git repository")
+        eprint("hemd: not inside a git repository")
         return 2
     }
     let (root, git_dir) = rp
@@ -1451,7 +1451,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         match load_config_at(forced_path.clone()) {
             .Some(c) => c,
             .None => {
-                eprint("bldiff: cannot read config '${forced_path}'")
+                eprint("hemd: cannot read config '${forced_path}'")
                 return 2
             },
         }
@@ -1494,7 +1494,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         if !host.is_tty() {
             let _ = terminal.Host.close(move host)
             if first_host {
-                eprint("bldiff: the TUI needs a terminal")
+                eprint("hemd: the TUI needs a terminal")
                 exit_code = 2u8
             }
             break
@@ -1588,7 +1588,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             // 1d. Reconcile persistent read-only LSP sessions with the diff and pump queries.
             if lsp_step(mut ui, mut lsp_rt, root.clone()) { redraw = true }
             if maybe_periodic_sync(mut ui) { redraw = true }
-            // 2. Serve socket requests from the bldiff CLI.
+            // 2. Serve socket requests from the hemd CLI.
             let served: bool = false
             if listener is .Some(lfd) {
                 let more: bool = true
@@ -1619,7 +1619,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
                 fit_scroll(mut ui, lines.view_of())
                 let _ = rt.render_with_canvas(
                     host.now(),
-                    |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("bldiff") } },
+                    |mut v: tui.View<u8>| { v.col(.fill()) { mut v: tui.View<u8> => v.canvas("hemd") } },
                     |_d: tui.engine.Decl, _l: tui.engine.Laid, mut g: terminal.Grid| -> () { paint(mut g, ui, lines.view_of()) },
                 )
             }
@@ -1703,7 +1703,7 @@ pub fn main() -> u8 {
             let a: str = raw[i].clone()
             if a == "--config" || a == "-c" {
                 if i + 1u64 >= raw.len() {
-                    eprint("bldiff: --config needs a FILE")
+                    eprint("hemd: --config needs a FILE")
                     return 2
                 }
                 forced = .Some(raw[i + 1u64].clone())

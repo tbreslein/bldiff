@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 test "editor selection and argv" {
     assert choose_editor(Option<str>.Some("vis"), Option<str>.Some("ed")) == "vis"
@@ -23,7 +23,7 @@ test "editor selection and argv" {
 
 test "editor temp file roundtrip and failure cleanup" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-editor")?
+        let t = std.test.TempDir.with_prefix("hemd-editor")?
         defer t.close_quiet()
         let dir: str = t.path()
         let path: str = std.path.join(dir, "comment.md")

@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 test "lsp config parses commands, extensions, language ids, and enabled" {
     let s: LspSettings = parse_lsp_settings("""

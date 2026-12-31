@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 test "key sequences parse chords and modifiers" {
     let ctrl: Vec<KeyChord> = parse_key_sequence("Ctrl-d")

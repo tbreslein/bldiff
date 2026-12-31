@@ -6,7 +6,7 @@
 /// tables and no grammar extractor (`pkg/grammar` is an unrelated constrained-decoding engine),
 /// so this module uses a small dependency-free structural scanner for common languages. The
 /// anchor schema and relocation order stay parser-agnostic for a later tree-sitter upgrade.
-namespace bldiff
+namespace hemd
 
 /// One definition-like range found in a snapshot (1-based inclusive lines).
 @derive(std.Eq, std.Show)

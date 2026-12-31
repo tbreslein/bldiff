@@ -1,6 +1,6 @@
 /// Editor hand-off helpers: editor discovery/argv, inherited-stdio process launch, and the
 /// temp-file roundtrip used by composer Ctrl-o.
-namespace bldiff
+namespace hemd
 
 /// `$VISUAL`, then `$EDITOR`, then `vi`; empty/blank values count as unset.
 pub fn choose_editor(visual: Option<str>, editor: Option<str>) -> str {
@@ -129,7 +129,7 @@ pub fn run_editor(editor: str, cwd: str, path: str, line: u64) -> bool needs { s
 }
 
 pub fn comment_temp_path() -> str needs { std.sys.Env, std.sys.Process } {
-    std.path.join(std.sys.temp_dir(), "bldiff-comment-${std.sys.Process.pid()}.md")
+    std.path.join(std.sys.temp_dir(), "hemd-comment-${std.sys.Process.pid()}.md")
 }
 
 /// Writes `text` to `path`, opens it in `editor`, and returns the edited contents on exit 0.

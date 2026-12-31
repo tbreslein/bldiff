@@ -1,5 +1,5 @@
 /// Command metadata, keybind configuration parsing, and key sequence matching.
-namespace bldiff
+namespace hemd
 
 @derive(Copy, std.Eq, std.Show)
 pub struct KeyChord {
@@ -91,7 +91,7 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("edit_draft", "Edit draft / toggle PR discussion", "Comments", "Edit the selected draft, or collapse/expand a PR discussion", ["edit", "collapse", "discussion"]),
         cmd("reanchor_stale", "Re-anchor stale draft", "Comments", "Re-anchor the selected stale draft to a live line/range", ["stale", "reanchor", "anchor"]),
         cmd("delete_draft", "Delete selected draft", "Comments", "Delete the selected draft, sealed view entry, or own PR comment", ["delete", "remove", "comment"]),
-        cmd("send", "Send drafts", "Comments", "Seal live drafts into a submission for bldiff wait", ["seal", "send", "submission"]),
+        cmd("send", "Send drafts", "Comments", "Seal live drafts into a submission for hemd wait", ["seal", "send", "submission"]),
         cmd("reload", "Reload diff", "Setup", "Reload the current scope, relocating comments and marks", ["refresh", "reload", "reload diff"]),
         cmd("scope_picker", "Change diff scope", "Setup", "Pick a diff scope: staged, unstaged, commits, branches, or PRs", ["scope", "staged", "unstaged", "pr"]),
         cmd("open_editor", "Open file in $$EDITOR", "Review", "Open the current file/line in $$EDITOR", ["editor", "edit", "file"]),
@@ -99,10 +99,10 @@ pub fn commands() -> Vec<CommandInfo> {
         cmd("search_next", "Next search match", "Navigate", "Jump to the next search match", ["find", "match"]),
         cmd("search_prev", "Previous search match", "Navigate", "Jump to the previous search match", ["find", "match"]),
         cmd("clear_state", "Clear scope comment state", "Comments", "Clear all comments for this scope/session (C C confirm)", ["clear", "reset", "comments"]),
-        cmd("clear_all_state", "Clear all bldiff state", "Setup", "Remove the entire .git/bldiff state tree after confirmation", ["clear", "reset", "state"]),
+        cmd("clear_all_state", "Clear all hemd state", "Setup", "Remove the entire .git/hemd state tree after confirmation", ["clear", "reset", "state"]),
         cmd("help", "Open searchable help", "Setup", "Open the grouped, searchable help sheet", ["help", "keys", "keybindings", "cheatsheet"]),
         cmd("cancel", "Cancel / clear selection", "Setup", "Cancel the current prompt, range, or pending command", ["cancel", "escape", "close"]),
-        cmd("quit", "Quit", "Setup", "Close bldiff", ["exit", "quit", "close"]),
+        cmd("quit", "Quit", "Setup", "Close hemd", ["exit", "quit", "close"]),
         cmd("toggle_threads", "Toggle PR discussions", "Forge", "Show/hide synced PR discussions (local comments stay visible)", ["discussion", "threads", "pr"]),
         cmd("reply_thread", "Reply to PR discussion", "Forge", "Reply to the selected PR discussion", ["reply", "discussion", "pr"]),
         cmd("edit_forge_comment", "Edit own PR comment", "Forge", "Edit your own comment in the selected PR discussion", ["edit", "discussion", "pr"]),

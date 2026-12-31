@@ -1,5 +1,5 @@
 /// Forge sinks: post sealed submissions to GitHub, GitLab, or Tangled through their CLIs.
-namespace bldiff
+namespace hemd
 
 @derive(Copy, std.Eq, std.Show)
 pub enum Forge { GitHub, GitLab, Tangled }
@@ -141,10 +141,10 @@ pub fn glab_approve_args() -> Vec<str> {
 }
 
 /// Tangled CLI comments are top-level / revision-pinned, not inline file:line; one combined
-/// markdown comment carries every bldiff comment with its file, side, lines, and quote.
+/// markdown comment carries every hemd comment with its file, side, lines, and quote.
 pub fn tangled_comment_body(sub: Submission) -> str {
     let where: str = if sub.branch == "" { "detached HEAD" } else { "branch ${sub.branch}" }
-    let out = "bldiff review — ${where}, HEAD ${sub.head_short} (${sub.comments.len()} comment(s))\n"
+    let out = "hemd review — ${where}, HEAD ${sub.head_short} (${sub.comments.len()} comment(s))\n"
     for c in sub.comments {
         out.push("\n[${c.kind.tag()}] ${c.location()}\n")
         for line in c.body.split("\n") {
@@ -278,7 +278,7 @@ pub fn prompt_forge_choice(mut p: Prompter) -> Option<Forge> needs { std.sys.Std
         let line = prompt_line(mut p, "forge> ") ?? return .None
         match parse_forge_name(line) {
             .Some(f) => return .Some(f),
-            .None => forge_err("bldiff: unknown forge '${line}' (use gh, glab, or tangled)"),
+            .None => forge_err("hemd: unknown forge '${line}' (use gh, glab, or tangled)"),
         }
     }
 }
@@ -292,7 +292,7 @@ fn prompt_review_meta(mut p: Prompter, forge: Forge) -> Option<ReviewMeta> needs
         let line: str = prompt_line(mut p, "state> ") ?? return .None
         match parse_review_state(line) {
             .Some(s) => break s,
-            .None => forge_err("bldiff: unknown review state (use comment, approved, or request-changes)"),
+            .None => forge_err("hemd: unknown review state (use comment, approved, or request-changes)"),
         }
     }
     let body: str = prompt_line(mut p, "Review comment (optional): ") ?? return .None
@@ -383,7 +383,7 @@ fn run_tool(cwd: str, argv: Vec<str>) -> ToolRun needs { std.sys.Process } {
 }
 
 fn forge_temp_path(sub_id: u64) -> str needs { std.sys.Env, std.sys.Process } {
-    std.path.join(std.sys.temp_dir(), "bldiff-gh-review-${std.sys.Process.pid()}-${sub_id}.json")
+    std.path.join(std.sys.temp_dir(), "hemd-gh-review-${std.sys.Process.pid()}-${sub_id}.json")
 }
 
 fn github_changed_files(root: str) -> Option<Vec<str>> needs { std.sys.Process } {
@@ -535,7 +535,7 @@ struct GlabAttempt {
 }
 
 fn glab_attempt_path(git_dir: str, sub_id: u64) -> str {
-    std.path.join(std.path.join(std.path.join(git_dir, "bldiff"), "forge-attempts"), "glab-${sub_id}.json")
+    std.path.join(std.path.join(std.path.join(git_dir, "hemd"), "forge-attempts"), "glab-${sub_id}.json")
 }
 
 fn new_glab_attempt(sub: Submission) -> GlabAttempt {
@@ -556,7 +556,7 @@ fn load_glab_attempt(git_dir: str, sub: Submission) -> GlabAttempt needs { std.s
 }
 
 fn save_glab_attempt(git_dir: str, attempt: GlabAttempt) -> bool needs { std.sys.Fs } {
-    let dir: str = std.path.join(std.path.join(git_dir, "bldiff"), "forge-attempts")
+    let dir: str = std.path.join(std.path.join(git_dir, "hemd"), "forge-attempts")
     let made: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { _ => false }
     if !made { return false }
     try { std.sys.write_text(glab_attempt_path(git_dir, attempt.submission_id), std.json.encode(attempt))?; true } catch { _ => false }
@@ -646,13 +646,13 @@ pub fn post_submission(forge: Forge, root: str, git_dir: str, sub: Submission, s
 
 pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompter, state_override: Option<ReviewState>, body_override: Option<str>, branch: str, session: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     match forge_auth_error(forge, root) {
-        .Some(e) => { forge_err("bldiff: ${e}"); return 1 },
+        .Some(e) => { forge_err("hemd: ${e}"); return 1 },
         .None => (),
     }
     let consumer: str = forge_consumer(forge)
     let pending: Option<Submission> = next_pending_match(git_dir, consumer.clone(), branch, session)
     let .Some(sub) = pending else {
-        forge_err("bldiff: no pending submission for ${consumer}")
+        forge_err("hemd: no pending submission for ${consumer}")
         return 1
     }
     let meta: ReviewMeta = match state_override {
@@ -666,7 +666,7 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
             } else {
                 let prompt_meta = prompt_review_meta(mut prompter, forge)
                 let .Some(m) = prompt_meta else {
-                    forge_err("bldiff: review prompt cancelled")
+                    forge_err("hemd: review prompt cancelled")
                     return 1
                 }
                 m
@@ -674,12 +674,12 @@ pub fn submit_forge(forge: Forge, root: str, git_dir: str, mut prompter: Prompte
         },
     }
     let result = post_submission(forge, root, git_dir.clone(), sub.clone(), meta.state, meta.body)
-    for w in result.warnings { forge_err("bldiff: warning: ${w}") }
+    for w in result.warnings { forge_err("hemd: warning: ${w}") }
     match result.error {
-        .Some(e) => { forge_err("bldiff: ${e}"); return 1 },
+        .Some(e) => { forge_err("hemd: ${e}"); return 1 },
         .None => (),
     }
-    forge_say("bldiff: submitted submission #${sub.id} to ${consumer} (${result.sent} comment(s))\n")
+    forge_say("hemd: submitted submission #${sub.id} to ${consumer} (${result.sent} comment(s))\n")
     0
 }
 

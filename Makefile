@@ -10,7 +10,7 @@ export BLOOD_TOOLCHAIN ?= local
 all: check test build
 
 build:
-	$(BLOOD) build -o bldiff
+	$(BLOOD) build -o hemd
 
 check:
 	$(BLOOD) check
@@ -31,4 +31,4 @@ bench:
 	$(BLOOD) bench bench_tests.blood --samples $(BENCH_SAMPLES) --min-ms $(BENCH_MIN_MS)
 
 clean:
-	rm -f bldiff
+	rm -f hemd

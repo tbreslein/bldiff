@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration checks for bldiff's read-only LSP child verb (`bldiff lsp-query`).
+"""Integration checks for hemd's read-only LSP child verb (`hemd lsp-query`).
 
 Uses a fake LSP server speaking Content-Length JSON-RPC on stdio over a temp git repo.
 """
@@ -86,14 +86,14 @@ while True:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bldiff", default=str(Path(__file__).resolve().parent.parent / "bldiff"))
+    ap.add_argument("--hemd", default=str(Path(__file__).resolve().parent.parent / "hemd"))
     args = ap.parse_args()
-    bldiff = Path(args.bldiff).resolve()
-    if not bldiff.is_file():
-        print(f"bldiff binary not found: {bldiff} (run `blood build -o bldiff` first)")
+    hemd = Path(args.hemd).resolve()
+    if not hemd.is_file():
+        print(f"hemd binary not found: {hemd} (run `blood build -o hemd` first)")
         return 2
 
-    with tempfile.TemporaryDirectory(prefix="bldiff-lsp-") as td:
+    with tempfile.TemporaryDirectory(prefix="hemd-lsp-") as td:
         base = Path(td)
         root = base / "repo"
         root.mkdir()
@@ -109,7 +109,7 @@ def main() -> int:
         server = base / "fake_lsp.py"
         server.write_text(FAKE_SERVER)
         log = base / "lsp.log"
-        (root / "bldiff.toml").write_text(
+        (root / "hemd.toml").write_text(
             "[lsp.python]\n"
             f"command = [{json.dumps('python3')}, {json.dumps(str(server))}]\n"
             'extensions = ["py"]\n'
@@ -119,7 +119,7 @@ def main() -> int:
         env["PWD"] = str(root)
 
         def run(*argv: str) -> subprocess.CompletedProcess[str]:
-            return subprocess.run([str(bldiff), *argv], cwd=root, env=env, text=True, capture_output=True, timeout=30)
+            return subprocess.run([str(hemd), *argv], cwd=root, env=env, text=True, capture_output=True, timeout=30)
 
         snap = base / "snap.txt"
         snap.write_text("def foo():\n    return old_snapshot()\n")

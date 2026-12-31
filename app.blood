@@ -1,6 +1,6 @@
 /// The interactive review view: state, key handling, and painting into a terminal.Grid.
 /// Colors default to the terminal's 16-color palette (ANSI indices) through `Palette`.
-namespace bldiff
+namespace hemd
 
 pub const NO_ROW: u64 = std.u64.MAX
 
@@ -104,7 +104,7 @@ pub struct SubmitPlan {
 @derive(Copy, std.Eq)
 enum Stop { Row(u64), Comment(u64) }
 
-/// Default palette (ANSI/256 colors); `[colors]` in bldiff.toml overrides entries.
+/// Default palette (ANSI/256 colors); `[colors]` in hemd.toml overrides entries.
 @derive(Copy)
 pub struct Palette {
     pub bg: terminal.Color
@@ -362,7 +362,7 @@ pub struct Ui {
     pub status_next_ns: u64 = 0u64,
     /// State generation; incremented by clear-all so in-flight forge results are ignored.
     pub state_epoch: u64 = 0u64,
-    /// Whether `<git-dir>/bldiff` existed at the last check (for external clears).
+    /// Whether `<git-dir>/hemd` existed at the last check (for external clears).
     pub state_present: bool = false,
     /// Command ids most recently run from the command palette (newest first).
     pub recent_commands: Vec<str> = [],
@@ -728,7 +728,7 @@ fn flatten_forge_output(text: str) -> str {
     for raw in text.split("\n") {
         let line = raw.trim().clone()
         if line.len() == 0u64 { continue }
-        let clean: str = if std.text.starts_with(line.clone(), "bldiff: ") { line[8u64..line.len()].clone() } else { line }
+        let clean: str = if std.text.starts_with(line.clone(), "hemd: ") { line[6u64..line.len()].clone() } else { line }
         if out.len() > 0u64 { out.push("; ") }
         out.push(clean)
     }
@@ -4005,16 +4005,16 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.origin = origin_remote_url(ui.git_dir.clone())
     let _ = reload(mut ui)
     if external {
-        set_status(mut ui, "bldiff state cleared externally — reset to uncommitted")
+        set_status(mut ui, "hemd state cleared externally — reset to uncommitted")
     } else {
-        set_status(mut ui, "cleared all bldiff state")
+        set_status(mut ui, "cleared all hemd state")
     }
 }
 
-fn clear_all_bldiff_state(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
+fn clear_all_hemd_state(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env, TsPluginSys } {
     if !external {
         if !clear_all_state(ui.git_dir.clone()) {
-            set_status(mut ui, "could not clear bldiff state")
+            set_status(mut ui, "could not clear hemd state")
             return
         }
     }
@@ -4034,10 +4034,10 @@ pub fn check_external_clear(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env,
 
 fn open_clear_all_confirm(mut ui: Ui) {
     let items: Vec<PickerItem> = [
-        PickerItem { label: "Yes — remove .git/bldiff (comments, views, submissions, cursors)".clone(), value: "yes".clone() },
+        PickerItem { label: "Yes — remove .git/hemd (comments, views, submissions, cursors)".clone(), value: "yes".clone() },
         PickerItem { label: "Cancel".clone(), value: "no".clone() },
     ]
-    open_picker(mut ui, PickKind.ClearAllConfirm, "Clear all bldiff state?", items, ScopeMode.Uncommitted, "")
+    open_picker(mut ui, PickKind.ClearAllConfirm, "Clear all hemd state?", items, ScopeMode.Uncommitted, "")
 }
 
 fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
@@ -4070,7 +4070,7 @@ fn send_drafts(mut ui: Ui) needs { std.sys.Fs } {
             relocate_all(mut ui)
             let msg: str = "sealed submission #${sub.id} with ${sub.comments.len()} comment(s)"
             if stale_drafts > 0u64 { msg.push(" — skipped ${stale_drafts} stale draft(s)") }
-            msg.push(" — bldiff wait for the agent, or S to submit to a PR")
+            msg.push(" — hemd wait for the agent, or S to submit to a PR")
             set_status(mut ui, msg)
         },
         .None => {
@@ -5528,7 +5528,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 .Some(_) => {
                     start_grammar_job(mut ui, GrammarAction.Install, value.clone())
                 },
-                .None => set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
+                .None => set_status(mut ui, "no grammar cache directory (set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
             }
             return Outcome.Stay
         },
@@ -5538,7 +5538,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
                 .Some(_) => {
                     start_grammar_job(mut ui, GrammarAction.Update, value.clone())
                 },
-                .None => set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
+                .None => set_status(mut ui, "no grammar cache directory (set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)"),
             }
             return Outcome.Stay
         },
@@ -5556,7 +5556,7 @@ fn choose_picker(mut ui: Ui) -> Outcome needs { std.sys.Fs, std.sys.Clock, std.s
         PickKind.ClearAllConfirm => {
             ui.picker = .None
             if value == "yes" {
-                clear_all_bldiff_state(mut ui, false)
+                clear_all_hemd_state(mut ui, false)
             } else {
                 set_status(mut ui, "clear all cancelled")
             }
@@ -5650,7 +5650,7 @@ fn start_lsp_job(
     if text.len() > 0u64 { text.push("\n") }
     let tmp: str = std.path.join(
         std.sys.temp_dir(),
-        "bldiff-lsp-${std.sys.Process.pid()}-${line}-${byte_col}.txt",
+        "hemd-lsp-${std.sys.Process.pid()}-${line}-${byte_col}.txt",
     )
     let wrote: bool = try { std.sys.write_text(tmp.clone(), text)?; true } catch { _ => false }
     if !wrote {
@@ -5713,7 +5713,7 @@ fn request_lsp(mut ui: Ui, kind: LspQueryKind) needs { std.sys.Fs, std.sys.Env, 
     let fi: u64 = r.file_index
     let path: str = ui.review.files[fi].path.clone()
     if lsp_server_for_path(ui.lsp.clone(), path.clone()) is .None {
-        set_status(mut ui, "no language server configured for ${path} — add [lsp.<language>] in bldiff.toml")
+        set_status(mut ui, "no language server configured for ${path} — add [lsp.<language>] in hemd.toml")
         return
     }
     let line_text: str = r.text.clone()
@@ -6297,7 +6297,7 @@ fn open_update_grammar_picker(mut ui: Ui) needs { std.sys.Fs, std.sys.Env } {
     let cache_root = match grammar_cache_root() {
         .Some(root) => root,
         .None => {
-            set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
+            set_status(mut ui, "no grammar cache directory (set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
             return
         },
     }
@@ -6334,7 +6334,7 @@ fn update_all_grammars_command(mut ui: Ui) needs { std.sys.Fs, std.sys.Env } {
     let cache_root = match grammar_cache_root() {
         .Some(root) => root,
         .None => {
-            set_status(mut ui, "no grammar cache directory (set BLDIFF_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
+            set_status(mut ui, "no grammar cache directory (set HEMD_GRAMMAR_DIR, XDG_DATA_HOME, or HOME)")
             return
         },
     }

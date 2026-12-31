@@ -5,7 +5,7 @@
 /*
  * Thin C bridge between Blood and dynamically loaded tree-sitter grammars.
  *
- * The tree-sitter runtime is linked into bldiff from vendor/tree-sitter; grammar
+ * The tree-sitter runtime is linked into hemd from vendor/tree-sitter; grammar
  * plugins are tiny shared libraries exporting only `tree_sitter_<name>()` (the
  * generated parser.c/scanner.c, no runtime). The shim dlopens a plugin (caching
  * loaded handles by path+symbol and file stamp), parses UTF-8 source, and
@@ -329,11 +329,11 @@ static void cached_plugin_clear(CachedPlugin *entry) {
     memset(entry, 0, sizeof(*entry));
 }
 
-uint32_t bldiff_ts_abi_version(void) {
+uint32_t hemd_ts_abi_version(void) {
     return SHIM_ABI_VERSION;
 }
 
-uint64_t bldiff_ts_parse(
+uint64_t hemd_ts_parse(
     const uint8_t *path,
     uint64_t path_len,
     const uint8_t *sym,
@@ -569,28 +569,28 @@ uint64_t bldiff_ts_parse(
     return (uint64_t)(uintptr_t)r;
 }
 
-int32_t bldiff_ts_ok(uint64_t handle) {
+int32_t hemd_ts_ok(uint64_t handle) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     return (r && r->ok) ? 1 : 0;
 }
 
-int32_t bldiff_ts_has_error(uint64_t handle) {
+int32_t hemd_ts_has_error(uint64_t handle) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     return (r && r->has_error) ? 1 : 0;
 }
 
-uint64_t bldiff_ts_len(uint64_t handle) {
+uint64_t hemd_ts_len(uint64_t handle) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     return (r && r->ok) ? (uint64_t)r->len : 0u;
 }
 
-uint64_t bldiff_ts_err_len(uint64_t handle) {
+uint64_t hemd_ts_err_len(uint64_t handle) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     if (!r || r->ok) return 0u;
     return (uint64_t)strlen(r->err);
 }
 
-uint64_t bldiff_ts_copy_data(uint64_t handle, uint8_t *dst, uint64_t cap) {
+uint64_t hemd_ts_copy_data(uint64_t handle, uint8_t *dst, uint64_t cap) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     if (!r || !r->ok || !r->data || !dst) return 0u;
     size_t n = r->len < (size_t)cap ? r->len : (size_t)cap;
@@ -598,7 +598,7 @@ uint64_t bldiff_ts_copy_data(uint64_t handle, uint8_t *dst, uint64_t cap) {
     return (uint64_t)n;
 }
 
-uint64_t bldiff_ts_copy_err(uint64_t handle, uint8_t *dst, uint64_t cap) {
+uint64_t hemd_ts_copy_err(uint64_t handle, uint8_t *dst, uint64_t cap) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     if (!r || r->ok || !dst) return 0u;
     size_t len = strlen(r->err);
@@ -607,7 +607,7 @@ uint64_t bldiff_ts_copy_err(uint64_t handle, uint8_t *dst, uint64_t cap) {
     return (uint64_t)n;
 }
 
-void bldiff_ts_free(uint64_t handle) {
+void hemd_ts_free(uint64_t handle) {
     ParseResult *r = (ParseResult *)(uintptr_t)handle;
     if (!r) return;
     free(r->data);

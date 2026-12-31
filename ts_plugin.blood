@@ -1,20 +1,20 @@
 /// Dynamic tree-sitter grammar plugins: native bridge declarations, node blob decoding, and
 /// language-agnostic definition extraction from parsed syntax nodes.
-namespace bldiff
+namespace hemd
 
 pub const TS_SHIM_ABI: u32 = 2u32
 
-/// Native bridge compiled into bldiff (ffi/ts_shim.c + vendored tree-sitter runtime).
+/// Native bridge compiled into hemd (ffi/ts_shim.c + vendored tree-sitter runtime).
 pub shareable extern service TsPluginSys {
-    fn bldiff_ts_abi_version() -> u32 = "bldiff_ts_abi_version"
-    fn bldiff_ts_parse(plugin_path: [u8], symbol: [u8], src: [u8]) -> u64 = "bldiff_ts_parse"
-    fn bldiff_ts_ok(handle: u64) -> i32 = "bldiff_ts_ok"
-    fn bldiff_ts_has_error(handle: u64) -> i32 = "bldiff_ts_has_error"
-    fn bldiff_ts_len(handle: u64) -> u64 = "bldiff_ts_len"
-    fn bldiff_ts_err_len(handle: u64) -> u64 = "bldiff_ts_err_len"
-    fn bldiff_ts_copy_data(handle: u64, mut dst: [u8]) -> u64 = "bldiff_ts_copy_data"
-    fn bldiff_ts_copy_err(handle: u64, mut dst: [u8]) -> u64 = "bldiff_ts_copy_err"
-    fn bldiff_ts_free(handle: u64) = "bldiff_ts_free"
+    fn hemd_ts_abi_version() -> u32 = "hemd_ts_abi_version"
+    fn hemd_ts_parse(plugin_path: [u8], symbol: [u8], src: [u8]) -> u64 = "hemd_ts_parse"
+    fn hemd_ts_ok(handle: u64) -> i32 = "hemd_ts_ok"
+    fn hemd_ts_has_error(handle: u64) -> i32 = "hemd_ts_has_error"
+    fn hemd_ts_len(handle: u64) -> u64 = "hemd_ts_len"
+    fn hemd_ts_err_len(handle: u64) -> u64 = "hemd_ts_err_len"
+    fn hemd_ts_copy_data(handle: u64, mut dst: [u8]) -> u64 = "hemd_ts_copy_data"
+    fn hemd_ts_copy_err(handle: u64, mut dst: [u8]) -> u64 = "hemd_ts_copy_err"
+    fn hemd_ts_free(handle: u64) = "hemd_ts_free"
 }
 
 /// One named tree-sitter node from the flat preorder bridge stream.
@@ -107,9 +107,9 @@ priv fn read_result_text(handle: u64, len: u64, is_err: bool) -> str needs { TsP
     if len == 0u64 { return "" }
     let out: Vec<u8> = Vec.filled<u8>(len, 0u8)
     let copied: u64 = if is_err {
-        TsPluginSys.bldiff_ts_copy_err(handle, mut out)
+        TsPluginSys.hemd_ts_copy_err(handle, mut out)
     } else {
-        TsPluginSys.bldiff_ts_copy_data(handle, mut out)
+        TsPluginSys.hemd_ts_copy_data(handle, mut out)
     }
     let n: u64 = if copied > len { len } else { copied }
     if n == 0u64 { return "" }
@@ -118,29 +118,29 @@ priv fn read_result_text(handle: u64, len: u64, is_err: bool) -> str needs { TsP
 
 /// Parses `src` with a compiled grammar plugin and returns the flat node stream.
 pub fn parse_with_plugin(plugin_path: str, symbol: str, src: str) -> TsParseResult needs { TsPluginSys } {
-    let abi: u32 = TsPluginSys.bldiff_ts_abi_version()
+    let abi: u32 = TsPluginSys.hemd_ts_abi_version()
     if abi != TS_SHIM_ABI {
         return TsParseResult { ok: false, has_error: false, error: "tree-sitter bridge ABI mismatch", nodes: [] }
     }
     let pb: Vec<u8> = std.bytes.of_str(plugin_path)
     let sb: Vec<u8> = std.bytes.of_str(symbol)
     let tb: Vec<u8> = std.bytes.of_str(src)
-    let handle: u64 = TsPluginSys.bldiff_ts_parse(pb.view_of(), sb.view_of(), tb.view_of())
+    let handle: u64 = TsPluginSys.hemd_ts_parse(pb.view_of(), sb.view_of(), tb.view_of())
     if handle == 0u64 {
         return TsParseResult { ok: false, has_error: false, error: "tree-sitter bridge returned no handle", nodes: [] }
     }
-    let ok: bool = TsPluginSys.bldiff_ts_ok(handle) != 0i32
+    let ok: bool = TsPluginSys.hemd_ts_ok(handle) != 0i32
     if !ok {
-        let err_len: u64 = TsPluginSys.bldiff_ts_err_len(handle)
+        let err_len: u64 = TsPluginSys.hemd_ts_err_len(handle)
         let err: str = read_result_text(handle, err_len, true)
-        TsPluginSys.bldiff_ts_free(handle)
+        TsPluginSys.hemd_ts_free(handle)
         return TsParseResult { ok: false, has_error: false, error: err, nodes: [] }
     }
-    let has_error: bool = TsPluginSys.bldiff_ts_has_error(handle) != 0i32
-    let len: u64 = TsPluginSys.bldiff_ts_len(handle)
+    let has_error: bool = TsPluginSys.hemd_ts_has_error(handle) != 0i32
+    let len: u64 = TsPluginSys.hemd_ts_len(handle)
     let blob: Vec<u8> = Vec.filled<u8>(len, 0u8)
-    let copied: u64 = TsPluginSys.bldiff_ts_copy_data(handle, mut blob)
-    TsPluginSys.bldiff_ts_free(handle)
+    let copied: u64 = TsPluginSys.hemd_ts_copy_data(handle, mut blob)
+    TsPluginSys.hemd_ts_free(handle)
     if copied < len {
         return TsParseResult { ok: false, has_error: false, error: "short read from tree-sitter bridge", nodes: [] }
     }

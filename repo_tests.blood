@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn run_git(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Fs } {
     let cmd: std.sys.Command = std.sys.command("git")
@@ -17,7 +17,7 @@ priv fn write_text_file(path: str, text: str) needs { std.sys.Fs } {
 
 test "load_review sees uncommitted, staged, and committed scopes" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-repo")?
+        let t = std.test.TempDir.with_prefix("hemd-repo")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git(root, ["init", "-q", "-b", "main"])
@@ -83,7 +83,7 @@ test "load_review sees uncommitted, staged, and committed scopes" {
 
 test "HEAD comparison scopes show HEAD additions as added" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-head-scope")?
+        let t = std.test.TempDir.with_prefix("hemd-head-scope")?
         defer t.close_quiet()
         let root: str = t.path()
         run_git(root, ["init", "-q", "-b", "main"])
@@ -847,7 +847,7 @@ test "marking all hunks auto-marks a file and file marks toggle every hunk" {
 
 test "origin_remote_url parses quoted origin and ignores other remotes and comments" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-config")?
+        let t = std.test.TempDir.with_prefix("hemd-config")?
         defer t.close_quiet()
         let dir: str = t.path()
         write_text_file(std.path.join(dir, "config"), "# comment\n[core]\n\trepositoryformatversion = 0\n[remote \"upstream\"]\n\turl = https://wrong.example/y.git\n[remote \"origin\"]\n\turl = \"https://example.test/x.git\" ; inline\n")

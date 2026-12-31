@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn lines_of(text: str) -> Vec<str> {
     let b: [u8] = std.bytes.of_str(text)
@@ -275,7 +275,7 @@ test "python function definitions anchor and relocate" {
 
 test "load_review captures contexts once per changed supported file" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
-        let t = std.test.TempDir.with_prefix("bldiff-anchor")?
+        let t = std.test.TempDir.with_prefix("hemd-anchor")?
         defer t.close_quiet()
         let root: str = t.path()
         anchor_run_git(root, ["init", "-q", "-b", "main"])

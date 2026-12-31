@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn seed(text: str) -> tui.TextInputState {
     tui.TextInputState.single_line().with_text(text.clone())

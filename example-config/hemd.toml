@@ -1,4 +1,4 @@
-# bldiff colors — gruvsimple.nvim (Gruvbox-material-ish, dark) with lazygit-style roles:
+# hemd colors — gruvsimple.nvim (Gruvbox-material-ish, dark) with lazygit-style roles:
 # green adds/editing, red deletes/todos, blue files/questions, grey muted/sent.
 [colors]
 bg = "#282828"
@@ -26,7 +26,7 @@ discussion = "#7daea3"
 discussion_bg = "#262626"
 
 [ui]
-# Built-in theme or <name>.toml in $XDG_CONFIG_HOME/bldiff/themes/ or ~/.config/bldiff/themes/.
+# Built-in theme or <name>.toml in $XDG_CONFIG_HOME/hemd/themes/ or ~/.config/hemd/themes/.
 # theme = "gruvsimple"
 reply_indent = 4
 show_fold_markers = false
@@ -40,7 +40,7 @@ syntax_highlighting = true
 # Periodically sync PR discussions while a PR scope is active (seconds; 0 = off).
 sync_interval = 0
 
-# Tree-sitter grammar plugins (optional; bldiff falls back to built-in structural
+# Tree-sitter grammar plugins (optional; hemd falls back to built-in structural
 # anchors and quote matching when disabled, missing, or broken).
 # Optional read-only LSP servers: D asks for a definition, K shows hover docs.
 # Sections are named by language and matched by extension unless `extensions` is set.

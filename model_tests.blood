@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn c_todo() -> Comment {
     Comment {
@@ -45,7 +45,7 @@ test "markdown render matches the agreed payload shape" {
         comments: [c_todo(), c_question()],
     }
     let md = render_markdown(s)
-    let want = "bldiff review — branch main, HEAD 4f2a1c9 (+1 files)\n"
+    let want = "hemd review — branch main, HEAD 4f2a1c9 (+1 files)\n"
     want.push("Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Treat each [comment] as a general note; do not change code for it unless it clearly asks. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.\n")
     want.push("\n1. [todo] src/auth.ts:42-44\n")
     want.push("   handle the undefined token before decoding\n")

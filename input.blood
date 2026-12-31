@@ -1,6 +1,6 @@
 /// Readline layer in front of `tui.TextInputState.handle_key`: Ctrl-b/f, Alt-b/f, Alt-d,
 /// Alt-Backspace, a kill ring and Ctrl-y/Alt-y yank. Shared by the composer and picker query.
-namespace bldiff
+namespace hemd
 
 @derive(std.Show)
 pub struct KillRing {

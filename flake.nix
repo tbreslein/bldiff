@@ -1,5 +1,5 @@
 {
-  description = "bldiff — Blood Line Diff: a terminal diff reviewer for agentic coding loops";
+  description = "hemd — Hunk Evaluation & Markup of Diffs: a terminal diff reviewer for agentic coding loops";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -13,7 +13,7 @@
       ];
 
       version = "0.0.28";
-      bldiffVersion = builtins.head (
+      hemdVersion = builtins.head (
         builtins.match ".*version: \"([^\"]+)\".*"
           (builtins.replaceStrings [ "\n" ] [ " " ] (builtins.readFile ./package.blood))
       );
@@ -82,7 +82,7 @@
           buildPhase = if isLinux then ''
             runHook preBuild
 
-            work=$TMPDIR/bldiff-blood-build
+            work=$TMPDIR/hemd-blood-build
             mkdir -p "$work/src" "$work/home"
             cp -R ${bloodSource}/. "$work/src/"
             chmod -R u+w "$work/src"
@@ -150,15 +150,15 @@
           python3 ${./tools/gen_pkg_cache.py} ${bloodSourceFor pkgs} ${./package.lock} "$out/v1/pkgs"
         '';
 
-      mkBldiff =
+      mkHemd =
         system: pkgs:
         let
           isLinux = pkgs.stdenv.hostPlatform.isLinux;
           pkgCache = mkPkgCache pkgs;
         in
         pkgs.stdenv.mkDerivation {
-          pname = "bldiff";
-          version = bldiffVersion;
+          pname = "hemd";
+          version = hemdVersion;
           src = ./.;
 
           nativeBuildInputs = [
@@ -190,30 +190,30 @@
 
           installPhase = ''
             runHook preInstall
-            install -Dm755 bldiff $out/bin/bldiff
+            install -Dm755 hemd $out/bin/hemd
             runHook postInstall
           '';
 
           dontStrip = true;
 
           meta = {
-            description = "bldiff — Blood Line Diff";
-            homepage = "https://github.com/tbreslein/bldiff";
+            description = "hemd — Hunk Evaluation & Markup of Diffs";
+            homepage = "https://github.com/tbreslein/hemd";
             license = pkgs.lib.licenses.mit;
-            mainProgram = "bldiff";
+            mainProgram = "hemd";
             platforms = systems;
           };
         };
 
-      mkBldiffChecks =
+      mkHemdChecks =
         system: pkgs:
         let
           isLinux = pkgs.stdenv.hostPlatform.isLinux;
           pkgCache = mkPkgCache pkgs;
         in
         pkgs.stdenv.mkDerivation {
-          pname = "bldiff-checks";
-          version = bldiffVersion;
+          pname = "hemd-checks";
+          version = hemdVersion;
           src = ./.;
 
           nativeBuildInputs = [
@@ -260,21 +260,21 @@
         system: pkgs:
         let
           blood = mkBlood system pkgs;
-          bldiff = mkBldiff system pkgs;
+          hemd = mkHemd system pkgs;
         in
         {
-          inherit blood bldiff;
-          default = bldiff;
+          inherit blood hemd;
+          default = hemd;
         }
       );
 
       checks = eachSystem (
         system: pkgs:
         let
-          tests = mkBldiffChecks system pkgs;
+          tests = mkHemdChecks system pkgs;
         in
         {
-          bldiff = mkBldiff system pkgs;
+          hemd = mkHemd system pkgs;
           inherit tests;
           default = tests;
         }
@@ -304,7 +304,7 @@
             } // bloodEnv pkgs;
 
             shellHook = ''
-              echo "bldiff dev shell — $(blood --version | head -n 1)"
+              echo "hemd dev shell — $(blood --version | head -n 1)"
             '';
           };
         }

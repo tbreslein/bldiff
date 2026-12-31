@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 test "parse_color accepts hex, ANSI names, default, and indices" {
     assert parse_color("\"#102030\"") == .Some(terminal.hex_color(0x102030u32))
@@ -29,12 +29,12 @@ add = "blue"
     assert pal.del == default_palette().del
 }
 
-test "local bldiff.toml is discovered before user config" {
+test "local hemd.toml is discovered before user config" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-cfg")?
+        let t = std.test.TempDir.with_prefix("hemd-cfg")?
         defer t.close_quiet()
         let root: str = t.path()
-        let local = std.path.join(root, "bldiff.toml")
+        let local = std.path.join(root, "hemd.toml")
         let _ = try { std.sys.write_text(local.clone(), "[colors]\nadd = \"#123456\"\n[treesitter]\nauto_install = [\"mini\"]\nauto_update = \"all_installed\"\n")? } catch { _ => assert false }
         if config_path(root) is .Some(path) {
             assert path == local
@@ -53,13 +53,13 @@ test "local bldiff.toml is discovered before user config" {
 
 test "example config lists every configurable color key" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let text: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
+        let text: str = try { std.sys.Fs.read_text("example-config/hemd.toml")? } catch { _ => { assert false; return } }
         let have: Vec<str> = colors_section_keys(text.clone())
         let keys: Vec<str> = color_keys()
         assert have.len() == keys.len()
         for k in keys { assert have.contains(k) }
         // The example also has to parse and load as a real palette.
-        assert load_palette_at("example-config/bldiff.toml") is .Some(_)
+        assert load_palette_at("example-config/hemd.toml") is .Some(_)
         assert load_palette_at("example-config/does-not-exist.toml") is .None
     }
 }
@@ -83,7 +83,7 @@ test "keybind table parses lists and example config mirrors all defaults" {
         let malformed: Vec<KeyBindSpec> = parse_keybind_specs("[keys]\n\"x\" = scalar\n")
         assert malformed.len() == 0u64
 
-        let example: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
+        let example: str = try { std.sys.Fs.read_text("example-config/hemd.toml")? } catch { _ => { assert false; return } }
         let have: Vec<KeyBindSpec> = parse_keybind_specs(example)
         let defaults: Vec<KeyBindSpec> = default_keybind_specs()
         assert have.len() == defaults.len()
@@ -103,7 +103,7 @@ test "keybind table parses lists and example config mirrors all defaults" {
             }
             assert found
         }
-        let loaded = load_config_at("example-config/bldiff.toml")
+        let loaded = load_config_at("example-config/hemd.toml")
         match loaded {
             .Some(c) => {
                 assert c.palette.cursor_bg == terminal.hex_color(0x3c3836)
@@ -164,12 +164,12 @@ sha256 = "abcd"
 
 test "example config lists all builtin grammar sources and loads treesitter defaults" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let text: str = try { std.sys.Fs.read_text("example-config/bldiff.toml")? } catch { _ => { assert false; return } }
+        let text: str = try { std.sys.Fs.read_text("example-config/hemd.toml")? } catch { _ => { assert false; return } }
         let names = grammar_section_names(text.clone())
         for n in known_grammar_names().split(", ") {
             assert names.contains(n.clone())
         }
-        let loaded = load_config_at("example-config/bldiff.toml")
+        let loaded = load_config_at("example-config/hemd.toml")
         let cfg = loaded ?? default_config()
         assert cfg.grammar.enabled && !cfg.grammar.ask_install
         assert cfg.diff_style is DiffStyle.Background && cfg.syntax_highlighting
@@ -253,7 +253,7 @@ test "keys leader parses with Space fallback and builds leader bindings" {
     let km = keymap_with_leader(specs, ",".clone())
     assert bindings_for(km, "file_picker") == ", f"
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let cfg = load_config_at("example-config/bldiff.toml") ?? default_config()
+        let cfg = load_config_at("example-config/hemd.toml") ?? default_config()
         assert cfg.leader == "Space"
     }
 }
@@ -322,31 +322,31 @@ test "builtin themes include hardcoded default, terminal-ansi, and gruvbox varia
 
 test "theme name selects a builtin theme and config colors override it" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-theme-cfg")?
+        let t = std.test.TempDir.with_prefix("hemd-theme-cfg")?
         defer t.close_quiet()
-        let path: str = std.path.join(t.path(), "bldiff.toml")
+        let path: str = std.path.join(t.path(), "hemd.toml")
         let _ = try { std.sys.write_text(path.clone(), "[ui]\ntheme = \"gruvsimple\"\n[colors]\ncomment = \"#445566\"\n")? } catch { _ => assert false }
         let cfg = load_config_at(path.clone()) ?? default_config()
         assert cfg.theme == "gruvsimple"
         assert cfg.palette.fg == terminal.hex_color(0xd4be98u32)
         assert cfg.palette.add == terminal.hex_color(0xa9b665u32)
         assert cfg.palette.comment == terminal.hex_color(0x445566u32)
-        let example = load_config_at("example-config/bldiff.toml") ?? default_config()
+        let example = load_config_at("example-config/hemd.toml") ?? default_config()
         assert example.theme == "default"
     }
 }
 
 test "user themes load from the global themes folder and override builtins by name" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-themes-dir")?
+        let t = std.test.TempDir.with_prefix("hemd-themes-dir")?
         defer t.close_quiet()
         let xdg: str = t.path()
-        let themes: str = std.path.join(std.path.join(xdg.clone(), "bldiff"), "themes")
+        let themes: str = std.path.join(std.path.join(xdg.clone(), "hemd"), "themes")
         std.sys.Fs.make_dir_all(themes.clone())?
         let _ = try {
             std.sys.write_text(std.path.join(themes.clone(), "sunset.toml"), "fg = \"#010203\"\n[colors]\nadd = \"#112233\"\n")?
             std.sys.write_text(std.path.join(themes.clone(), "dracula.toml"), "[colors]\nadd = \"#abcdef\"\n")?
-            std.sys.write_text(std.path.join(std.path.join(xdg.clone(), "bldiff"), "config.toml"), "[ui]\ntheme = \"sunset\"\n")?
+            std.sys.write_text(std.path.join(std.path.join(xdg.clone(), "hemd"), "config.toml"), "[ui]\ntheme = \"sunset\"\n")?
         } catch { _ => assert false }
         let env_map = std.sys.EnvMap.from_in(.Exact, [("XDG_CONFIG_HOME", xdg.clone())])?
         provide { std.sys.Env.Fixed(move env_map) } {
@@ -363,7 +363,7 @@ test "user themes load from the global themes folder and override builtins by na
             assert sunset_fg == terminal.hex_color(0x010203u32)
             assert sunset_add == terminal.hex_color(0x112233u32)
             assert dracula_add == terminal.hex_color(0xabcdefu32)
-            let cfg = load_config_at(std.path.join(std.path.join(xdg.clone(), "bldiff"), "config.toml")) ?? default_config()
+            let cfg = load_config_at(std.path.join(std.path.join(xdg.clone(), "hemd"), "config.toml")) ?? default_config()
             assert cfg.theme == "sunset"
             assert cfg.palette.fg == terminal.hex_color(0x010203u32)
             assert cfg.palette.add == terminal.hex_color(0x112233u32)

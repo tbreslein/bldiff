@@ -1,7 +1,7 @@
-/// Configuration: `bldiff.toml` discovery, palette, keybinds, UI, and tree-sitter tables.
+/// Configuration: `hemd.toml` discovery, palette, keybinds, UI, and tree-sitter tables.
 /// TOML subset for now: `[colors]` (`key = "value"`), `[keys]` (`"sequence" = ["command", ...]`),
 /// `[ui]` (`reply_indent`, `show_fold_markers`), `[treesitter]`, and `[grammars.<name>]`.
-namespace bldiff
+namespace hemd
 
 pub struct ConfigFile {
     pub palette: Palette
@@ -25,19 +25,19 @@ pub fn default_config() -> ConfigFile {
     }
 }
 
-/// Repo-local `bldiff.toml`, else `$XDG_CONFIG_HOME/bldiff/config.toml`, else
-/// `~/.config/bldiff/config.toml`.
+/// Repo-local `hemd.toml`, else `$XDG_CONFIG_HOME/hemd/config.toml`, else
+/// `~/.config/hemd/config.toml`.
 pub fn config_path(root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
-    let local: str = std.path.join(root, "bldiff.toml")
+    let local: str = std.path.join(root, "hemd.toml")
     if exists_quiet(local) { return .Some(local) }
     let xdg: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
     if xdg.len() > 0u64 {
-        let p: str = std.path.join(std.path.join(xdg, "bldiff"), "config.toml")
+        let p: str = std.path.join(std.path.join(xdg, "hemd"), "config.toml")
         if exists_quiet(p) { return .Some(p) }
     }
     let home: str = std.sys.Env.var("HOME") ?? ""
     if home.len() > 0u64 {
-        let p: str = std.path.join(std.path.join(std.path.join(home, ".config"), "bldiff"), "config.toml")
+        let p: str = std.path.join(std.path.join(std.path.join(home, ".config"), "hemd"), "config.toml")
         if exists_quiet(p) { return .Some(p) }
     }
     .None
@@ -79,12 +79,12 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs, std.s
 }
 
 /// The default config with any discovered config file applied. Auto grammar
-/// installs/updates from a repo-local bldiff.toml are ignored: a cloned repo
-/// must not compile and load native grammar code merely because bldiff starts.
+/// installs/updates from a repo-local hemd.toml are ignored: a cloned repo
+/// must not compile and load native grammar code merely because hemd starts.
 pub fn load_config(root: str) -> ConfigFile needs { std.sys.Fs, std.sys.Env } {
     let .Some(path) = config_path(root) else { return default_config() }
     let cfg = load_config_at(path.clone()) ?? default_config()
-    let local: str = std.path.join(root, "bldiff.toml")
+    let local: str = std.path.join(root, "hemd.toml")
     if path == local {
         cfg.grammar.auto_install = []
         cfg.grammar.auto_update_all = false
@@ -621,15 +621,15 @@ pub fn parse_theme_name(text: str) -> str {
 /// Global user config directory next to which `themes/` lives.
 fn global_config_dir() -> Option<str> needs { std.sys.Env } {
     let xdg: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    if xdg.len() > 0u64 { return .Some(std.path.join(xdg, "bldiff")) }
+    if xdg.len() > 0u64 { return .Some(std.path.join(xdg, "hemd")) }
     let home: str = std.sys.Env.var("HOME") ?? ""
     if home.len() > 0u64 {
-        return .Some(std.path.join(std.path.join(home, ".config"), "bldiff"))
+        return .Some(std.path.join(std.path.join(home, ".config"), "hemd"))
     }
     .None
 }
 
-/// `$XDG_CONFIG_HOME/bldiff/themes` or `~/.config/bldiff/themes`.
+/// `$XDG_CONFIG_HOME/hemd/themes` or `~/.config/hemd/themes`.
 pub fn theme_dir() -> Option<str> needs { std.sys.Env } {
     match global_config_dir() {
         .Some(dir) => .Some(std.path.join(dir, "themes")),

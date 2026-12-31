@@ -1,9 +1,9 @@
 ---
-name: bldiff blood version update
-description: Update bldiff's pinned Blood toolchain — bump flake pins, migrate manifests/locks and TUI/FFI APIs, fix compile breakages, and report std-lib opportunities. Use for Blood version bumps in this repo or when /update-blood delegates to it.
+name: hemd blood version update
+description: Update hemd's pinned Blood toolchain — bump flake pins, migrate manifests/locks and TUI/FFI APIs, fix compile breakages, and report std-lib opportunities. Use for Blood version bumps in this repo or when /update-blood delegates to it.
 ---
 
-# bldiff Blood version update
+# hemd Blood version update
 
 Inputs: TARGET is the Blood version to move to (if absent, read the latest release tag from https://api.github.com/repos/anomalyco/blood/releases/latest and strip the leading `v`). If /update-blood delegated to you, it supplies TARGET, the extracted Blood source path (with `releases/` notes), the old-skill path, and the updated skill path. Otherwise load the `blood` skill at `~/gearflake/dotfiles/opencode/skills/blood/SKILL.md` and fetch the vTARGET release archive for its release notes. When present, the cache directory `~/Projects/.blood-versions/vTARGET/` holds `source/` release notes, `old-skill/`, `signatures.txt` and `api-diff.txt` for analysis.
 

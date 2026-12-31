@@ -1,9 +1,9 @@
 Package {
-    name: "bldiff"
-    version: "1.3.0"
-    entry: "bldiff.main"
+    name: "hemd"
+    version: "1.4.0"
+    entry: "hemd.main"
     ffi: Ffi {
-        symbols: ["bldiff_ts_*"]
+        symbols: ["hemd_ts_*"]
         common: Link {
             c_sources: ["vendor/tree-sitter/lib/src/lib.c", "ffi/ts_shim.c"]
             include_dirs: ["vendor/tree-sitter/lib/include", "vendor/tree-sitter/lib/src"]

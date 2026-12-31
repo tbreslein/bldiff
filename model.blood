@@ -1,5 +1,5 @@
-/// Core data for bldiff: comments, stored state, submissions, and the markdown renderer.
-namespace bldiff
+/// Core data for hemd: comments, stored state, submissions, and the markdown renderer.
+namespace hemd
 
 /// What a comment asks of the agent.
 @derive(std.Json, std.Eq, std.Show, Copy)
@@ -151,12 +151,12 @@ pub fn distinct_files(comments: [Comment]) -> u64 {
     seen.len()
 }
 
-/// Renders a submission as the markdown handed to the agent (and shown by `bldiff wait`).
+/// Renders a submission as the markdown handed to the agent (and shown by `hemd wait`).
 pub fn render_markdown(s: Submission) -> str {
     let out: str = ""
     let where: str = if s.branch == "" { "detached HEAD" } else { "branch ${s.branch}" }
     let files: u64 = distinct_files(s.comments)
-    out.push("bldiff review — ${where}, HEAD ${s.head_short} (+${files} files)\n")
+    out.push("hemd review — ${where}, HEAD ${s.head_short} (+${files} files)\n")
     out.push("Apply each [todo] to the code. Answer each [question] in your reply without changing code for it. Treat each [comment] as a general note; do not change code for it unless it clearly asks. Do not review the code beyond these comments. Line numbers refer to the reviewed state; match the quoted lines, as earlier edits may move later ones.\n")
     let n: u64 = 0
     for c in s.comments {

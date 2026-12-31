@@ -1,8 +1,8 @@
-namespace bldiff
+namespace hemd
 
 test "ipc listener accepts a bounded request and sends a reply" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.os.Libc } {
-        let t = std.test.TempDir.with_prefix("bldiff-ipc")?
+        let t = std.test.TempDir.with_prefix("hemd-ipc")?
         defer t.close_quiet()
         let git_dir = std.path.join(t.path(), "repo")
         try { std.sys.Fs.make_dir_all(git_dir.clone())? } catch { _ => assert false }

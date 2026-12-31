@@ -1,23 +1,24 @@
-#+title: bldiff
+#+title: HEMD
 #+options: toc:nil
 
 /Terminal diff reviewer for agentic coding loops./
 
-bldiff (Blood Line Diff) sits in one terminal pane while a CLI agent
+HEMD (Hunk Evaluation & Markup of Diffs) sits in one terminal pane while a CLI agent
 (opencode, Claude Code, Codex, anything with a shell) works in the other.
 You review the diff, leave =todo= and =question= comments on it, and a
 separate key seals them into a submission the agent picks up with
-=bldiff wait= — nothing streams to the agent while you type. Later the same
+=hemd wait= — nothing streams to the agent while you type. Later the same
 submissions can go to GitHub or GitLab.
 
-Draft comments never leave the repo: state lives under =.git/bldiff/= and is
+Draft comments never leave the repo: state lives under =.git/hemd/= and is
 never committed or pushed.
 
-* Status — v1.3.0 (maintenance mode)
+* Status — v1.4.0 (maintenance mode)
 
-bldiff is feature-complete for its local review loop and released as
-=v1.3.0= with theming, a standalone Makefile/Nix build, and cleanup. The
-project is in maintenance mode: bug fixes, polish, and small focused features.
+hemd is feature-complete for its local review loop and released as
+=v1.4.0= with theming, a standalone Makefile/Nix build, cleanup, and the
+project rename to HEMD across the binary, config, state, env vars, and docs.
+The project is in maintenance mode: bug fixes, polish, and small focused features.
 
 Works today:
 
@@ -53,13 +54,13 @@ Works today:
   previous unreviewed hunk (wrapping). Marking every hunk of a file marks the file reviewed
   automatically. Hunk marks share the content-based hunk identity used by
   expansion requests, persist per branch/scope session under
-  =.git/bldiff/progress/= and restore on restart, survive =r= reloads across
+  =.git/hemd/progress/= and restore on restart, survive =r= reloads across
   line shifts, and reset when the hunk's changed content changes or on
   scope/session or clear-all changes.
-- Forge sinks: =bldiff submit [--gh|--glab|--tangled]= and the TUI's =S= /
+- Forge sinks: =hemd submit [--gh|--glab|--tangled]= and the TUI's =S= /
   =Submit PR comments= commands (plus explicit GitHub/GitLab/Tangled palette
   entries) check CLI auth, remember the chosen forge in
-  =.git/bldiff/forge=, and show one master-stack floating widget: summary
+  =.git/hemd/forge=, and show one master-stack floating widget: summary
   left, review-state radio buttons top right, review-comment composer bottom
   right. Only =[comment]= entries
   are posted through =gh=, =glab= (draft review + bulk publish), or =tangled=
@@ -102,9 +103,9 @@ Works today:
   (choosing a forge first if none is configured, then a fuzzy PR picker and
   the PR's target→source branches).
 - Sealing drafts into immutable submissions, markdown/JSON rendering,
-  per-consumer cursors, =.git/bldiff/= storage.
-- Agent control: =bldiff show <path[:line]>= moves the running TUI,
-  =bldiff next= jumps to the next file, =bldiff wait= blocks for the next
+  per-consumer cursors, =.git/hemd/= storage.
+- Agent control: =hemd show <path[:line]>= moves the running TUI,
+  =hemd next= jumps to the next file, =hemd wait= blocks for the next
   submission.
 - Auto-refresh: while idle, the TUI reloads when the scope's base drifts —
   worktree/index mtimes for uncommitted/unstaged (including new/untracked
@@ -119,13 +120,13 @@ Works today:
   run as background child jobs.
 - Hardcoded default palette with built-in themes (including =terminal-ansi=
   and gruvbox light/dark soft/medium/hard), user themes from
-  =~/.config/bldiff/themes/<name>.toml=, live theme preview via =Switch theme=,
-  a =bldiff.toml= override, a =--config= flag and an example config.
+  =~/.config/hemd/themes/<name>.toml=, live theme preview via =Switch theme=,
+  a =hemd.toml= override, a =--config= flag and an example config.
 
 Semantic anchors work out of the box with a built-in structural scanner for
 common brace languages (TypeScript/JavaScript, Rust, Go, C/C++, Java/Kotlin/
 Swift/C#/PHP/Scala/Dart/Zig, Blood) and Python functions/classes. Optional
-tree-sitter grammar plugins can be installed with =bldiff grammar install
+tree-sitter grammar plugins can be installed with =hemd grammar install
 <name|dir>= to parse the official ASTs instead; they are cached outside the
 repo, loaded at runtime, and any missing/corrupt plugin or parse failure falls
 back to the built-in scanner and quote relocation. Unsupported file types,
@@ -154,12 +155,12 @@ completion, rename, or formatting).
 #+begin_src sh
 # with Nix
 direnv allow          # or: nix develop
-nix build .#bldiff    # package built through make
+nix build .#hemd    # package built through make
 nix flake check       # runs make check/test/smoke/bench in a sandbox
 
 # without Nix: Blood 0.0.28 and make on PATH (Clang 16+ for native builds)
 blood pkg fetch       # once per checkout, installs package provenance receipts
-make build            # -> ./bldiff
+make build            # -> ./hemd
 #+end_src
 
 =package.lock= pins Blood's bundled packages (=tui=, =terminal=, =ui.tokens=, =fuzzy=, =diff=, =git=, =git.config= and
@@ -167,50 +168,50 @@ their transitive dependencies) to tag =v0.0.28=.
 
 * Use
 
-Run =bldiff= in a repo with uncommitted changes; put your agent in the pane
+Run =hemd= in a repo with uncommitted changes; put your agent in the pane
 beside it.
 
 #+begin_src text
-bldiff [--config FILE]        review uncommitted changes in the TUI
-bldiff show <path[:line]>     move the running TUI to a file or line
-bldiff next                   move the running TUI to the next changed file
-bldiff scope [--json]         print the active review scope (saved view fallback)
-bldiff wait [--json]          print the next sealed submission (blocks)
-bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge
-bldiff clear                   remove all local bldiff state (.git/bldiff)
-bldiff skill                   print the agent skill in markdown
-bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin
-bldiff grammar update [name...]  rebuild installed grammar plugins
-bldiff grammar list            list installed grammar plugins
-bldiff grammar remove <name>   remove an installed grammar plugin
-bldiff grammar doctor          check compiler/git/cache and installed plugins
-bldiff --help | --version
+hemd [--config FILE]        review uncommitted changes in the TUI
+hemd show <path[:line]>     move the running TUI to a file or line
+hemd next                   move the running TUI to the next changed file
+hemd scope [--json]         print the active review scope (saved view fallback)
+hemd wait [--json]          print the next sealed submission (blocks)
+hemd submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge
+hemd clear                   remove all local hemd state (.git/hemd)
+hemd skill                   print the agent skill in markdown
+hemd grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin
+hemd grammar update [name...]  rebuild installed grammar plugins
+hemd grammar list            list installed grammar plugins
+hemd grammar remove <name>   remove an installed grammar plugin
+hemd grammar doctor          check compiler/git/cache and installed plugins
+hemd --help | --version
 #+end_src
 
 The loop:
 
-1. The agent edits files and runs =bldiff show src/auth.ts:40= to point you
+1. The agent edits files and runs =hemd show src/auth.ts:40= to point you
    at the change.
-2. You review in bldiff; =<leader> t= adds a =[todo]= (for the agent), =<leader> a= adds an
+2. You review in hemd; =<leader> t= adds a =[todo]= (for the agent), =<leader> a= adds an
    =[ask]= (payload =[question]=, for the agent), and =<leader> c= adds a PR comment
    (for forges) — optionally after =v= over a range. =Ctrl-s= or =Enter=
    saves the comment box.
 3. =s= seals all drafts into a submission. They stay visible marked sent.
    Todos and asks stay local for the agent; only PR comments are posted to
    forges.
-4. The agent, blocked in =bldiff wait=, receives the submission as markdown
+4. The agent, blocked in =hemd wait=, receives the submission as markdown
    (or =--json=): it applies each =[todo]= and answers each =[question]=
    without changing code for it. Re-running =wait= blocks again.
-5. The agent edits again; bldiff shows a dirty badge. =r= reloads and
+5. The agent edits again; hemd shows a dirty badge. =r= reloads and
    relocates comments inside their enclosing semantic node (tree-sitter plugin
    or built-in scanner) when possible, otherwise by their quoted lines.
    While idle (no composer/picker/visual range/re-anchor/submit-plan/search/
    editor, pending key chord or clear-confirm, and no forge/grammar job),
-   bldiff also auto-reloads when the scope's base drifts — worktree/index
+   hemd also auto-reloads when the scope's base drifts — worktree/index
    mtimes for the uncommitted/unstaged scopes (including new or untracked
    files), the index only for staged, and nothing for commit/branch scopes —
    and defers the reload (keeping the dirty badge) until the modal closes.
-6. Optionally, =bldiff submit= (or =S= / the =:= command palette's
+6. Optionally, =hemd submit= (or =S= / the =:= command palette's
    =Submit PR comments= commands in the TUI) opens the master-stack floating
    review widget: summary on the left, review-state radio buttons top right,
    and the review-comment composer bottom right. =Tab= / =Shift-Tab= moves
@@ -250,7 +251,7 @@ The loop:
 | =<leader> t= | add a =[todo]= for the agent on the current line |
 | =<leader> a= | add an =[ask]= (payload =[question]=) for the agent |
 | =<leader> c= | add a PR comment for the forge (yellow border in example config) |
-| =y= | copy the current diff line, or the =v= range, as raw source lines (=+ / - / space diff prefixes stripped=) to the clipboard (=/usr/bin/pbcopy= / =wl-copy= / =xclip= / =xsel=, or OSC 52 fallback); =$BLDIFF_CLIPBOARD= overrides the command (whitespace-separated) |
+| =y= | copy the current diff line, or the =v= range, as raw source lines (=+ / - / space diff prefixes stripped=) to the clipboard (=/usr/bin/pbcopy= / =wl-copy= / =xclip= / =xsel=, or OSC 52 fallback); =$HEMD_CLIPBOARD= overrides the command (whitespace-separated) |
 | =s= | send (seal) live drafts as one submission; stale drafts are skipped and stay drafts |
 | =r= | reload the diff; relocate comments, keeping stale ones in the bottom section |
 | =d= | diff scope picker (fuzzy filter, commits, branches) |
@@ -271,7 +272,7 @@ The loop:
 | =Y= | sync PR comments (=sync_pr=; background spinner; resets the periodic timer) |
 | =:= then =Switch forge= | change the saved forge and update the header indicator |
 | =:= then =Sync PR comments= | same as =Y= |
-| =:= then =Clear all bldiff state= | confirmation picker; removes the whole =.git/bldiff= tree and resets the TUI to uncommitted |
+| =:= then =Clear all hemd state= | confirmation picker; removes the whole =.git/hemd= tree and resets the TUI to uncommitted |
 | =C= then =C= | clear comment state for the current scope/session (=Esc= cancels) |
 | =Tab= / =Shift-Tab= in the submit widget | focus Summary → Review state → Review comment (all three tiles stay visible) |
 | =Ctrl-s= in the submit widget | open the small send-confirmation popup (=Enter= confirms, =Esc= goes back) |
@@ -365,7 +366,7 @@ subtree for a directory) reviewed/unreviewed, and other diff-only commands
 are refused with a hint instead of touching the diff cursor. Directory
 collapse state is in-memory per scope; review marks are persisted per branch
 and scope/PR session (the same session keys as comments) in
-=.git/bldiff/progress/<branch>/<session>.json=; restarting bldiff or
+=.git/hemd/progress/<branch>/<session>.json=; restarting hemd or
 switching back to a scope restores its marks, while edited/split/merged hunks
 drop off on reload.
 
@@ -391,10 +392,10 @@ and sealed history); other scope sessions and sealed submissions under
 =d= opens a floating picker listing the eleven scopes: the eight diff scopes
 plus =My pull requests= (authored by you), =My pull request reviews= (you are
 a reviewer), and =Any pull request=. The PR scopes ask for a forge if none is
-configured, save it to =.git/bldiff/forge=, then open a fuzzy PR picker and
+configured, save it to =.git/hemd/forge=, then open a fuzzy PR picker and
 load the chosen PR from its target→source branches. The selected scope and
-PR are saved per branch under =.git/bldiff/views/= and restored the next time
-bldiff starts on that branch; the PR title appears in the header/status and
+PR are saved per branch under =.git/hemd/views/= and restored the next time
+hemd starts on that branch; the PR title appears in the header/status and
 its drafts stay associated with that PR session. Modes that compare refs
 open a second picker:
 
@@ -459,13 +460,13 @@ when the job finishes.
   =diff=.
 
 #+begin_src sh
-bldiff grammar install python          # clone pinned grammar + compile plugin
-bldiff grammar install ./my-grammar    # local grammar directory
-bldiff grammar update                  # rebuild all installed grammars
-bldiff grammar update python           # rebuild selected installed grammars
-bldiff grammar list
-bldiff grammar doctor                  # check compiler/git/cache/plugins
-bldiff grammar remove python
+hemd grammar install python          # clone pinned grammar + compile plugin
+hemd grammar install ./my-grammar    # local grammar directory
+hemd grammar update                  # rebuild all installed grammars
+hemd grammar update python           # rebuild selected installed grammars
+hemd grammar list
+hemd grammar doctor                  # check compiler/git/cache/plugins
+hemd grammar remove python
 #+end_src
 
 Prebuilt plugins (no git/compiler needed): configure either
@@ -473,17 +474,17 @@ Prebuilt plugins (no git/compiler needed): configure either
 - =[grammars.<name>] prebuilt = "https://host/plugin.so"= (or a local path /
   =file://...=) with optional =sha256 = "<hex>"= — installs by copying/downloading
   the shared library and writing metadata (curl is used for http(s) URLs;
-  =$BLDIFF_CURL= overrides it); =update= re-downloads from the recorded URL, or
+  =$HEMD_CURL= overrides it); =update= re-downloads from the recorded URL, or
 - =[treesitter] prebuilt_registry = "path-or-url/registry.json"= — a JSON
   manifest ={"grammars":[{"name":"java","symbol":"tree_sitter_java",
   "file_types":["java"],"url":"https://host/java.so","sha256":"..."}]}=.
-  =bldiff grammar install <name>= checks the registry before cloning/building
+  =hemd grammar install <name>= checks the registry before cloning/building
   known grammars; entries without a symbol derive =tree_sitter_<name>=.
   Checksums are verified when provided and mismatches are refused; prebuilt
   plugins are native code from a trusted registry (same trust caveat as
   compiled plugins).
 
-When an installed grammar parses a review snapshot, bldiff extracts node
+When an installed grammar parses a review snapshot, hemd extracts node
 syntax spans (comments muted, strings green, numbers yellow, keywords magenta,
 types blue using the existing palette) and paints them over diff rows; rows
 without syntax spans keep the normal diff colors. Built-in lightweight
@@ -501,7 +502,7 @@ crossing hunk boundaries.
   =src/parser.c= and =src/tree_sitter/parser.h=; official repos ship these.
   Optional external scanners =src/scanner.c=, =src/scanner.cc= or
   =src/scanner.cpp= are compiled in (=CXX= for C++). If parser files are
-  missing but =grammar.js= is present, bldiff copies the grammar to a temp
+  missing but =grammar.js= is present, hemd copies the grammar to a temp
   directory and runs =tree-sitter generate= there when the CLI is available
   (so the source checkout is never modified); without the CLI it reports the
   missing parser files. Manifest file-types are normalized to lowercase with
@@ -509,16 +510,16 @@ crossing hunk boundaries.
   =Makefile=/=GNUmakefile= and =.bashrc=/=.bash_profile= match too.
 - Grammar plugins are compiled into shared libraries (only the generated
   parser/scanner, ~tens of KB): =parser.c= is compiled as C and scanners as
-  C or C++ (=$CXX=, then linked into the shared plugin). bldiff itself
+  C or C++ (=$CXX=, then linked into the shared plugin). hemd itself
   vendors the tree-sitter C runtime and a small bridge; the
   plugin is loaded when a review is loaded and returns a compact node stream.
   Loaded plugin handles are cached per process and reloaded if the plugin file
   changes on disk (size/mtime stamp).
-- Cache location: =$BLDIFF_GRAMMAR_DIR= if set, else
-  =$XDG_DATA_HOME/bldiff/grammars=, else =~/.local/share/bldiff/grammars=.
+- Cache location: =$HEMD_GRAMMAR_DIR= if set, else
+  =$XDG_DATA_HOME/hemd/grammars=, else =~/.local/share/hemd/grammars=.
   Each grammar has its own directory with =plugin.so= (or =.dylib= on macOS)
   and =meta.json= (=name=, =symbol=, =file_types=, =source=).
-- Configurable in =bldiff.toml= (see Configuration): =[treesitter] enabled=
+- Configurable in =hemd.toml= (see Configuration): =[treesitter] enabled=
   (default =true=; =false= disables parsing/enrichment/auto-update/
   auto-install/prompts and keeps the built-in scanner), =auto_install =
   ["python", ...]= (installed on TUI startup when missing), =auto_update=
@@ -535,7 +536,7 @@ crossing hunk boundaries.
   ="."=), =ref = "tag-or-branch"=, and optional =types = ["ext", ...]= for
   prompt extension mapping. Installs record file types from the grammar
   manifest. Startup order is auto_update then auto_install. For safety,
-  auto_install/auto_update from a repo-local bldiff.toml are ignored (a cloned
+  auto_install/auto_update from a repo-local hemd.toml are ignored (a cloned
   repo cannot trigger native grammar compilation/loading merely on startup);
   use explicit --config FILE or a user config with no repo-local file.
 - Runtime behavior: missing cache directory, missing/corrupt plugin, ABI
@@ -548,7 +549,7 @@ crossing hunk boundaries.
   the current builtin pin, else the source/path/ref recorded in the plugin's
   =meta.json= at install time. Local sources recompile the current working
   tree; branch refs (e.g. =master=, =main=) pick up the latest commit; pinned
-  tags rebuild that commit (update bldiff or change =ref= to move tags). A
+  tags rebuild that commit (update hemd or change =ref= to move tags). A
   failed compile leaves the previous plugin/meta untouched.
 - Grammar plugins are native code. Install only trusted local grammars or the
   pinned known repos; =install= does not auto-download on file open unless an
@@ -568,11 +569,11 @@ listed in their manifest (e.g. =mini= fixture in tests).
 
 Colors live in a =Palette= loaded when the TUI starts:
 
-1. =<repo-root>/bldiff.toml= if present,
-2. else =$XDG_CONFIG_HOME/bldiff/config.toml= if set and present,
-3. else =~/.config/bldiff/config.toml=.
+1. =<repo-root>/hemd.toml= if present,
+2. else =$XDG_CONFIG_HOME/hemd/config.toml= if set and present,
+3. else =~/.config/hemd/config.toml=.
 
-First existing file wins. =bldiff --config FILE= (also =-c FILE=,
+First existing file wins. =hemd --config FILE= (also =-c FILE=,
 =--config=FILE=) skips discovery and loads FILE on top of the defaults; an
 unreadable file exits 2. Without a config file the default palette uses
 hardcoded colors (gruvsimple-inspired dark, independent of the terminal
@@ -587,8 +588,8 @@ Select a theme with =[ui] theme = "name"=. Built-ins: =default=,
 =tokyo-night=, =nord=, =dracula=, =solarized-light=, and gruvbox variants
 =gruvbox-dark-{soft,medium,hard}= / =gruvbox-light-{soft,medium,hard}=
 (background-specific soft/medium/hard palettes). User themes live in the =themes/=
-folder next to the global config.toml — =$XDG_CONFIG_HOME/bldiff/themes/= or
-=~/.config/bldiff/themes/=. Each =<name>.toml= file is a theme whose name is
+folder next to the global config.toml — =$XDG_CONFIG_HOME/hemd/themes/= or
+=~/.config/hemd/themes/=. Each =<name>.toml= file is a theme whose name is
 the filename stem; it accepts the same color syntax as =[colors]= (inside
 =[colors]= or as flat top-level keys) and may set only the keys it wants.
 User files override built-in themes with the same name. =[colors]= in the
@@ -714,26 +715,26 @@ The example config lists all built-in grammar sources under
 =[grammars.<name>]= so they can be overridden or pointed at local checkouts.
 Tests enforce that every builtin grammar name has an entry there.
 
-See [[file:example-config/bldiff.toml][example-config/bldiff.toml]] for the
+See [[file:example-config/hemd.toml][example-config/hemd.toml]] for the
 gruvsimple.nvim-based palette and full keymap used in development; tests
 assert that file lists every configurable color key and mirrors every
 default keybind.
 
 * Agent skill
 
-=bldiff skill= prints a markdown skill describing the review loop for any CLI
+=hemd skill= prints a markdown skill describing the review loop for any CLI
 agent. Wire it into your harness as a skill or slash command (for example
-`/bldiff-review`) that tells the agent to read the output of =bldiff skill=
-and then enter the loop with =bldiff wait=. The text covers =[todo]= vs
-=[question]= vs =[comment]=, quoted-line matching, =bldiff show= /
-=bldiff next=, =--json= output, and that forge posting is user-driven.
+`/hemd-review`) that tells the agent to read the output of =hemd skill=
+and then enter the loop with =hemd wait=. The text covers =[todo]= vs
+=[question]= vs =[comment]=, quoted-line matching, =hemd show= /
+=hemd next=, =--json= output, and that forge posting is user-driven.
 
 * Forge submission and threads
 
-=bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= posts
+=hemd submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]= posts
 the next pending sealed submission for the chosen forge consumer and advances
 that forge's cursor only on success. Passing a forge flag saves it to
-=.git/bldiff/forge=; without a flag =bldiff submit= reuses the saved forge
+=.git/hemd/forge=; without a flag =hemd submit= reuses the saved forge
 or prompts for one on first use. Providing =--state= (=comment=, =approved=,
 =request-changes=) skips the interactive review-state/comment prompt (used
 by the TUI's background posting child). Before posting, each sink checks the CLI's authentication and
@@ -763,7 +764,7 @@ review. In the comment pane =Enter= inserts a newline, =Ctrl-o= opens
 confirmation or cancels the widget without posting. Only =[comment]= entries
 are posted to forges; =[todo]= and =[ask]= entries stay local for the agent
 with a warning. Comments whose file is not part of the PR/MR diff are also
-dropped with warnings (shown in the summary and on the CLI as =bldiff:
+dropped with warnings (shown in the summary and on the CLI as =hemd:
 warning: ...=). If there is no pending submission yet, seal drafts with =s=
 first.
 
@@ -788,7 +789,7 @@ resolved state is synced for GitLab notes and GitHub review threads (GraphQL
 metadata). =X= resolves/unresolves the selected discussion in the background
 and persists the resolved marker locally; Tangled is capability-gated.
 GitLab draft posting keeps a per-submission retry journal under
-=.git/bldiff/forge-attempts/=: already-created drafts, publish, and approve
+=.git/hemd/forge-attempts/=: already-created drafts, publish, and approve
 steps are skipped on retry after a midway failure, and the journal clears once
 the forge cursor advances. =E= opens a picker of your own comments when a
 thread has several instead of always choosing the last one. Deleting
@@ -798,7 +799,7 @@ synced comment is refused. Sync also runs automatically after
 selecting a PR scope, when restoring a saved PR scope on startup, and
 immediately after a successful forge submission/review from the TUI, and
 periodically when =[forge] sync_interval > 0= (idle PR scopes only; no status
-churn when nothing changed). When =Y= is pressed without a selected PR, bldiff
+churn when nothing changed). When =Y= is pressed without a selected PR, hemd
 resolves the current branch's PR in the background before syncing, and PR
 listing for the =My pull requests= / =My reviews= / =Any pull request= scopes
 also runs as a background child job (spinner status, picker opens on success).
@@ -807,8 +808,8 @@ also runs as a background child job (spinner status, picker opens on success).
 be resolved/unresolved; Tangled replies remain another top-level comment. Clipboard
 copy uses =/usr/bin/pbcopy= (or =pbcopy=) on macOS and
 =wl-copy=/=xclip=/=xsel= on Linux, falling back to the terminal's OSC 52
-escape when no utility is available; =$BLDIFF_CLIPBOARD= overrides the
-command. A running TUI reacts to external =bldiff clear= within the 500 ms
+escape when no utility is available; =$HEMD_CLIPBOARD= overrides the
+command. A running TUI reacts to external =hemd clear= within the 500 ms
 loop tick. See DESIGN §9/§13.
 
 - *GitHub* (=gh=): =gh pr view= finds the current branch's PR; one review is
@@ -853,16 +854,16 @@ GitLab midway failures are retried idempotently via the attempt journal.
 
 * Storage
 
-=bldiff clear= removes the whole =.git/bldiff= state tree (drafts/sessions,
+=hemd clear= removes the whole =.git/hemd= state tree (drafts/sessions,
 saved views, submissions, consumer cursors, and the saved forge choice); it is
-safe to run when no state exists. The TUI's =:= → =Clear all bldiff state=
+safe to run when no state exists. The TUI's =:= → =Clear all hemd state=
 command offers the same full reset after a confirmation picker and resets back
-to the uncommitted scope; a running TUI also notices external =bldiff clear=
+to the uncommitted scope; a running TUI also notices external =hemd clear=
 and resets itself (cancelling stale in-flight forge results). =C C= in the TUI
 clears only the active scope/session.
 
 Everything is local to the checkout, inside the worktree's git dir
-(=<git-dir>/bldiff/=; a linked worktree gets its own):
+(=<git-dir>/hemd/=; a linked worktree gets its own):
 
 - =branches/<branch-key>.json= — drafts + sealed comments for the branch's
   default uncommitted scope (comments carry optional =anchor=, =submission_id=,
@@ -873,7 +874,7 @@ Everything is local to the checkout, inside the worktree's git dir
   state; =C C= clears only the active session. Legacy branch state is adopted
   by the first non-default session selected before a saved view exists;
 - =views/<branch-key>.json= — saved last scope (and selected PR/MR metadata)
-  restored when bldiff starts on that branch;
+  restored when hemd starts on that branch;
 - =forge= — persisted forge choice (=gh=, =glab=, or =tangled=);
 - =submissions/<id>.json= — submissions (JSON source of truth for =wait
   --json= and forge submission; carry additive =session= and =retired= flags;
@@ -882,11 +883,11 @@ Everything is local to the checkout, inside the worktree's git dir
 - =consumers/<name>.cursor= — last submission id handed to each consumer
   (=agent= today; =gh=, =glab=, =tangled= for forge submission).
 
-The control socket lives at =$TMPDIR/bldiff/<hash-of-git-dir>.sock= (kept
+The control socket lives at =$TMPDIR/hemd/<hash-of-git-dir>.sock= (kept
 out of =.git/= because of the short Unix socket path limit). Tree-sitter
 grammar plugins are machine/global, not branch state: they live under
-=$BLDIFF_GRAMMAR_DIR= / =$XDG_DATA_HOME/bldiff/grammars= /
-=~/.local/share/bldiff/grammars=.
+=$HEMD_GRAMMAR_DIR= / =$XDG_DATA_HOME/hemd/grammars= /
+=~/.local/share/hemd/grammars=.
 
 * Development
 
@@ -920,7 +921,7 @@ comment-box selection, draft edit/delete/clear, stale-comment visibility,
 manual re-anchoring (row/range/cancel/refusal) and send skipping, centering, configurable
 keybind chains and the command palette/keybind list, the readline helper and
 kill ring, editor selection/argv and the fake-editor temp-file roundtrip,
-the config parser (including that =example-config/bldiff.toml= lists every
+the config parser (including that =example-config/hemd.toml= lists every
 color key and default keybind), the agent skill text, forge
 payload/argv/review-state mapping, PR and thread JSON parsers, Tangled
 ticket parsing, persisted discussion rendering/collapse/reply-edit/indent
@@ -941,7 +942,7 @@ bench= runs the pure benchmarks in =bench_tests.blood=.
 | =ffi/ts_shim.c= | C bridge: cached dlopen grammar plugin, parse, emit compact node blob |
 | =vendor/tree-sitter/= | vendored tree-sitter v0.27.1 C runtime + license (MIT/ICU) |
 | =repo.blood= | git scopes, row building, quote fallback relocation, commit/branch lists |
-| =store.blood= | =.git/bldiff/= files and cursors |
+| =store.blood= | =.git/hemd/= files and cursors |
 | =clipboard.blood= | platform clipboard command selection + stdin write for =y= copy |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
 | =config.blood= | config discovery, theme file loading, and =[colors]=/[keys]=/[ui]=/[treesitter]=/[lsp.*]=/[grammars.*]= parsing |
@@ -951,7 +952,7 @@ bench= runs the pure benchmarks in =bench_tests.blood=.
 | =input.blood= | readline layer and kill ring shared by composer and picker |
 | =editor.blood= | =$EDITOR= discovery, argv, launching, temp-file body roundtrip |
 | =app.blood= | TUI state, keybind dispatch, command palette, pickers, line building, painting |
-| =skill.blood= | embedded agent skill markdown printed by =bldiff skill= |
+| =skill.blood= | embedded agent skill markdown printed by =hemd skill= |
 | =forge.blood= | GitHub/GitLab/Tangled command builders and submission sinks |
 | =main.blood= | CLI verbs, =wait= loop, =skill=, TUI host loop |
 | =tools/gen_pkg_cache.py= | offline Blood package cache used by =flake.nix= builds/checks |
@@ -961,5 +962,5 @@ bench= runs the pure benchmarks in =bench_tests.blood=.
 
 * Neovim and the agent
 
-bldiff only needs a CLI harness that can run shell commands: =bldiff show=
-and =bldiff wait= are plain CLI. Anything that can call them works.
+hemd only needs a CLI harness that can run shell commands: =hemd show=
+and =hemd wait= are plain CLI. Anything that can call them works.

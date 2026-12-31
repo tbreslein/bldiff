@@ -1,4 +1,4 @@
-namespace bldiff
+namespace hemd
 
 priv fn forge_comment(id: u64, file: str, side: Side, start: u64, end: u64, body: str) -> Comment {
     Comment {
@@ -111,7 +111,7 @@ test "tangled combined comment body and ticket id parsing" {
         ],
     }
     let body: str = tangled_comment_body(sub.clone())
-    assert body.contains("bldiff review — branch feature/x, HEAD abc (2 comment(s))")
+    assert body.contains("hemd review — branch feature/x, HEAD abc (2 comment(s))")
     assert body.contains("[todo] src/a.ts:10-12")
     assert body.contains("  fix\n  this\n")
     assert body.contains("  > quoted line\n")
@@ -218,7 +218,7 @@ test "thread metadata parses GitHub GraphQL resolved state and GitLab resolved n
 
 test "gitlab attempt journal tracks drafts, publish, and completion" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
-        let t = std.test.TempDir.with_prefix("bldiff-glab-attempt")?
+        let t = std.test.TempDir.with_prefix("hemd-glab-attempt")?
         defer t.close_quiet()
         let git_dir: str = std.path.join(t.path(), ".git")
         try { std.sys.Fs.make_dir_all(git_dir.clone())? } catch { _ => assert false }

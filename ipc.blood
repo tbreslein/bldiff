@@ -1,6 +1,6 @@
-/// The per-repo control socket the running TUI owns: the `bldiff` CLI sends one-line text
+/// The per-repo control socket the running TUI owns: the `hemd` CLI sends one-line text
 /// commands (`show <file>[:line]`, `next`) and gets a one-line reply.
-namespace bldiff
+namespace hemd
 
 const HEX: str = "0123456789abcdef"
 
@@ -26,10 +26,10 @@ pub fn fnv1a(s: str) -> u64 {
     h
 }
 
-/// `$TMPDIR/bldiff/<fnv(git-dir)>.sock` — short enough for macOS's ~104 byte sun_path limit.
+/// `$TMPDIR/hemd/<fnv(git-dir)>.sock` — short enough for macOS's ~104 byte sun_path limit.
 pub fn socket_path(git_dir: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let base: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
-    let dir: str = std.path.join(base, "bldiff")
+    let dir: str = std.path.join(base, "hemd")
     let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => () }
     std.path.join(dir, "${hex_u64(fnv1a(git_dir))}.sock")
 }

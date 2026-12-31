@@ -1,6 +1,6 @@
-/// Git-backed diff loading for bldiff: turns any review scope into rows the TUI can paint,
+/// Git-backed diff loading for hemd: turns any review scope into rows the TUI can paint,
 /// plus the pure helpers that turn a pair of blobs into those rows and relocate comments.
-namespace bldiff
+namespace hemd
 
 /// The eight ways to pick a diff, agreed in DESIGN.org.
 @derive(std.Eq, std.Show, Copy)

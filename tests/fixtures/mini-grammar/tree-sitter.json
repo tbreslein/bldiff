@@ -13,6 +13,6 @@
   "metadata": {
     "version": "0.1.0",
     "license": "MIT",
-    "description": "Tiny fixture grammar for bldiff grammar-plugin tests"
+    "description": "Tiny fixture grammar for hemd grammar-plugin tests"
   }
 }

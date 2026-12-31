@@ -1,4 +1,4 @@
-// Syntax highlighting demo for bldiff (works without a grammar plugin).
+// Syntax highlighting demo for hemd (works without a grammar plugin).
 import { readFile } from "node:fs/promises";
 
 export interface ReviewSummary {

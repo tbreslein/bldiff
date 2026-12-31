@@ -1,6 +1,6 @@
 /// Discoverable pure/poll benchmarks (`blood bench bench_tests.blood`) for the
 /// review loop's projection, collapse, relocation, and drift signatures.
-namespace bldiff
+namespace hemd
 
 priv fn bench_make_review() -> Review {
     let old_text = ""

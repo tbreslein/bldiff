@@ -13,6 +13,6 @@
   "metadata": {
     "version": "0.1.0",
     "license": "MIT",
-    "description": "Tiny C++-scanner fixture grammar for bldiff tests"
+    "description": "Tiny C++-scanner fixture grammar for hemd tests"
   }
 }

@@ -1,8 +1,8 @@
 /// Platform clipboard helper for the `y` copy command.
-namespace bldiff
+namespace hemd
 
 priv fn clipboard_override() -> Option<Vec<str>> needs { std.sys.Env } {
-    match std.sys.Env.var_non_empty("BLDIFF_CLIPBOARD") {
+    match std.sys.Env.var_non_empty("HEMD_CLIPBOARD") {
         .Some(cmd) => {
             let out: Vec<str> = []
             for raw in cmd.split(" ") {
@@ -15,7 +15,7 @@ priv fn clipboard_override() -> Option<Vec<str>> needs { std.sys.Env } {
     }
 }
 
-/// Clipboard command candidates in preference order. `$BLDIFF_CLIPBOARD` overrides
+/// Clipboard command candidates in preference order. `$HEMD_CLIPBOARD` overrides
 /// autodetection with a whitespace-split command line.
 pub fn clipboard_candidates() -> Vec<Vec<str>> needs { std.sys.Env } {
     match clipboard_override() {
