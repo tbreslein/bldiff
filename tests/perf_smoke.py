@@ -88,9 +88,9 @@ def main() -> int:
             tmux("send-keys", "-t", session, "j")
             wait_for(session, "▾ @@", 2.0)
             t0 = time.monotonic()
-            tmux("send-keys", "-t", session, "Space")
+            tmux("send-keys", "-t", session, "Space", "Space")
             collapse = wait_for(session, "▸ @@", 2.0)
-            tmux("send-keys", "-t", session, "Space")
+            tmux("send-keys", "-t", session, "Space", "Space")
             expand = wait_for(session, "▾ @@", 2.0)
             _ = t0
         finally:
