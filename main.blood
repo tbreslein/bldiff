@@ -1006,9 +1006,16 @@ struct ForgeChild {
     job: ForgeJob
 }
 
-struct LspChild {
-    child: std.sys.IoChild
+struct LspInflight {
+    server: str
+    id: u64
     job: LspJob
+}
+
+struct LspRuntime {
+    sessions: Vec<LspSession>
+    failed: Vec<str>
+    inflight: Option<LspInflight>
 }
 
 fn spawn_grammar_child(job: GrammarJob, forced_config: str) -> Option<GrammarChild> needs { std.sys.Process } {
@@ -1218,75 +1225,214 @@ fn poll_forge_child(mut ui: Ui, move active: Option<ForgeChild>) -> Option<Forge
     }
 }
 
-fn spawn_lsp_child(job: LspJob, forced_config: str) -> Option<LspChild> needs { std.sys.Process, std.sys.Fs } {
-    let exe_opt: Option<str> = try { .Some(std.sys.Process.self_path()?) } catch { _ => .None }
-    let .Some(exe) = exe_opt else {
+fn lsp_fail_job(mut ui: Ui, job: LspJob, error: str) needs { std.sys.Fs } {
+    if job.source_file.len() > 0u64 {
         let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
-        return .None
     }
-    let cmd: std.sys.Command = std.sys.command(exe)
-    if forced_config.len() > 0u64 {
-        std.sys.arg(mut cmd, "--config".clone())
-        std.sys.arg(mut cmd, forced_config.clone())
-    }
-    std.sys.arg(mut cmd, "lsp-query".clone())
-    std.sys.arg(mut cmd, "--path".clone())
-    std.sys.arg(mut cmd, job.path.clone())
-    std.sys.arg(mut cmd, "--line".clone())
-    std.sys.arg(mut cmd, "${job.line}")
-    std.sys.arg(mut cmd, "--column".clone())
-    std.sys.arg(mut cmd, "${job.column}")
-    std.sys.arg(mut cmd, "--source-file".clone())
-    std.sys.arg(mut cmd, job.source_file.clone())
-    std.sys.arg(mut cmd, "--kind".clone())
-    std.sys.arg(mut cmd, if job.kind is LspQueryKind.Definition { "definition".clone() } else { "hover".clone() })
-    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
-        stdin: std.sys.StdinMode.Null,
-        stdout: std.sys.Stream.Capture,
-        stderr: std.sys.Stream.Capture,
-        own_group: true,
-        reset_sigpipe: true,
-    }
-    let child_opt: Option<std.sys.IoChild> = try { .Some(std.sys.spawn_io(cmd, opts)?) } catch { _ => .None }
-    let .Some(child) = child_opt else {
-        let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
-        return .None
-    }
-    .Some(LspChild { child, job: job.clone() })
+    finish_lsp_job(mut ui, job, false, "", error)
 }
 
-fn poll_lsp_child(mut ui: Ui, move active: Option<LspChild>) -> Option<LspChild> needs { std.sys.Process } {
-    let .Some(run) = move active else { return .None }
-    let waited: std.Option<std.sys.Exit> = try {
-        run.child.wait_within(0u64)?
-    } catch {
-        _ => {
-            run.child.abort()
-            finish_lsp_job(mut ui, run.job.clone(), false, "", "could not poll LSP command")
-            return .None
-        },
+fn lsp_step(mut ui: Ui, mut rt: LspRuntime, root: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let changed: bool = false
+    let paths: Vec<str> = []
+    for f in ui.review.files { paths.push(f.path.clone()) }
+    let required: Vec<str> = lsp_required_servers(ui.lsp.clone(), paths.view_of())
+    // Drop sessions and failures for servers no longer in the diff.
+    let old_sessions: Vec<LspSession> = move rt.sessions
+    let kept_sessions: Vec<LspSession> = []
+    while old_sessions.try_pop() is .Some(sess) {
+        if required.contains(sess.name.clone()) {
+            kept_sessions.push(sess)
+        } else {
+            changed = true
+            if rt.inflight is .Some(_) {
+                let inf = move rt.inflight
+                rt.inflight = .None
+                match inf {
+                    .Some(f) => {
+                        if f.server == sess.name {
+                            lsp_fail_job(mut ui, f.job, "language server stopped".clone())
+                        } else {
+                            rt.inflight = .Some(f)
+                        }
+                    },
+                    .None => (),
+                }
+            }
+            abort_lsp_session(move sess)
+        }
     }
-    match waited {
-        .Some(_) => {
-            let output: std.sys.Output = try {
-                run.child.close()?
-            } catch {
-                _ => {
-                    finish_lsp_job(mut ui, run.job.clone(), false, "", "could not collect LSP output")
-                    return .None
+    std.Vec.drain_with(move old_sessions, { move sess => abort_lsp_session(move sess) })
+    rt.sessions = kept_sessions
+    let kept_failed: Vec<str> = []
+    while rt.failed.try_pop() is .Some(name) {
+        if required.contains(name.clone()) { kept_failed.push(name) } else { changed = true }
+    }
+    rt.failed = kept_failed
+    // Start sessions for configured servers that now appear in the diff.
+    for name in required {
+        let have: bool = false
+        for i in 0..rt.sessions.len() {
+            if rt.sessions[i].name == name { have = true; break }
+        }
+        if have || rt.failed.contains(name.clone()) { continue }
+        match lsp_server_by_name(ui.lsp.clone(), name.clone()) {
+            .Some(srv) => match spawn_lsp_session(root.clone(), srv) {
+                .Some(sess) => {
+                    rt.sessions.push(sess)
+                    changed = true
                 },
+                .None => {
+                    rt.failed.push(name.clone())
+                    set_status(mut ui, "LSP: could not start ${name}")
+                    changed = true
+                },
+            },
+            .None => (),
+        }
+    }
+    // Pump server output and collect responses/failures.
+    let events: Vec<LspSessionEvent> = []
+    let kept_live: Vec<LspSession> = []
+    let polled_sessions: Vec<LspSession> = move rt.sessions
+    while polled_sessions.try_pop() is .Some(sess) {
+        let name: str = sess.name.clone()
+        let err_opt: Option<str> = poll_lsp_session(mut sess, mut events)
+        match err_opt {
+            .None => kept_live.push(sess),
+            .Some(error) => {
+                changed = true
+                rt.failed.push(name.clone())
+                abort_lsp_session(move sess)
+                if rt.inflight is .Some(_) {
+                    let inf = move rt.inflight
+                    rt.inflight = .None
+                    match inf {
+                        .Some(f) => {
+                            if f.server == name {
+                                lsp_fail_job(mut ui, f.job, error)
+                            } else {
+                                rt.inflight = .Some(f)
+                                set_status(mut ui, "LSP: ${name} — ${error}")
+                            }
+                        },
+                        .None => (),
+                    }
+                } else {
+                    set_status(mut ui, "LSP: ${name} — ${error}")
+                }
+            },
+        }
+    }
+    std.Vec.drain_with(move polled_sessions, { move sess => abort_lsp_session(move sess) })
+    rt.sessions = kept_live
+    let n_events: u64 = events.len()
+    for i in 0..n_events {
+        let ev = events[i].clone()
+        match ev {
+            LspSessionEvent.Response { id, body } => {
+                if rt.inflight is .Some(_) {
+                    let inf = move rt.inflight
+                    rt.inflight = .None
+                    match inf {
+                        .Some(f) => {
+                            if f.id == id {
+                                changed = true
+                                let res: LspQueryResult = lsp_parse_query_response(body, root.clone(), f.job.kind)
+                                finish_lsp_job(mut ui, f.job, true, std.json.encode(res), "")
+                            } else {
+                                rt.inflight = .Some(f)
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+            },
+        }
+    }
+    // Send one queued query once its session has finished initializing.
+    if rt.inflight is .None && ui.lsp_job is .Some(_) {
+        let job_opt: Option<LspJob> = ui.lsp_job.clone()
+        match job_opt {
+            .Some(job) => match lsp_server_for_path(ui.lsp.clone(), job.path.clone()) {
+                .None => {
+                    let taken = take_lsp_job(mut ui)
+                    match taken {
+                        .Some(j) => lsp_fail_job(mut ui, j, "no language server configured".clone()),
+                        .None => (),
+                    }
+                    changed = true
+                },
+                .Some(srv) => {
+                    let name: str = srv.name.clone()
+                    let ready_idx: Option<u64> = .None
+                    let have_session: bool = false
+                    for i in 0..rt.sessions.len() {
+                        if rt.sessions[i].name == name {
+                            have_session = true
+                            if rt.sessions[i].ready { ready_idx = .Some(i) }
+                            break
+                        }
+                    }
+                    if !have_session {
+                        if rt.failed.contains(name.clone()) {
+                            let taken = take_lsp_job(mut ui)
+                            match taken {
+                                .Some(j) => lsp_fail_job(mut ui, j, "language server ${name} is unavailable".clone()),
+                                .None => (),
+                            }
+                            changed = true
+                        }
+                    } else if ready_idx is .Some(_) {
+                        let idx: u64 = ready_idx ?? 0u64
+                        let sess_opt: Option<LspSession> = try { .Some(rt.sessions.remove(idx)?) } catch { _ => .None }
+                        match sess_opt {
+                            .Some(sess) => {
+                                let taken = take_lsp_job(mut ui)
+                                match taken {
+                                    .Some(j) => {
+                                        match lsp_session_send_query(mut sess, root.clone(), j.clone()) {
+                                            .Some(req_id) => {
+                                                rt.inflight = .Some(LspInflight { server: name, id: req_id, job: j })
+                                                changed = true
+                                            },
+                                            .None => {
+                                                lsp_fail_job(mut ui, j, "could not send LSP query".clone())
+                                                changed = true
+                                            },
+                                        }
+                                    },
+                                    .None => (),
+                                }
+                                rt.sessions.push(sess)
+                            },
+                            .None => (),
+                        }
+                    }
+                },
+            },
+            .None => (),
+        }
+    }
+    let new_status: str = lsp_sessions_status(rt.sessions.view_of())
+    if new_status != ui.lsp_sessions_busy {
+        ui.lsp_sessions_busy = new_status
+        changed = true
+    }
+    if ui.lsp_busy.len() > 0u64 || ui.lsp_sessions_busy.len() > 0u64 { ui.lsp_frame += 1u64 }
+    changed || ui.lsp_busy.len() > 0u64 || ui.lsp_sessions_busy.len() > 0u64 || ui.lsp_job is .Some(_) || rt.inflight is .Some(_)
+}
+
+fn lsp_runtime_shutdown(move rt: LspRuntime) needs { std.sys.Fs, std.sys.Process } {
+    std.Vec.drain_with(move rt.sessions, { move sess => abort_lsp_session(move sess) })
+    let inflight = move rt.inflight
+    match inflight {
+        .Some(f) => {
+            if f.job.source_file.len() > 0u64 {
+                let _ = try { std.sys.Fs.remove(f.job.source_file.clone())? } catch { _ => () }
             }
-            let ok: bool = match output.status {
-                std.sys.Exit.Code { code } => code == 0u8,
-                _ => false,
-            }
-            finish_lsp_job(mut ui, run.job.clone(), ok, output.stdout, output.stderr)
-            .None
         },
-        .None => {
-            ui.lsp_frame += 1u64
-            .Some(run)
-        },
+        .None => (),
     }
 }
 
@@ -1339,7 +1485,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let first_host: bool = true
     let active_grammar: Option<GrammarChild> = .None
     let active_forge: Option<ForgeChild> = .None
-    let active_lsp: Option<LspChild> = .None
+    let lsp_rt: LspRuntime = LspRuntime { sessions: [], failed: [], inflight: .None }
     while !quit && exit_code == 0u8 {
         let host: terminal.Host = tui.open_host(cfg)
         if !host.is_tty() {
@@ -1362,7 +1508,7 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             // 1. Feed terminal events.
             let animating: bool = active_grammar is .Some(_) || ui.grammar_job is .Some(_)
                 || active_forge is .Some(_) || ui.forge_job is .Some(_)
-                || active_lsp is .Some(_) || ui.lsp_job is .Some(_)
+                || ui.lsp_job is .Some(_) || ui.lsp_busy.len() > 0u64 || ui.lsp_sessions_busy.len() > 0u64
             let timeout_ns: u64 = if animating { 100_000_000u64 } else { 500_000_000u64 }
             let wait: u64 = std.u64.saturating_add(host.now(), timeout_ns)
             let got: i64 = host.read(wait, mut buf)
@@ -1433,24 +1579,8 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
             }
             active_forge = poll_forge_child(mut ui, move next_forge)
             if had_forge || active_forge is .Some(_) || ui.forge_busy.len() > 0u64 { redraw = true }
-            // 1d. Start/drain a background read-only LSP query child.
-            let had_lsp: bool = active_lsp is .Some(_) || ui.lsp_job is .Some(_)
-            let current_lsp: Option<LspChild> = move active_lsp
-            let next_lsp: Option<LspChild> = match current_lsp {
-                .Some(run) => .Some(run),
-                .None => match take_lsp_job(mut ui) {
-                    .Some(job) => match spawn_lsp_child(job.clone(), forced_path.clone()) {
-                        .Some(run) => .Some(run),
-                        .None => {
-                            finish_lsp_job(mut ui, job, false, "", "could not start LSP query")
-                            .None
-                        },
-                    },
-                    .None => .None,
-                },
-            }
-            active_lsp = poll_lsp_child(mut ui, move next_lsp)
-            if had_lsp || active_lsp is .Some(_) || ui.lsp_busy.len() > 0u64 { redraw = true }
+            // 1d. Reconcile persistent read-only LSP sessions with the diff and pump queries.
+            if lsp_step(mut ui, mut lsp_rt, root.clone()) { redraw = true }
             if maybe_periodic_sync(mut ui) { redraw = true }
             // 2. Serve socket requests from the bldiff CLI.
             let served: bool = false
@@ -1531,16 +1661,17 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
         },
         .None => (),
     }
-    match move active_lsp {
-        .Some(run) => {
-            let LspChild { child, job } = run
+    let pending_lsp = move ui.lsp_job
+    ui.lsp_job = .None
+    match pending_lsp {
+        .Some(job) => {
             if job.source_file.len() > 0u64 {
                 let _ = try { std.sys.Fs.remove(job.source_file)? } catch { _ => () }
             }
-            std.sys.IoChild.abort(move child)
         },
         .None => (),
     }
+    lsp_runtime_shutdown(move lsp_rt)
     match move listener { .Some(lfd) => std.os.close_quiet(lfd), .None => () }
     exit_code
 }

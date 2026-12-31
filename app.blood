@@ -295,6 +295,7 @@ pub struct Ui {
     pub lsp: LspSettings = LspSettings {},
     pub lsp_job: Option<LspJob> = .None,
     pub lsp_busy: str = "",
+    pub lsp_sessions_busy: str = "",
     pub lsp_frame: u64 = 0u64,
     pub lsp_popup: Option<LspPopup> = .None,
     pub lsp_locations: Vec<LspLocation> = [],
@@ -620,14 +621,19 @@ pub fn forge_busy_status(ui: Ui) -> str {
 }
 
 pub fn lsp_busy_status(ui: Ui) -> str {
-    if ui.lsp_busy.len() == 0u64 { return "" }
-    "${grammar_spinner_char(ui.lsp_frame)} ${ui.lsp_busy} — working…"
+    let text: str = ui.lsp_sessions_busy.clone()
+    if ui.lsp_busy.len() > 0u64 {
+        if text.len() > 0u64 { text.push(" · ") }
+        text.push(ui.lsp_busy.clone())
+    }
+    if text.len() == 0u64 { return "" }
+    "${grammar_spinner_char(ui.lsp_frame)} ${text} — working…"
 }
 
 fn active_busy_status(ui: Ui) -> str {
     if ui.forge_busy.len() > 0u64 { return forge_busy_status(ui) }
     if ui.grammar_busy.len() > 0u64 { return grammar_busy_status(ui) }
-    lsp_busy_status(ui)
+    "".clone()
 }
 
 pub fn take_forge_job(mut ui: Ui) -> Option<ForgeJob> {
@@ -1065,7 +1071,8 @@ pub fn maybe_auto_refresh(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, T
 }
 
 pub fn visible_rows(ui: Ui) -> u64 {
-    if ui.height > 3u64 { ui.height - 3u64 } else { 1u64 }
+    let base: u64 = if ui.height > 3u64 { ui.height - 3u64 } else { 1u64 }
+    if base > 1u64 && lsp_busy_status(ui).len() > 0u64 { base - 1u64 } else { base }
 }
 
 /// Sidebar width in cells (0 = hidden, too narrow, or collapsed).
@@ -3941,6 +3948,7 @@ fn reset_after_clear(mut ui: Ui, external: bool) needs { std.sys.Fs, std.sys.Env
     ui.forge_frame = 0u64
     ui.lsp_job = .None
     ui.lsp_busy = ""
+    ui.lsp_sessions_busy = ""
     ui.lsp_frame = 0u64
     ui.lsp_popup = .None
     ui.lsp_locations.clear()
@@ -7416,6 +7424,14 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     while y < body_h {
         let _ = terminal.put_str_clipped(mut g, body_x, body_top + y, body_w, "~", muted_style(pal))
         y += 1u64
+    }
+    // LSP busy line sits on its own row above the regular footer.
+    let lsp_line: str = lsp_busy_status(ui)
+    if lsp_line.len() > 0u64 && h >= 2u64 {
+        let lsp_y: u64 = h - 2u64
+        let _ = terminal.put_str(mut g, 0u64, lsp_y, repeat_text(" ", w), muted_style(pal))
+        let safe_lsp: str = std.text.escape_term_hazards(lsp_line)
+        let _ = terminal.put_str_clipped(mut g, 0u64, lsp_y, w, " ${safe_lsp}", muted_style(pal))
     }
     if ui.submit_plan is .Some(plan) {
         paint_submit_widget(mut g, plan, pal)

@@ -82,17 +82,21 @@ Works today:
   unresolves the selected discussion. Local comments are always visible; unanchored discussions appear
   in a bottom =PR discussions= section.
 - Read-only LSP: configure language servers in =[lsp.<language>]= and run
-  =g d= (definition) or =K= (hover docs) on a diff line. Each query runs in a
-  background child job with a snapshot of that old/new diff line's file side,
-  so commit/branch scopes and deleted-side lines query the reviewed content.
-  A horizontal cursor selects the exact symbol: =h/l= or =Left/Right= move one
-  character, =w/W= jump between identifiers, and =Home/End= jump to line
-  edges. =w/b/e= continue across source-line breaks; =g d=/=K= query the symbol
-  under that cursor (no extra picker); hover
+  =g d= (definition) or =K= (hover docs) on a diff line. Servers are started
+  eagerly only when configured extensions match a file in the current diff,
+  kept alive per server across queries and refreshes, and closed when no diff
+  file needs them; a refresh that introduces a new filetype spins up its
+  configured server. Each query sends a snapshot of that old/new diff line's
+  file side, so commit/branch scopes and deleted-side lines query the reviewed
+  content. A horizontal cursor selects the exact symbol: =h/l= or
+  =Left/Right= move one character, =w/W= jump between identifiers, and
+  =Home/End= jump to line edges. =w/b/e= continue across source-line breaks;
+  =g d=/=K= query the symbol under that cursor (no extra picker); hover
   opens a scrollable docs popup; definition jumps to the matching line when it
   is visible in the diff, otherwise opens the target in =$EDITOR= (multiple
   targets open a picker). Servers are never written to (no edit/rename/
-  formatting requests), and no server is started until a query is requested.
+  formatting requests). While any server is starting, indexing, or querying,
+  a spinner line above the regular footer shows its progress.
 - Eleven review scopes through a fuzzy picker: the original eight diff
   scopes plus My pull requests, My pull request reviews, and Any pull request
   (choosing a forge first if none is configured, then a fuzzy PR picker and
@@ -640,8 +644,9 @@ search/submit/editor modal is open, and only reports status when something
 changed (errors are always reported). Manual =Y= resets the timer. Syncing
 also starts automatically when a PR scope is selected or restored.
 
-Read-only LSP servers are configured by language tables; no server starts
-until =g d= or =K= is pressed. =extensions= defaults to the known tree-sitter
+Read-only LSP servers are configured by language tables; only servers whose
+extensions match a file in the current diff are started, and each stays open
+until no diff file matches it. =extensions= defaults to the known tree-sitter
 extensions for the language name (or the language name itself), and
 =language_id= defaults to the lowercase table name. =enabled = false= disables
 all LSP queries:
@@ -914,7 +919,7 @@ bench= runs the pure benchmarks in =bench_tests.blood=.
 | =store.blood= | =.git/bldiff/= files and cursors |
 | =ipc.blood= | per-repo Unix socket and one-line commands |
 | =config.blood= | config discovery and =[colors]=/[keys]=/[ui]=/[treesitter]=/[lsp.*]=/[grammars.*]= parsing |
-| =lsp.blood= | read-only LSP config helpers, Content-Length framing, JSON-RPC query client, definition/hover parsing |
+| =lsp.blood= | read-only LSP config helpers, Content-Length framing, persistent session pump, one-shot query client, definition/hover parsing |
 | =keys.blood= | command metadata, default keymap, key parsing/matching |
 | =input.blood= | readline layer and kill ring shared by composer and picker |
 | =editor.blood= | =$EDITOR= discovery, argv, launching, temp-file body roundtrip |

@@ -28,6 +28,36 @@ language_id = "rust"
     assert !off.enabled && lsp_server_for_path(off, "a.py") is .None
 }
 
+test "lsp required servers include only configured matches for review paths" {
+    let s: LspSettings = parse_lsp_settings("""
+[lsp.python]
+command = ["py"]
+extensions = ["py"]
+
+[lsp.rust]
+command = ["ra"]
+extensions = ["rs"]
+""")
+    let req: Vec<str> = lsp_required_servers(s.clone(), ["a.py".clone(), "README.md".clone(), "b.rs".clone(), "c.py".clone()])
+    assert req == ["python".clone(), "rust".clone()]
+    assert lsp_required_servers(s.clone(), ["README.md".clone()]).len() == 0u64
+    let off: LspSettings = parse_lsp_settings("[lsp]\nenabled = false\n[lsp.python]\ncommand = [\"py\"]\n")
+    assert lsp_required_servers(off, ["a.py".clone()]).len() == 0u64
+}
+
+test "lsp progress begin, report, and end update titles and messages" {
+    let progress: Vec<LspProgress> = []
+    let begin: std.json.Value = std.json.decode<std.json.Value>("{\"token\":\"ra/idx\",\"value\":{\"kind\":\"begin\",\"title\":\"Indexing\"}}") ?? std.json.Value.Null
+    lsp_apply_progress(mut progress, begin)
+    assert progress.len() == 1u64 && progress[0].title == "Indexing" && progress[0].message == ""
+    let report: std.json.Value = std.json.decode<std.json.Value>("{\"token\":\"ra/idx\",\"value\":{\"kind\":\"report\",\"message\":\"45/100\",\"percentage\":45}}") ?? std.json.Value.Null
+    lsp_apply_progress(mut progress, report)
+    assert progress.len() == 1u64 && progress[0].title == "Indexing" && progress[0].message == "45/100"
+    let end: std.json.Value = std.json.decode<std.json.Value>("{\"token\":\"ra/idx\",\"value\":{\"kind\":\"end\"}}") ?? std.json.Value.Null
+    lsp_apply_progress(mut progress, end)
+    assert progress.len() == 0u64
+}
+
 test "lsp framing pops complete, partial, paged, and malformed Content-Length frames" {
     let body: str = "{\"jsonrpc\":\"2.0\",\"result\":\"héllo\"}"
     let frame: str = lsp_frame(body.clone())

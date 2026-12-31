@@ -88,8 +88,14 @@ esac
 """)
 
         fake_lsp = base / "fake_lsp.py"
-        fake_lsp.write_text("""import json, sys
+        lsp_log = base / "lsp.log"
+        fake_lsp.write_text("""import json, os, sys
 root_uri = ""
+log_path = os.environ.get("FAKE_LSP_LOG", "")
+def log(entry):
+    if log_path:
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\\n")
 def send(obj):
     body = json.dumps(obj).encode()
     sys.stdout.buffer.write(f"Content-Length: {len(body)}\\r\\n\\r\\n".encode() + body)
@@ -109,11 +115,22 @@ while True:
     if msg is None: break
     m, mid = msg.get("method"), msg.get("id")
     if m == "initialize":
+        log("initialize")
         root_uri = msg.get("params", {}).get("rootUri", "")
         send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"definitionProvider": True, "hoverProvider": True}}})
+        send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "idx", "value": {"kind": "begin", "title": "Indexing"}}})
+    elif m == "initialized":
+        log("initialized")
+    elif m == "textDocument/didOpen":
+        log("didOpen")
+    elif m == "textDocument/didChange":
+        log("didChange")
     elif m == "textDocument/hover":
+        log("hover")
+        send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "idx", "value": {"kind": "end"}}})
         send({"jsonrpc": "2.0", "id": mid, "result": {"contents": {"kind": "markdown", "value": "FAKE LSP DOCS"}}})
     elif m == "textDocument/definition":
+        log("definition")
         send({"jsonrpc": "2.0", "id": mid, "result": {"uri": root_uri + "/a.txt", "range": {"start": {"line": 29, "character": 0}, "end": {"line": 29, "character": 1}}}})
     elif mid is not None:
         send({"jsonrpc": "2.0", "id": mid, "result": None})
@@ -154,11 +171,15 @@ while True:
         session = f"bldiff-smoke-{os.getpid()}"
         env_cmd = (
             f"env PATH='{bin_dir}:{os.environ.get('PATH', '')}' "
+            f"FAKE_LSP_LOG='{lsp_log}' "
             f"VISUAL='{fake_editor}' EDITOR='{fake_editor}' '{bldiff}' --config '{lsp_cfg}'"
         )
         tmux("new-session", "-d", "-s", session, "-x", "100", "-y", "40", "-c", str(root), env_cmd)
         try:
             wait_for(session, "a.txt", 5.0)
+            # The configured LSP server starts eagerly for a diff file and its progress shows
+            # above the regular footer.
+            wait_for(session, "Indexing", 5.0)
             # Cursor starts on the file header; move to hunk 0 and collapse it.
             send(session, "j")
             send(session, "Space")
@@ -182,6 +203,10 @@ while True:
             send(session, "g")
             send(session, "d")
             wait_for(session, "definition: a.txt:30", 6.0)
+            events = [json.loads(line) for line in lsp_log.read_text().splitlines()]
+            assert events.count("initialize") == 1, events
+            assert events.count("didOpen") == 1 and events.count("didChange") == 1, events
+            assert events.count("hover") == 1 and events.count("definition") == 1, events
             send(session, "g")
             send(session, "g")
 

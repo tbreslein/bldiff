@@ -3828,6 +3828,33 @@ test "paint escapes terminal hazards in header, diff rows, and footer" {
     assert grid_row_text(g, 11u64).contains("202e")
 }
 
+test "paint puts LSP activity on its own row above the regular footer" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.txt", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "foo".clone(), old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(),
+        head_short: "abc".clone(), summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.txt".clone(), row_start: 0u64, row_end: 2u64 }],
+        rows,
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.width = 80u64
+    ui.height = 10u64
+    ui.status = "ready".clone()
+    ui.lsp_sessions_busy = "rust: Indexing 45/100".clone()
+    ui.lsp_busy = "Fetching docs for foo".clone()
+    assert visible_rows(ui) == 6u64
+    let lines: Vec<VLine> = build_lines(ui)
+    let g: terminal.Grid = terminal.new_grid(80u64, 10u64)
+    paint(mut g, ui, lines.view_of())
+    let lsp_row: str = grid_row_text(g, 8u64)
+    assert lsp_row.contains("rust: Indexing 45/100") && lsp_row.contains("Fetching docs for foo") && lsp_row.contains("working")
+    let foot_row: str = grid_row_text(g, 9u64)
+    assert foot_row.contains("ready") && !foot_row.contains("Indexing")
+}
+
 test "paint escapes terminal hazards in picker and window helper text" {
     let pal = default_palette()
     let g: terminal.Grid = terminal.new_grid(80u64, 24u64)

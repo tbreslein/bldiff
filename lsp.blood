@@ -23,6 +23,24 @@ pub fn default_lsp_settings() -> LspSettings {
 @derive(Copy, std.Eq, std.Show)
 pub enum LspQueryKind { Definition, Hover }
 
+@derive(std.Eq, std.Show)
+pub struct LspOpenDoc {
+    pub path: str
+    pub version: u64
+}
+
+@derive(std.Eq, std.Show)
+pub struct LspProgress {
+    pub token: str
+    pub title: str
+    pub message: str
+}
+
+@derive(std.Eq, std.Show)
+pub enum LspSessionEvent {
+    Response { id: u64, body: str },
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct LspLocation {
     pub path: str = ""
@@ -103,6 +121,25 @@ pub fn lsp_server_for_path(settings: LspSettings, path: str) -> Option<LspServer
         for t in srv.extensions {
             if t == "*" || t == ext { return .Some(srv.clone()) }
         }
+    }
+    .None
+}
+
+/// Configured server names that match at least one reviewed path, in first-seen order.
+pub fn lsp_required_servers(settings: LspSettings, paths: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..paths.len() {
+        match lsp_server_for_path(settings.clone(), paths[i].clone()) {
+            .Some(srv) => if !out.contains(srv.name.clone()) { out.push(srv.name) },
+            .None => (),
+        }
+    }
+    out
+}
+
+pub fn lsp_server_by_name(settings: LspSettings, name: str) -> Option<LspServerConfig> {
+    for srv in settings.servers {
+        if srv.name == name { return .Some(srv.clone()) }
     }
     .None
 }
@@ -413,6 +450,41 @@ struct LspDidOpenNoteJson {
     params: LspDidOpenParamsJson,
 }
 
+@derive(std.Json)
+struct LspVersionedDocIdJson {
+    uri: str,
+    version: u64,
+}
+
+@derive(std.Json)
+struct LspContentChangeJson { text: str }
+
+@derive(std.Json)
+struct LspDidChangeParamsJson {
+    textDocument: LspVersionedDocIdJson,
+    contentChanges: Vec<LspContentChangeJson>,
+}
+
+@derive(std.Json)
+struct LspDidChangeNoteJson {
+    jsonrpc: str,
+    method: str,
+    params: LspDidChangeParamsJson,
+}
+
+pub struct LspSession {
+    pub name: str,
+    pub language_id: str,
+    pub child: std.sys.IoChild,
+    pub buf: std.bytes.Bytes,
+    pub next_id: u64,
+    pub init_id: u64,
+    pub ready: bool,
+    pub pending_id: u64,
+    pub docs: Vec<LspOpenDoc>,
+    pub progress: Vec<LspProgress>,
+}
+
 struct LspWaitResult {
     ok: bool,
     error: str,
@@ -505,6 +577,11 @@ fn lsp_wait_result(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, want: s
     lsp_wait_error("language server sent too many messages".clone())
 }
 
+fn lsp_initialize_request(root_uri: str) -> str {
+    let root_json: str = std.json.encode<str>(root_uri)
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":${root_json},\"capabilities\":{\"textDocument\":{\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true}}},\"workspaceFolders\":[{\"uri\":${root_json},\"name\":\"workspace\"}]}"
+}
+
 fn lsp_session(
     mut child: std.sys.IoChild,
     root: str,
@@ -517,8 +594,7 @@ fn lsp_session(
     kind: LspQueryKind,
 ) -> LspQueryResult {
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
-    let root_json: str = std.json.encode<str>(root_uri.clone())
-    let init: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":${root_json},\"capabilities\":{\"textDocument\":{\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true}},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true}}},\"workspaceFolders\":[{\"uri\":${root_json},\"name\":\"workspace\"}]}"
+    let init: str = lsp_initialize_request(root_uri)
     if !lsp_write(mut child, init) {
         return LspQueryResult { ok: false, error: "could not write initialize request".clone() }
     }
@@ -580,7 +656,7 @@ fn lsp_preview_line(path: str, line: u64) -> str needs { std.sys.Fs } {
     clip_cells(raw, 100u64)
 }
 
-fn lsp_attach_previews(root: str, locs: Vec<LspLocation>) -> Vec<LspLocation> needs { std.sys.Fs } {
+pub fn lsp_attach_previews(root: str, locs: Vec<LspLocation>) -> Vec<LspLocation> needs { std.sys.Fs } {
     let out: Vec<LspLocation> = []
     for i in 0..locs.len() {
         let loc = locs[i].clone()
@@ -631,4 +707,283 @@ pub fn execute_lsp_query(
         return LspQueryResult { locations: lsp_attach_previews(root, out.locations), ..out }
     }
     out
+}
+
+fn lsp_id_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        std.json.Value.Number { value } => try { .Some(std.num.parse_u64(value.text)?) } catch { _ => .None },
+        std.json.Value.Str { value } => try { .Some(std.num.parse_u64(value.clone())?) } catch { _ => .None },
+        _ => .None,
+    }
+}
+
+fn lsp_apply_progress_one(mut progress: Vec<LspProgress>, token: str, kind: str, title_opt: Option<str>, message_opt: Option<str>, pct: str) {
+    if kind == "end" {
+        for i in 0..progress.len() {
+            if progress[i].token == token {
+                let rm_opt: Option<LspProgress> = try { Option.Some(progress.remove(i)?) } catch { _ => Option.None }
+                let _ = rm_opt
+                return
+            }
+        }
+        return
+    }
+    let message: str = match message_opt {
+        .Some(m) => m.clone(),
+        .None => if pct.len() > 0u64 { "${pct}%".clone() } else { "".clone() },
+    }
+    for i in 0..progress.len() {
+        if progress[i].token == token {
+            let cur = progress[i].clone()
+            let title: str = match title_opt.clone() {
+                .Some(t) => t.clone(),
+                .None => cur.title.clone(),
+            }
+            progress[i] = LspProgress { token: token.clone(), title, message: message.clone() }
+            return
+        }
+    }
+    let title: str = match title_opt {
+        .Some(t) => t.clone(),
+        .None => message.clone(),
+    }
+    progress.push(LspProgress { token: token.clone(), title, message })
+}
+
+/// Updates a session's `$/progress` list from one notification's params.
+pub fn lsp_apply_progress(mut progress: Vec<LspProgress>, params: std.json.Value) {
+    let token_val: std.json.Value = jget(params.clone(), "token")
+    let token: str = match token_val {
+        std.json.Value.Str { value } => value.clone(),
+        std.json.Value.Number { value } => value.text.clone(),
+        _ => "".clone(),
+    }
+    if token.len() == 0u64 { return }
+    let value: std.json.Value = jget(params, "value")
+    if !(value is std.json.Value.Object { .. }) { return }
+    let kind: str = jstr(jget(value.clone(), "kind")) ?? "".clone()
+    let title_opt: Option<str> = jstr(jget(value.clone(), "title"))
+    let message_opt: Option<str> = jstr(jget(value.clone(), "message"))
+    let pct: str = match jget(value, "percentage") {
+        std.json.Value.Number { value } => value.text.clone(),
+        _ => "".clone(),
+    }
+    lsp_apply_progress_one(mut progress, token, kind, title_opt, message_opt, pct)
+}
+
+pub fn lsp_sessions_status(sessions: [LspSession]) -> str {
+    let out: str = ""
+    for i in 0..sessions.len() {
+        let s = sessions[i]
+        if !s.ready && s.progress.len() == 0u64 {
+            if out.len() > 0u64 { out.push(" · ") }
+            out.push("starting ${s.name}")
+        }
+        for j in 0..s.progress.len() {
+            let p = s.progress[j]
+            if out.len() > 0u64 { out.push(" · ") }
+            if p.message.len() > 0u64 {
+                out.push("${s.name}: ${p.title} ${p.message}")
+            } else {
+                out.push("${s.name}: ${p.title}")
+            }
+        }
+    }
+    out
+}
+
+/// Starts a server and sends `initialize`; the session is ready once the response is polled.
+pub fn spawn_lsp_session(root: str, srv: LspServerConfig) -> Option<LspSession> needs { std.sys.Process } {
+    if srv.command.len() == 0u64 { return .None }
+    let cmd: std.sys.Command = std.sys.command(srv.command[0u64].clone())
+    for i in 1..srv.command.len() { std.sys.arg(mut cmd, srv.command[i].clone()) }
+    std.sys.in_dir(mut cmd, root.clone())
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Pipe,
+        stdout: std.sys.Stream.Capture,
+        stderr: std.sys.Stream.Capture,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    let child_opt: Option<std.sys.IoChild> = try { .Some(std.sys.spawn_io(cmd, opts)?) } catch { _ => .None }
+    let .Some(child) = child_opt else { return .None }
+    let init: str = lsp_initialize_request(lsp_file_uri(root))
+    if !lsp_write(mut child, init) {
+        std.sys.IoChild.abort(move child)
+        return .None
+    }
+    let lang_id: str = if srv.language_id.len() > 0u64 { srv.language_id.clone() } else { srv.name.clone() }
+    .Some(LspSession {
+        name: srv.name.clone(),
+        language_id: lang_id,
+        child,
+        buf: std.bytes.Bytes.new(),
+        next_id: 2u64,
+        init_id: 1u64,
+        ready: false,
+        pending_id: 0u64,
+        docs: [],
+        progress: [],
+    })
+}
+
+pub fn abort_lsp_session(move s: LspSession) needs { std.sys.Process } {
+    let LspSession { name, language_id, child, buf, next_id, init_id, ready, pending_id, docs, progress } = s
+    let _ = name
+    let _ = language_id
+    let _ = buf
+    let _ = next_id
+    let _ = init_id
+    let _ = ready
+    let _ = pending_id
+    let _ = docs
+    let _ = progress
+    std.sys.IoChild.abort(move child)
+}
+
+/// Opens or updates the snapshot document and sends one query; returns its request id.
+pub fn lsp_session_send_query(mut s: LspSession, root: str, job: LspJob) -> Option<u64> needs { std.sys.Fs } {
+    let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(job.source_file.clone())?) } catch { _ => .None }
+    if job.source_file.len() > 0u64 {
+        let _ = try { std.sys.Fs.remove(job.source_file.clone())? } catch { _ => () }
+    }
+    let .Some(text) = text_opt else { return .None }
+    let abs: str = if std.text.starts_with(job.path.clone(), "/") { job.path.clone() } else { std.path.join(root.clone(), job.path.clone()) }
+    let uri: str = lsp_file_uri(abs)
+    let found: u64 = std.u64.MAX
+    for i in 0..s.docs.len() {
+        if s.docs[i].path == job.path { found = i; break }
+    }
+    if found == std.u64.MAX {
+        s.docs.push(LspOpenDoc { path: job.path.clone(), version: 1u64 })
+        let note = LspDidOpenNoteJson {
+            jsonrpc: "2.0".clone(),
+            method: "textDocument/didOpen".clone(),
+            params: LspDidOpenParamsJson {
+                textDocument: LspDidOpenDocJson {
+                    uri: uri.clone(),
+                    languageId: s.language_id.clone(),
+                    version: 1u64,
+                    text: text.clone(),
+                },
+            },
+        }
+        if !lsp_write(mut s.child, std.json.encode(note)) { return .None }
+    } else {
+        let cur = s.docs[found].clone()
+        let version: u64 = cur.version + 1u64
+        s.docs[found] = LspOpenDoc { version, ..cur }
+        let note = LspDidChangeNoteJson {
+            jsonrpc: "2.0".clone(),
+            method: "textDocument/didChange".clone(),
+            params: LspDidChangeParamsJson {
+                textDocument: LspVersionedDocIdJson { uri: uri.clone(), version },
+                contentChanges: [LspContentChangeJson { text }],
+            },
+        }
+        if !lsp_write(mut s.child, std.json.encode(note)) { return .None }
+    }
+    let method: str = if job.kind is LspQueryKind.Definition { "textDocument/definition".clone() } else { "textDocument/hover".clone() }
+    let line0: u64 = if job.line > 0u64 { job.line - 1u64 } else { 0u64 }
+    let params = LspPositionParamsJson {
+        textDocument: LspDocIdJson { uri },
+        position: LspPosJson { line: line0, character: job.column },
+    }
+    let params_json: str = std.json.encode(params)
+    let req_id: u64 = s.next_id
+    s.next_id += 1u64
+    let req: str = "{\"jsonrpc\":\"2.0\",\"id\":${req_id},\"method\":\"${method}\",\"params\":${params_json}}"
+    if !lsp_write(mut s.child, req) { return .None }
+    s.pending_id = req_id
+    .Some(req_id)
+}
+
+@derive(Copy, std.Eq)
+enum LspReadState { Bytes, Timeout, Eof, Error }
+
+fn lsp_read_nonblocking(mut child: std.sys.IoChild, mut buf: std.bytes.Bytes) -> LspReadState {
+    let n: u64 = try {
+        child.read_stdout_within(mut buf, 0u64)?
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is std.sys.IoKind.TimedOut { return LspReadState.Timeout } else { return LspReadState.Error },
+    }
+    if n == 0u64 { LspReadState.Eof } else { LspReadState.Bytes }
+}
+
+/// Nonblocking session pump: replies to server requests, tracks `$/progress`, completes
+/// initialization, and pushes query responses. Returns an error string if the server died.
+pub fn poll_lsp_session(mut s: LspSession, mut events: Vec<LspSessionEvent>) -> Option<str> {
+    loop {
+        match lsp_read_nonblocking(mut s.child, mut s.buf) {
+            LspReadState.Bytes => (),
+            LspReadState.Timeout => break,
+            LspReadState.Eof => return .Some("language server closed its output".clone()),
+            LspReadState.Error => return .Some("could not read language server output".clone()),
+        }
+    }
+    loop {
+        let popped: LspFramePop = lsp_pop_frame(mut s.buf)
+        match popped.status {
+            LspFrameStatus.NeedMore => break,
+            LspFrameStatus.Error => return .Some(popped.error.clone()),
+            LspFrameStatus.Complete => {
+                let body: str = popped.body.clone()
+                let v_opt: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(body.clone())?) } catch { _ => .None }
+                let .Some(v) = v_opt else { continue }
+                let idv: std.json.Value = jget(v.clone(), "id")
+                let method: str = jstr(jget(v.clone(), "method")) ?? "".clone()
+                if method.len() > 0u64 {
+                    if !(idv is std.json.Value.Null) {
+                        let params: std.json.Value = jget(v.clone(), "params")
+                        let result_json: str = if method == "workspace/configuration" { lsp_config_reply(params) } else { "null".clone() }
+                        let id_json: str = std.json.encode<std.json.Value>(idv.clone())
+                        let reply: str = "{\"jsonrpc\":\"2.0\",\"id\":${id_json},\"result\":${result_json}}"
+                        if !lsp_write(mut s.child, reply) { return .Some("could not reply to language server".clone()) }
+                    } else if method == "$/progress" {
+                        lsp_apply_progress(mut s.progress, jget(v.clone(), "params"))
+                    }
+                    continue
+                }
+                if idv is std.json.Value.Null { continue }
+                let id_opt: Option<u64> = lsp_id_u64(idv.clone())
+                let .Some(id) = id_opt else { continue }
+                if id == s.init_id && !s.ready {
+                    if !(jget(v.clone(), "error") is std.json.Value.Null) {
+                        return .Some(lsp_error_message(v))
+                    }
+                    if !lsp_write(mut s.child, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}".clone()) {
+                        return .Some("could not write initialized notification".clone())
+                    }
+                    s.ready = true
+                    continue
+                }
+                if id == s.pending_id && s.pending_id != 0u64 {
+                    s.pending_id = 0u64
+                    events.push(LspSessionEvent.Response { id, body })
+                }
+            },
+        }
+    }
+    .None
+}
+
+/// Parses one JSON-RPC response body into a query result, attaching definition previews.
+pub fn lsp_parse_query_response(body: str, root: str, kind: LspQueryKind) -> LspQueryResult needs { std.sys.Fs } {
+    let v_opt: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(body)?) } catch { _ => .None }
+    let .Some(v) = v_opt else {
+        return LspQueryResult { ok: false, error: "could not parse language server response".clone() }
+    }
+    if !(jget(v.clone(), "error") is std.json.Value.Null) {
+        return LspQueryResult { ok: false, error: lsp_error_message(v) }
+    }
+    let result: std.json.Value = jget(v, "result")
+    match kind {
+        LspQueryKind.Definition => {
+            let locs: Vec<LspLocation> = lsp_parse_definition_result(result, root.clone())
+            LspQueryResult { ok: true, error: "", locations: lsp_attach_previews(root, locs), hover: "" }
+        },
+        LspQueryKind.Hover => {
+            LspQueryResult { ok: true, error: "", locations: [], hover: lsp_parse_hover_result(result) }
+        },
+    }
 }
