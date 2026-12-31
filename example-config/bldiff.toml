@@ -7,6 +7,8 @@ file = "#7daea3"
 hunk = "#d3869b"
 add = "#a9b665"
 del = "#ea6962"
+add_bg = "#222920"
+del_bg = "#2e2123"
 todo = "#ea6962"
 ask = "#7daea3"
 comment = "#d8a657"
@@ -25,6 +27,11 @@ discussion_bg = "#262626"
 [ui]
 reply_indent = 4
 show_fold_markers = false
+# How added/removed lines are marked: "background" (muted green/red backgrounds),
+# "gutter" (colored +/- prefix only), or "foreground" (old green/red text; disables syntax).
+diff_style = "background"
+# Paint grammar/fallback syntax spans (explicit toggle; foreground style turns this off).
+syntax_highlighting = true
 
 [forge]
 # Periodically sync PR discussions while a PR scope is active (seconds; 0 = off).
@@ -41,6 +48,8 @@ auto_install = []
 auto_update = []
 # Ask before installing a configured grammar when a review file needs it.
 ask_install = false
+# Optional JSON registry of prebuilt plugins (local path or http(s) URL); empty = off.
+prebuilt_registry = ""
 # Runtime tool paths; empty means auto-discover ($CC/BLOOD_CC or cc/clang/gcc,
 # $CXX or c++/clang++/g++, and git/tree-sitter on PATH).
 git = ""
@@ -52,6 +61,8 @@ cxx = ""
 # different repo URL), `path` with the grammar subdirectory inside the repo,
 # and `ref` with a tag or branch. `types` optionally overrides extension
 # mapping for ask_install (manifest file-types are used once installed).
+# Prebuilt plugin alternative: use `prebuilt = "https://.../plugin.so"` (or local path)
+# instead of source/path/ref to skip git + compiler, optionally with `sha256 = "..."`.
 [grammars.typescript]
 source = "https://github.com/tree-sitter/tree-sitter-typescript.git"
 path = "."
@@ -157,6 +168,71 @@ source = "https://github.com/tree-sitter-grammars/tree-sitter-lua.git"
 path = "."
 ref = "v0.5.0"
 
+[grammars.java]
+source = "https://github.com/tree-sitter/tree-sitter-java.git"
+path = "."
+ref = "v0.23.5"
+
+[grammars.c_sharp]
+source = "https://github.com/tree-sitter/tree-sitter-c-sharp.git"
+path = "."
+ref = "v0.25.1"
+
+[grammars.ruby]
+source = "https://github.com/tree-sitter/tree-sitter-ruby.git"
+path = "."
+ref = "v0.23.1"
+
+[grammars.php]
+source = "https://github.com/tree-sitter/tree-sitter-php.git"
+path = "."
+ref = "v0.26.0"
+
+[grammars.kotlin]
+source = "https://github.com/fwcd/tree-sitter-kotlin.git"
+path = "."
+ref = "0.3.8"
+
+[grammars.scala]
+source = "https://github.com/tree-sitter/tree-sitter-scala.git"
+path = "."
+ref = "v0.26.15"
+
+[grammars.zig]
+source = "https://github.com/tree-sitter-grammars/tree-sitter-zig.git"
+path = "."
+ref = "v1.1.2"
+
+[grammars.hcl]
+source = "https://github.com/tree-sitter-grammars/tree-sitter-hcl.git"
+path = "."
+ref = "v1.2.0"
+
+[grammars.dockerfile]
+source = "https://github.com/camdencheek/tree-sitter-dockerfile.git"
+path = "."
+ref = "v0.2.0"
+
+[grammars.nix]
+source = "https://github.com/nix-community/tree-sitter-nix.git"
+path = "."
+ref = "v0.3.0"
+
+[grammars.r]
+source = "https://github.com/r-lib/tree-sitter-r.git"
+path = "."
+ref = "v1.3.0"
+
+[grammars.elixir]
+source = "https://github.com/elixir-lang/tree-sitter-elixir.git"
+path = "."
+ref = "v0.3.5"
+
+[grammars.diff]
+source = "https://github.com/tree-sitter-grammars/tree-sitter-diff.git"
+path = "."
+ref = "v0.2.0"
+
 # Normal-mode keybindings: each key sequence maps to a list of commands run in order.
 # Key sequences are space-separated tokens ("Ctrl-d", "Alt-b", "Shift-...", named keys
 # like Enter/Esc/Up/Down, or single characters). Press `:` for the command palette,
@@ -175,6 +251,8 @@ ref = "v0.5.0"
 "G" = ["bottom"]
 "[ f" = ["prev_file", "center"]
 "] f" = ["next_file", "center"]
+"[ s" = ["prev_symbol", "center"]
+"] s" = ["next_symbol", "center"]
 "f" = ["file_picker"]
 "[ h" = ["prev_hunk", "center"]
 "] h" = ["next_hunk", "center"]

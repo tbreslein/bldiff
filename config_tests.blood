@@ -129,12 +129,15 @@ git = "/opt/tools/git"
 tree_sitter = "/opt/tools/tree-sitter"
 cc = "/opt/tools/clang"
 cxx = "/opt/tools/clang++"
+prebuilt_registry = "/tmp/registry.json"
 
 [grammars.mini]
 source = "/tmp/my-grammar"
 path = "grammars/mini"
 ref = "v1.2.3"
 types = [".Mini", "mini2"]
+prebuilt = "/tmp/mini.so"
+sha256 = "abcd"
 """
     let g: GrammarSettings = parse_grammar_settings(text)
     assert !g.enabled && g.ask_install
@@ -149,12 +152,14 @@ types = [".Mini", "mini2"]
     assert !upd_off.auto_update_all && upd_off.auto_update.len() == 0u64
     assert g.git == "/opt/tools/git" && g.tree_sitter == "/opt/tools/tree-sitter"
     assert g.cc == "/opt/tools/clang" && g.cxx == "/opt/tools/clang++"
+    assert g.prebuilt_registry == "/tmp/registry.json"
     assert g.sources.len() == 1u64
     assert g.sources[0].name == "mini"
     assert g.sources[0].source == "/tmp/my-grammar"
     assert g.sources[0].path == "grammars/mini"
     assert g.sources[0].ref_name == "v1.2.3"
     assert g.sources[0].file_types == ["mini".clone(), "mini2".clone()]
+    assert g.sources[0].prebuilt == "/tmp/mini.so" && g.sources[0].prebuilt_sha256 == "abcd"
 }
 
 test "example config lists all builtin grammar sources and loads treesitter defaults" {
@@ -167,6 +172,7 @@ test "example config lists all builtin grammar sources and loads treesitter defa
         let loaded = load_config_at("example-config/bldiff.toml")
         let cfg = loaded ?? default_config()
         assert cfg.grammar.enabled && !cfg.grammar.ask_install
+        assert cfg.diff_style is DiffStyle.Background && cfg.syntax_highlighting
         assert cfg.sync_interval == 0u64
         assert !cfg.grammar.auto_update_all && cfg.grammar.auto_update.len() == 0u64
         assert cfg.grammar.sources.len() >= names.len()
@@ -175,6 +181,20 @@ test "example config lists all builtin grammar sources and loads treesitter defa
         let p = py ?? GrammarSourceConfig { name: "".clone() }
         assert p.source.contains("tree-sitter-python") && p.ref_name == "v0.23.6"
     }
+}
+
+test "ui diff_style and syntax_highlighting parse with safe defaults" {
+    assert default_config().diff_style is DiffStyle.Background
+    assert default_config().syntax_highlighting
+    assert parse_diff_style("[ui]\ndiff_style = \"gutter\"\n") is DiffStyle.Gutter
+    assert parse_diff_style("[ui]\ndiff_style = \"foreground\"\n") is DiffStyle.Foreground
+    assert parse_diff_style("[ui]\ndiff_style = \"background\"\n") is DiffStyle.Background
+    assert parse_diff_style("[ui]\ndiff_style = \"nope\"\n") is DiffStyle.Background
+    assert parse_diff_style("[colors]\ndiff_style = \"gutter\"\n") is DiffStyle.Background
+    assert parse_syntax_highlighting("[ui]\nsyntax_highlighting = false\n") == false
+    assert parse_syntax_highlighting("[ui]\nsyntax_highlighting = true\n") == true
+    assert parse_syntax_highlighting("[ui]\nsyntax_highlighting = nope\n") == true
+    assert parse_syntax_highlighting("[colors]\nsyntax_highlighting = false\n") == true
 }
 
 test "ui reply_indent parses with default 4" {

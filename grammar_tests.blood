@@ -98,6 +98,36 @@ test "known grammar registry covers requested languages and aliases" {
     assert cpp_alias && make_alias
 }
 
+test "syntax highlight extraction maps leaf node kinds to line spans" {
+    let lines: Vec<str> = ["// hi".clone(), "const x = 42;".clone(), "let s = \"ok\";".clone(), "type T = Foo;".clone()]
+    let nodes: Vec<TsNode> = [
+        TsNode { kind: "comment".clone(), field: "".clone(), text: "// hi".clone(), start_line: 1u64, end_line: 1u64, depth: 1u64, flags: 8u64, start_col: 0u64, end_col: 5u64 },
+        TsNode { kind: "const".clone(), field: "".clone(), text: "const".clone(), start_line: 2u64, end_line: 2u64, depth: 1u64, flags: 12u64, start_col: 0u64, end_col: 5u64 },
+        TsNode { kind: "integer".clone(), field: "".clone(), text: "42".clone(), start_line: 2u64, end_line: 2u64, depth: 1u64, flags: 8u64, start_col: 10u64, end_col: 12u64 },
+        TsNode { kind: "string".clone(), field: "".clone(), text: "\"ok\"".clone(), start_line: 3u64, end_line: 3u64, depth: 1u64, flags: 8u64, start_col: 8u64, end_col: 12u64 },
+        TsNode { kind: "type_identifier".clone(), field: "".clone(), text: "Foo".clone(), start_line: 4u64, end_line: 4u64, depth: 1u64, flags: 8u64, start_col: 9u64, end_col: 12u64 },
+        TsNode { kind: "identifier".clone(), field: "name".clone(), text: "x".clone(), start_line: 2u64, end_line: 2u64, depth: 1u64, flags: 8u64, start_col: 6u64, end_col: 7u64 },
+        TsNode { kind: "function_declaration".clone(), field: "".clone(), text: "".clone(), start_line: 1u64, end_line: 4u64, depth: 0u64, flags: 0u64, start_col: 0u64, end_col: 0u64 },
+    ]
+    let spans = extract_highlights(nodes.view_of(), lines.view_of())
+    assert spans.len() == 4u64
+    assert spans[0].len() == 1u64 && spans[0][0].class is SyntaxClass.Comment && spans[0][0].start == 0u64 && spans[0][0].end == 5u64
+    assert spans[1].len() == 2u64
+    assert spans[1][0].class is SyntaxClass.Keyword && spans[1][0].start == 0u64 && spans[1][0].end == 5u64
+    assert spans[1][1].class is SyntaxClass.Number && spans[1][1].start == 10u64 && spans[1][1].end == 12u64
+    assert spans[2].len() == 1u64 && spans[2][0].class is SyntaxClass.String
+    assert spans[3].len() == 1u64 && spans[3][0].class is SyntaxClass.Type
+
+    // Multi-line leaf comments cover the suffix/prefix of their first/last lines.
+    let mlines: Vec<str> = ["  /* abc".clone(), "  def */".clone()]
+    let mnodes: Vec<TsNode> = [
+        TsNode { kind: "comment".clone(), field: "".clone(), text: "".clone(), start_line: 1u64, end_line: 2u64, depth: 1u64, flags: 8u64, start_col: 2u64, end_col: 8u64 },
+    ]
+    let mspans = extract_highlights(mnodes.view_of(), mlines.view_of())
+    assert mspans[0].len() == 1u64 && mspans[0][0].start == 2u64 && mspans[0][0].end == 8u64
+    assert mspans[1].len() == 1u64 && mspans[1][0].start == 0u64 && mspans[1][0].end == 8u64
+}
+
 test "grammar install compiles fixture plugin, parses nodes, enriches review, and removes" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
         let t = std.test.TempDir.with_prefix("bldiff-grammar")?
@@ -117,6 +147,9 @@ test "grammar install compiles fixture plugin, parses nodes, enriches review, an
         assert defs.len() == 1u64
         assert defs[0].kind == "function" && defs[0].name == "add"
         assert defs[0].start_line == 1u64 && defs[0].end_line == 3u64
+        let hl = extract_highlights(parsed.nodes.view_of(), grammar_test_lines("fn add {\n  x;\n}\n").view_of())
+        assert hl.len() == 3u64 && hl[0].len() == 1u64 && hl[0][0].class is SyntaxClass.Keyword
+        assert hl[0][0].start == 0u64 && hl[0][0].end == 2u64
 
         // Missing plugin is reported cleanly, not a trap.
         let missing = parse_with_plugin(std.path.join(t.path(), "nope.dylib"), "tree_sitter_mini".clone(), "fn add {\n}\n")
@@ -128,6 +161,8 @@ test "grammar install compiles fixture plugin, parses nodes, enriches review, an
         let rv1 = base
         enrich_review_grammars(mut rv1, cache.clone())
         assert rv1.contexts.len() == 1u64
+        assert rv1.contexts[0].new_syntax.len() == 3u64
+        assert rv1.contexts[0].new_syntax[0].len() == 1u64 && rv1.contexts[0].new_syntax[0][0].class is SyntaxClass.Keyword
         assert rv1.contexts[0].new_defs.len() == 1u64
         assert rv1.contexts[0].new_defs[0].name == "add"
         let anchor = capture_anchor_for(rv1, "src/a.mini".clone(), Side.New, 2u64, 2u64)
@@ -240,6 +275,54 @@ test "C++ scanner grammar compiles and scanner participates in parsing" {
         }
         let bad = grammar_install_with("minicpp".clone(), std.path.join(t.path(), "cache-bad"), bad_settings)
         assert !bad.ok && bad.error.contains("no-such-cxx")
+    }
+}
+
+test "prebuilt grammar registry and config prebuilt downloads verify sha256 and update" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, TsPluginSys } {
+        let t = std.test.TempDir.with_prefix("bldiff-prebuilt")?
+        defer t.close_quiet()
+        let base = t.path()
+        let build_cache = std.path.join(base.clone(), "build")
+        let built = grammar_install_dir("tests/fixtures/mini-grammar", build_cache.clone(), "fixture")
+        assert built.ok
+        let source_plugin = grammar_plugin_path(build_cache, "mini".clone())
+        let sha: str = file_sha256_hex(source_plugin.clone()) ?? ""
+        assert sha.len() == 64u64
+        let registry = std.path.join(base.clone(), "registry.json")
+        let json = "{\"grammars\":[{\"name\":\"mini\",\"symbol\":\"tree_sitter_mini\",\"file_types\":[\"mini\"],\"url\":\"${source_plugin}\",\"sha256\":\"${sha}\"}]}"
+        try { std.sys.write_text(registry.clone(), json)?; true } catch { _ => assert false }
+
+        let cache1 = std.path.join(base.clone(), "cache1")
+        let settings = GrammarSettings { prebuilt_registry: registry.clone() }
+        let inst = grammar_install_with("mini".clone(), cache1.clone(), settings)
+        assert inst.ok && inst.installed == ["mini".clone()]
+        let plugin1 = grammar_plugin_path(cache1.clone(), "mini".clone())
+        let parsed = parse_with_plugin(plugin1.clone(), "tree_sitter_mini".clone(), "fn add {\n}\n")
+        assert parsed.ok && !parsed.has_error
+        let metas = installed_grammars(cache1.clone())
+        assert metas.len() == 1u64 && metas[0].prebuilt == source_plugin && metas[0].sha256 == sha
+        // Update without compile tooling re-downloads from the recorded prebuilt source.
+        let upd = grammar_update(GrammarSettings {}, cache1.clone(), [])
+        assert upd.ok && upd.updated.len() == 1u64
+
+        // Checksum mismatches are refused and leave no plugin behind.
+        let bad_reg = std.path.join(base.clone(), "bad.json")
+        let bad_json = "{\"grammars\":[{\"name\":\"mini\",\"url\":\"${source_plugin}\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}]}"
+        try { std.sys.write_text(bad_reg.clone(), bad_json)?; true } catch { _ => assert false }
+        let cache2 = std.path.join(base.clone(), "cache2")
+        let bad = grammar_install_with("mini".clone(), cache2.clone(), GrammarSettings { prebuilt_registry: bad_reg })
+        assert !bad.ok && bad.error.contains("checksum mismatch")
+        assert !(try { std.sys.Fs.exists(grammar_plugin_path(cache2, "mini".clone()))? } catch { _ => false })
+
+        // Config [grammars.<name>] prebuilt uses the same verified path without a registry.
+        let cache3 = std.path.join(base.clone(), "cache3")
+        let cfg = GrammarSettings { sources: [GrammarSourceConfig {
+            name: "mini".clone(), prebuilt: source_plugin.clone(), file_types: ["mini".clone()],
+            prebuilt_sha256: sha.clone(),
+        }] }
+        let cfg_inst = grammar_install_with("mini".clone(), cache3.clone(), cfg)
+        assert cfg_inst.ok && cfg_inst.installed == ["mini".clone()]
     }
 }
 

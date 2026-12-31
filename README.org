@@ -122,8 +122,9 @@ posting is not retry-idempotent after a midway failure.
   0.0.28 toolchain and a dev shell with git/curl/Clang.
 - Or Blood 0.0.28 on your PATH with Clang 16+ for native builds.
 - A C compiler (=cc= or =$CC=) for the optional grammar compiler; =git= only
-  for installing known grammar names; =tree-sitter= CLI only to auto-generate
-  source-only grammar checkouts. None are needed at TUI runtime.
+  for installing known grammar names (or =curl= for prebuilt downloads);
+  =tree-sitter= CLI only to auto-generate source-only grammar checkouts.
+  None are needed at TUI runtime.
 - A git repository to review.
 
 * Build
@@ -200,6 +201,7 @@ The loop:
 | =g= / =G= | top / bottom |
 | =z= | center the selected line in the viewport (cursor stays put) |
 | =[= then =f= / =]= then =f= | previous / next file |
+| =[= then =s= / =]= then =s= | previous / next changed definition (function/class/...) within the current hunk (wraps inside the hunk; never crosses hunk boundaries) |
 | =f= | jump to file picker (fuzzy list of changed files; =Enter= jumps to its header and tops the diff viewport) |
 | =[= then =h= / =]= then =h= | previous / next hunk (change block) |
 | =+= / =-= | expand / collapse the current hunk's hidden context by 10 lines per side |
@@ -252,6 +254,16 @@ busy spinner takes over until cleared. While a multi-key prefix is pending
 =Esc cancel= instead. The command palette also has a =List configured
 keybinds= command (no default keybinding) that opens a floating list of the
 active keymap.
+
+Top-aligning a file jump keeps blank rows below the end of a short file as
+muted =~= virtual lines (like Vim); cursor movement inside the visible range
+does not snap the viewport back, and the lines disappear only when you scroll
+them out or jump elsewhere. Added and removed diff rows are highlighted
+according to =[ui] diff_style=: =background= (default) uses muted green/red
+backgrounds (=add_bg=/=del_bg= in =[colors]=, example config uses subtle
+Gruvsimple-tuned =#222920=/=#2e2123=), =gutter= colors only the =+/=- prefix
+cells, and =foreground= colors the text (and disables syntax highlighting with
+a status warning when both are requested).
 
 Hunks stay separate change blocks. Hidden context around/between them is folded
 in the row model and hidden by default; set `[ui] show_fold_markers = true` to
@@ -405,11 +417,13 @@ when the job finishes.
 =known names= (pinned to official grammar tags; needs =git= and a C compiler):
 
 - Code: =typescript= (installs =typescript= and =tsx=), =javascript=, =python=,
-  =rust=, =go=, =c=, =cpp= (=c++=/=cxx=), =blood=, =bash=, =zsh=, =fish=,
-  =lua=.
+  =rust=, =go=, =c=, =cpp= (=c++=/=cxx=), =blood=, =java=, =c_sharp= (=c#=/=csharp=/=cs=),
+  =ruby=, =php=, =kotlin= (=kt=), =scala=, =zig=, =nix=, =r=, =elixir= (=ex=),
+  =bash=, =zsh=, =fish=, =lua=.
 - Config/markup: =yaml= (=yml=), =toml=, =json=, =jsonc=, =makefile= (=make=;
   installs grammar =make=), =html=, =css=, =markdown=, =org=
-  (nvim-orgmode/tree-sitter-org).
+  (nvim-orgmode/tree-sitter-org), =hcl= (=terraform=), =dockerfile= (=docker=),
+  =diff=.
 
 #+begin_src sh
 bldiff grammar install python          # clone pinned grammar + compile plugin
@@ -420,6 +434,33 @@ bldiff grammar list
 bldiff grammar doctor                  # check compiler/git/cache/plugins
 bldiff grammar remove python
 #+end_src
+
+Prebuilt plugins (no git/compiler needed): configure either
+
+- =[grammars.<name>] prebuilt = "https://host/plugin.so"= (or a local path /
+  =file://...=) with optional =sha256 = "<hex>"= — installs by copying/downloading
+  the shared library and writing metadata (curl is used for http(s) URLs;
+  =$BLDIFF_CURL= overrides it); =update= re-downloads from the recorded URL, or
+- =[treesitter] prebuilt_registry = "path-or-url/registry.json"= — a JSON
+  manifest ={"grammars":[{"name":"java","symbol":"tree_sitter_java",
+  "file_types":["java"],"url":"https://host/java.so","sha256":"..."}]}=.
+  =bldiff grammar install <name>= checks the registry before cloning/building
+  known grammars; entries without a symbol derive =tree_sitter_<name>=.
+  Checksums are verified when provided and mismatches are refused; prebuilt
+  plugins are native code from a trusted registry (same trust caveat as
+  compiled plugins).
+
+When an installed grammar parses a review snapshot, bldiff extracts node
+syntax spans (comments muted, strings green, numbers yellow, keywords magenta,
+types blue using the existing palette) and paints them over diff rows; rows
+without syntax spans keep the normal diff colors. Built-in lightweight
+highlighting also covers common code languages (TS/JS/Python/Rust/Go/C/C++/
+Java/Kotlin/Swift/C#/Blood) without any plugin, so =examples/syntax-demo.ts=
+shows highlighting out of the box (install a grammar for richer/AST-accurate
+spans). =[= then =s= / =]= then =s= jump between changed definitions
+(grammar-enriched when available, else the built-in scanner) whose start or
+range intersects the current hunk, wrapping within that hunk and never
+crossing hunk boundaries.
 
 - A local grammar directory needs =tree-sitter.json= (with =name= and
   =file-types=) or legacy =package.json= metadata (=tree-sitter= array or
@@ -516,7 +557,7 @@ Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
 string ("0"–"15" for ANSI, "16"–"255" for the 256-color palette). Unknown
 sections and keys are ignored. Color keys:
 
-=fg=, =muted=, =file=, =hunk=, =add=, =del=, =todo=, =ask=, =comment=,
+=fg=, =muted=, =file=, =hunk=, =add=, =del=, =add_bg=, =del_bg=, =todo=, =ask=, =comment=,
 =editing=, =sent=, =panel_bg=, =panel_border=, =range_bg=, =comment_bg=,
 =comment_selected_bg=, =comment_selected_border=, =cursor_bg=, =discussion=,
 =discussion_bg=.
@@ -541,14 +582,20 @@ the =[=/=]= navigation keys to chain movement and =center=:
 Run =List configured keybinds= from the =:= palette to see the active map.
 
 The =[ui]= table has =reply_indent= (default 4), the number of spaces the
-whole reply bulk is indented under a PR discussion's first comment, and
+whole reply bulk is indented under a PR discussion's first comment,
 =show_fold_markers= (default =false=; =true= renders hidden-context fold marker
-rows):
+rows), =diff_style= (=background= default; also =gutter= for colored =+/=-
+prefixes only, or =foreground= for the old green/red text), and
+=syntax_highlighting= (default =true=; explicit toggle for grammar/fallback
+syntax spans). Combining =diff_style = "foreground"= with syntax highlighting
+turns highlighting off and appends a small warning to the status line:
 
 #+begin_src toml
 [ui]
 reply_indent = 4
 show_fold_markers = false
+diff_style = "background"
+syntax_highlighting = true
 
 [forge]
 sync_interval = 0   # seconds; 0 disables periodic sync (malformed/negative -> 0)

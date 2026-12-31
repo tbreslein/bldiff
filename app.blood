@@ -10,6 +10,9 @@ pub enum Outcome { Stay, Quit }
 @derive(Copy, std.Eq, std.Show)
 pub enum PaneFocus { Diff, Sidebar }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum DiffStyle { Background, Gutter, Foreground }
+
 /// A suspend-TUI request handled by the host loop in `main.blood`.
 @derive(std.Eq, std.Show)
 pub enum EditorJob {
@@ -94,6 +97,8 @@ pub struct Palette {
     pub hunk: terminal.Color
     pub add: terminal.Color
     pub del: terminal.Color
+    pub add_bg: terminal.Color
+    pub del_bg: terminal.Color
     pub todo: terminal.Color
     pub ask: terminal.Color
     pub comment: terminal.Color
@@ -123,6 +128,8 @@ pub fn default_palette() -> Palette {
         hunk: ansi(5u8),
         add: ansi(2u8),
         del: ansi(1u8),
+        add_bg: indexed(22u8),
+        del_bg: indexed(52u8),
         todo: ansi(1u8),
         ask: ansi(4u8),
         comment: ansi(3u8),
@@ -187,6 +194,8 @@ pub struct VLine {
     pub comment: u64
     /// Left indentation in cells for reply boxes.
     pub indent: u64
+    /// Grammar-derived byte spans within `text` (diff rows only; empty = plain).
+    pub syntax: Vec<SyntaxSpan> = [],
 }
 
 pub struct Ui {
@@ -211,6 +220,12 @@ pub struct Ui {
     pub reply_indent: u64,
     /// Whether to render display-only fold marker rows (false = hidden; the projection keeps them).
     pub show_fold_markers: bool = false,
+    /// How added/removed rows are highlighted: background, +/- gutter, or foreground.
+    pub diff_style: DiffStyle = .Background,
+    /// Whether syntax spans are painted (automatically disabled for foreground diff style).
+    pub syntax_highlighting: bool = true,
+    /// Startup/config warning shown in the status line (e.g. foreground disables syntax).
+    pub config_warning: str = "",
     /// In-memory hunk-expansion requests keyed by content, preserved across reloads.
     pub hunk_expansions: Vec<HunkExpansion> = [],
     /// In-memory hunk reviewed marks using the same content keys as expansion requests.
@@ -375,6 +390,22 @@ pub fn open(root: str, git_dir: str, scope: Scope, pal: Palette, grammar: Gramma
         ui.status = "${ui.status} — ${std.text.join(auto_msgs, "; ")}"
     }
     ui
+}
+
+pub fn apply_display_settings(mut ui: Ui, diff_style: DiffStyle, syntax_highlighting: bool) {
+    ui.diff_style = diff_style
+    ui.config_warning = ""
+    if diff_style is DiffStyle.Foreground && syntax_highlighting {
+        ui.syntax_highlighting = false
+        ui.config_warning = "diff_style=foreground disables syntax highlighting".clone()
+        if ui.status.len() > 0u64 {
+            ui.status = "${ui.status} — ${ui.config_warning}"
+        } else {
+            ui.status = ui.config_warning.clone()
+        }
+    } else {
+        ui.syntax_highlighting = syntax_highlighting
+    }
 }
 
 fn empty_review_now() -> Review {
@@ -783,6 +814,9 @@ pub fn reload(mut ui: Ui) -> bool needs { std.sys.Fs, std.sys.Env, TsPluginSys }
                 ui.status = "${ui.review.summary}  (${n} files)"
             }
             if !saved { ui.status = "${ui.status} — could not save state" }
+            if ui.config_warning.len() > 0u64 && !ui.status.contains(ui.config_warning.clone()) {
+                ui.status = "${ui.status} — ${ui.config_warning}"
+            }
             ui.state_present = state_root_exists(ui.git_dir.clone())
             maybe_ask_grammar(mut ui)
             true
@@ -1526,17 +1560,10 @@ fn follow_cursor(mut ui: Ui, lines: [VLine]) {
     if lo < ui.scroll { ui.scroll = lo }
     if hi >= ui.scroll + h { ui.scroll = hi + 1u64 - h }
     let total: u64 = lines.len()
-    let normal_max: u64 = if total > h { total - h } else { 0u64 }
     if total == 0u64 {
         ui.scroll = 0u64
-    } else if ui.scroll > normal_max {
-        // Keep an explicit top-aligned selection (header/cursor on the top row) with blank
-        // space below on short diffs; any cursor move or reload clamps back to a full viewport.
-        if lo != ui.scroll || hi != ui.scroll {
-            ui.scroll = normal_max
-        } else if ui.scroll > total - 1u64 {
-            ui.scroll = total - 1u64
-        }
+    } else if ui.scroll > total - 1u64 {
+        ui.scroll = total - 1u64
     }
 }
 
@@ -1820,6 +1847,14 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
     // "  " indent + left border + space; content starts at column 4.
     let body_w: u64 = if w > 6u64 { w - 4u64 } else { 4u64 }
     let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
+    let ctx_by_path: Map<str, u64> = Map.new<str, u64>()
+    for fi in 0..ui.review.files.len() {
+        let fpath: str = ui.review.files[fi].path.clone()
+        match file_context_index(ui.review, fpath.clone()) {
+            .Some(ci) => ctx_by_path.insert(fpath, ci),
+            .None => (),
+        }
+    }
     let hunk_no: u64 = 0u64
     for r in 0..ui.review.rows.len() {
         let row = ui.review.rows[r]
@@ -1867,7 +1902,40 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                 }
                 hunk_no += 1u64
             }
-            out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64 })
+            let syntax_spans: Vec<SyntaxSpan> = []
+            match row.kind {
+                RowKind.Add | RowKind.Del | RowKind.Ctx if ui.syntax_highlighting => {
+                    if row.file_index < ui.review.files.len() {
+                        let path_key: str = ui.review.files[row.file_index].path.clone()
+                        match ctx_by_path.get_cloned(path_key) {
+                            .Some(ci) => {
+                                let side: Side = if row.kind is RowKind.Del { Side.Old } else { Side.New }
+                                let line_no: u64 = if row.kind is RowKind.Del { row.old_no } else { row.new_no }
+                                if line_no > 0u64 {
+                                    let ci_u: u64 = ci
+                                    let line_idx: u64 = line_no - 1u64
+                                    let raw: Vec<SyntaxSpan> = if side is Side.Old {
+                                        if line_idx < ui.review.contexts[ci_u].old_syntax.len() {
+                                            ui.review.contexts[ci_u].old_syntax[line_idx].clone()
+                                        } else { [] }
+                                    } else {
+                                        if line_idx < ui.review.contexts[ci_u].new_syntax.len() {
+                                            ui.review.contexts[ci_u].new_syntax[line_idx].clone()
+                                        } else { [] }
+                                    }
+                                    let pbytes: u64 = prefix.len()
+                                    for sp in raw {
+                                        syntax_spans.push(SyntaxSpan { start: sp.start + pbytes, end: sp.end + pbytes, class: sp.class })
+                                    }
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
+                },
+                _ => (),
+            }
+            out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64, syntax: syntax_spans })
             if row.kind is RowKind.FileHeader && row.file_index < ui.review.files.len() && ui.review.files[row.file_index].collapsed {
                 append_collapse_summary(mut out, ui, row.file_index, NO_ROW, body_w)
             } else if summary_hunk is .Some(hi) {
@@ -2172,6 +2240,118 @@ fn jump_hunk(mut ui: Ui, forward: bool) {
         }
     }
     set_status(mut ui, "no hunks")
+}
+
+fn sorted_definitions(defs: [Definition]) -> Vec<Definition> {
+    let out: Vec<Definition> = []
+    for d in defs {
+        let next: Vec<Definition> = []
+        let placed = false
+        for e in out {
+            if !placed && d.start_line < e.start_line {
+                next.push(d.clone())
+                placed = true
+            }
+            next.push(e.clone())
+        }
+        if !placed { next.push(d.clone()) }
+        out = next
+    }
+    out
+}
+
+fn row_in_hunk(ui: Ui, r: u64, hunk_idx: u64) -> bool {
+    match hunk_at_row(ui.review, r) {
+        .Some((_, hi)) => hi == hunk_idx,
+        .None => false,
+    }
+}
+
+fn symbol_target_row(ui: Ui, fi: u64, start_line: u64, end_line: u64, hunk_idx: u64) -> Option<u64> {
+    if fi >= ui.review.files.len() { return .None }
+    let fp = ui.review.files[fi]
+    let lo: u64 = fp.row_start
+    let hi: u64 = std.num.min<u64>(fp.row_end, ui.review.rows.len())
+    for r in lo..hi {
+        if !row_in_hunk(ui, r, hunk_idx) { continue }
+        match ui.review.rows[r].anchor() {
+            .Some((side, ln)) => if side is Side.New && ln == start_line { return .Some(r) },
+            .None => (),
+        }
+    }
+    for r in lo..hi {
+        if !row_in_hunk(ui, r, hunk_idx) { continue }
+        match ui.review.rows[r].anchor() {
+            .Some((side, ln)) => if side is Side.New && ln >= start_line && ln <= end_line { return .Some(r) },
+            .None => (),
+        }
+    }
+    for r in lo..hi {
+        if !row_in_hunk(ui, r, hunk_idx) { continue }
+        match ui.review.rows[r].anchor() {
+            .Some((_, ln)) => if ln >= start_line && ln <= end_line { return .Some(r) },
+            .None => (),
+        }
+    }
+    .None
+}
+
+fn jump_symbol(mut ui: Ui, forward: bool) {
+    let n: u64 = ui.review.rows.len()
+    if n == 0u64 || ui.cursor >= n { set_status(mut ui, "no definitions in diff"); return }
+    let .Some((hfi, hunk_idx)) = target_hunk_for_cursor(ui) else {
+        set_status(mut ui, "move to a hunk to jump symbols")
+        return
+    }
+    let fi: u64 = hfi
+    if fi >= ui.review.files.len() { set_status(mut ui, "no definitions in diff"); return }
+    let path: str = ui.review.files[fi].path.clone()
+    let .Some(ci) = file_context_index(ui.review, path.clone()) else {
+        set_status(mut ui, "no definitions for ${path}")
+        return
+    }
+    let defs: Vec<Definition> = sorted_definitions(ui.review.contexts[ci].new_defs.view_of())
+    if defs.len() == 0u64 { set_status(mut ui, "no definitions for ${path}"); return }
+    let cur_line: u64 = match ui.review.rows[ui.cursor].anchor() {
+        .Some((_, ln)) => ln,
+        .None => 0u64,
+    }
+    let ordered: Vec<Definition> = []
+    let dn: u64 = defs.len()
+    if forward {
+        for d in defs {
+            if d.start_line > cur_line { ordered.push(d.clone()) }
+        }
+        for d in defs {
+            if d.start_line <= cur_line { ordered.push(d.clone()) }
+        }
+    } else {
+        let i = dn
+        while i > 0u64 {
+            i -= 1u64
+            if defs[i].start_line < cur_line { ordered.push(defs[i].clone()) }
+        }
+        let j = dn
+        while j > 0u64 {
+            j -= 1u64
+            if defs[j].start_line >= cur_line { ordered.push(defs[j].clone()) }
+        }
+    }
+    for d in ordered {
+        match symbol_target_row(ui, fi, d.start_line, d.end_line, hunk_idx) {
+            .Some(r) => {
+                let before: u64 = ui.cursor
+                select_row(mut ui, r)
+                if ui.cursor != before || r == before {
+                    let dir: str = if forward { "next" } else { "previous" }
+                    set_status(mut ui, "${dir} ${d.kind}: ${d.name}")
+                }
+                return
+            },
+            .None => (),
+        }
+    }
+    set_status(mut ui, "no definitions in this hunk")
 }
 
 fn jump_file(mut ui: Ui, forward: bool) {
@@ -3032,7 +3212,8 @@ fn confirm_reanchor(mut ui: Ui) needs { std.sys.Fs } {
 fn reanchor_allows(id: str) -> bool {
     id == "move_down" || id == "move_up" || id == "page_down" || id == "page_up"
         || id == "top" || id == "bottom" || id == "prev_file" || id == "next_file"
-        || id == "prev_hunk" || id == "next_hunk" || id == "file_picker" || id == "center" || id == "toggle_range"
+        || id == "prev_hunk" || id == "next_hunk" || id == "prev_symbol" || id == "next_symbol"
+        || id == "file_picker" || id == "center" || id == "toggle_range"
         || id == "edit_draft" || id == "reanchor_stale" || id == "cancel"
         || id == "help" || id == "quit"
 }
@@ -5214,6 +5395,8 @@ fn run_command(mut ui: Ui, id: str) -> Outcome needs { std.sys.Fs, std.sys.Clock
         },
         "prev_file" => jump_file(mut ui, false),
         "next_file" => jump_file(mut ui, true),
+        "prev_symbol" => jump_symbol(mut ui, false),
+        "next_symbol" => jump_symbol(mut ui, true),
         "file_picker" => open_file_picker(mut ui),
         "prev_hunk" => jump_hunk(mut ui, false),
         "next_hunk" => jump_hunk(mut ui, true),
@@ -5395,13 +5578,25 @@ fn make_style(fg: terminal.Color, bg: terminal.Color, attr: terminal.Attr) -> te
     terminal.Style { fg, bg, attr }
 }
 
-fn style_class(pal: Palette, c: VClass) -> terminal.Style {
+fn style_class(pal: Palette, c: VClass, diff_style: DiffStyle) -> terminal.Style {
     match c {
         VClass.File => make_style(pal.file, terminal.Color.Default, terminal.ATTR_BOLD),
         VClass.Hunk => make_style(pal.hunk, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.Ctx => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.Add => make_style(pal.add, terminal.Color.Default, terminal.ATTR_NONE),
-        VClass.Del => make_style(pal.del, terminal.Color.Default, terminal.ATTR_NONE),
+        VClass.Add => if diff_style is DiffStyle.Background {
+            make_style(pal.fg, pal.add_bg, terminal.ATTR_NONE)
+        } else if diff_style is DiffStyle.Foreground {
+            make_style(pal.add, terminal.Color.Default, terminal.ATTR_NONE)
+        } else {
+            make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE)
+        },
+        VClass.Del => if diff_style is DiffStyle.Background {
+            make_style(pal.fg, pal.del_bg, terminal.ATTR_NONE)
+        } else if diff_style is DiffStyle.Foreground {
+            make_style(pal.del, terminal.Color.Default, terminal.ATTR_NONE)
+        } else {
+            make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE)
+        },
         VClass.Meta => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.CommentTodo => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.CommentAsk => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
@@ -5412,6 +5607,43 @@ fn style_class(pal: Palette, c: VClass) -> terminal.Style {
         VClass.DiscussionFooter => make_style(pal.discussion, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.CollapseSummary => make_style(pal.muted, terminal.Color.Default, terminal.ATTR_NONE),
         VClass.Composer => make_style(pal.fg, terminal.Color.Default, terminal.ATTR_NONE),
+    }
+}
+
+fn syntax_color(pal: Palette, class: SyntaxClass) -> terminal.Color {
+    match class {
+        SyntaxClass.Comment => pal.muted,
+        SyntaxClass.String => pal.add,
+        SyntaxClass.Number => pal.comment,
+        SyntaxClass.Keyword => pal.hunk,
+        SyntaxClass.Type => pal.file,
+    }
+}
+
+fn paint_syntax_line(mut g: terminal.Grid, x: u64, y: u64, width: u64, text: str, base: terminal.Style, spans: [SyntaxSpan], pal: Palette) {
+    if width == 0u64 || text.len() == 0u64 { return }
+    let max_col: u64 = x + width
+    let col: u64 = x
+    let pos: u64 = 0u64
+    for sp in spans {
+        let start: u64 = std.num.min<u64>(sp.start, text.len())
+        let end: u64 = std.num.min<u64>(sp.end, text.len())
+        if end <= pos || start >= text.len() { continue }
+        let s0: u64 = if start < pos { pos } else { start }
+        if s0 > pos {
+            if col >= max_col { break }
+            col = terminal.put_str_range(mut g, col, y, max_col - col, text.clone(), pos, s0, base)
+            pos = s0
+        }
+        if end > pos {
+            if col >= max_col { break }
+            let st: terminal.Style = make_style(syntax_color(pal, sp.class), base.bg, base.attr)
+            col = terminal.put_str_range(mut g, col, y, max_col - col, text.clone(), pos, end, st)
+            pos = end
+        }
+    }
+    if pos < text.len() && col < max_col {
+        let _ = terminal.put_str_range(mut g, col, y, max_col - col, text.clone(), pos, text.len(), base)
     }
 }
 
@@ -6220,7 +6452,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let sticky: str = sticky_file_text(ui, lines)
     let sticky_h: u64 = if sticky.len() > 0u64 && body_h > 1u64 {
         let s_text: str = std.text.escape_term_hazards(sticky)
-        let s_style: terminal.Style = if dim { muted_style(pal) } else { style_class(pal, VClass.File) }
+        let s_style: terminal.Style = if dim { muted_style(pal) } else { style_class(pal, VClass.File, ui.diff_style) }
         let _ = terminal.put_str_clipped(mut g, body_x, body_top, body_w, s_text, s_style)
         1u64
     } else {
@@ -6280,7 +6512,7 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 }
             }
         } else {
-            let base: terminal.Style = style_class(pal, ln.class)
+            let base: terminal.Style = style_class(pal, ln.class, ui.diff_style)
             let comment_or_composer_range: bool = match active_range {
                 .Some(hr) => ln.row != NO_ROW && row_in_range_highlight(ui, ln.row, hr),
                 .None => false,
@@ -6299,9 +6531,25 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 base
             }
             let safe_line: str = std.text.escape_term_hazards(ln.text.clone())
-            let _ = terminal.put_str_clipped(mut g, body_x, y_abs, body_w, safe_line, style)
+            let syntax_on: bool = ui.syntax_highlighting && !(ui.diff_style is DiffStyle.Foreground)
+            if !dim && syntax_on && ln.syntax.len() > 0u64 && safe_line == ln.text {
+                paint_syntax_line(mut g, body_x, y_abs, body_w, safe_line, style, ln.syntax.view_of(), pal)
+            } else {
+                let _ = terminal.put_str_clipped(mut g, body_x, y_abs, body_w, safe_line, style)
+            }
+            // Gutter style: color the +/- prefix cells while keeping the text/syntax foreground.
+            if !dim && ui.diff_style is DiffStyle.Gutter && (ln.class is VClass.Add || ln.class is VClass.Del) && safe_line == ln.text {
+                let gutter_fg: terminal.Color = if ln.class is VClass.Add { pal.add } else { pal.del }
+                let g_style: terminal.Style = make_style(gutter_fg, style.bg, terminal.ATTR_BOLD)
+                let pref_len: u64 = if 2u64 <= body_w { 2u64 } else { body_w }
+                let _ = terminal.put_str_range(mut g, body_x, y_abs, pref_len, safe_line, 0u64, pref_len, g_style)
+            }
         }
         i += 1u64
+        y += 1u64
+    }
+    while y < body_h {
+        let _ = terminal.put_str_clipped(mut g, body_x, body_top + y, body_w, "~", muted_style(pal))
         y += 1u64
     }
     if ui.submit_plan is .Some(plan) {

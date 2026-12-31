@@ -11,16 +11,18 @@
  * loaded handles by path+symbol and file stamp), parses UTF-8 source, and
  * returns a compact little-endian node blob:
  *
- *   bytes 0..4   "BTS1"
+ *   bytes 0..4   "BTS2"
  *   bytes 4..8   node count (u32)
  *   bytes 8..12  root has_error flag (u32, bit 0)
  *   bytes 12..16 reserved
- *   then count * 40-byte records:
- *     start_line, end_line, depth, flags,
+ *   then count * 48-byte records:
+ *     start_line, end_line, depth, flags, start_col, end_col,
  *     kind_off, kind_len, field_off, field_len, text_off, text_len (all u32)
  *   then the string pool (offsets are relative to the pool start).
  *
- * Lines are 1-based inclusive; depth counts named nodes only (root = 0).
+ * Lines are 1-based inclusive; columns are 0-based byte offsets; depth counts
+ * named nodes only (root = 0). flags: bit 0 error/missing, bit 1 has_error,
+ * bit 2 anonymous word leaf (keywords), bit 3 leaf node (for syntax spans).
  * String/text copies are capped so a pathological source cannot blow up the
  * bridge; anchor extraction only needs node kinds, fields, names, and ranges.
  */
@@ -40,7 +42,7 @@
 #include <dlfcn.h>
 #endif
 
-#define SHIM_ABI_VERSION 1u
+#define SHIM_ABI_VERSION 2u
 #define MAX_TEXT_BYTES 128u
 #define MAX_WALK_DEPTH 512u
 #define ERR_CAP 512u
@@ -57,6 +59,8 @@ typedef struct {
     uint32_t end_line;
     uint32_t depth;
     uint32_t flags;
+    uint32_t start_col;
+    uint32_t end_col;
     uint32_t kind_off;
     uint32_t kind_len;
     uint32_t field_off;
@@ -159,6 +163,16 @@ static int push_rec(Builder *b, NodeRec rec) {
     return 1;
 }
 
+static int kind_is_word(const char *kind) {
+    if (!kind || kind[0] == '\0') return 0;
+    for (const char *p = kind; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 static int kind_wants_text(const char *kind, const char *field) {
     if (field && (strcmp(field, "name") == 0 || strcmp(field, "type") == 0 ||
                   strcmp(field, "trait") == 0 || strcmp(field, "declarator") == 0)) {
@@ -187,8 +201,11 @@ static void walk_node(
 ) {
     if (b->oom || depth > MAX_WALK_DEPTH) return;
     uint32_t child_depth = depth;
-    if (ts_node_is_named(node)) {
-        const char *kind = ts_node_type(node);
+    int named = ts_node_is_named(node) ? 1 : 0;
+    int leaf = ts_node_child_count(node) == 0u ? 1 : 0;
+    const char *kind = ts_node_type(node);
+    int anon_word = (!named && leaf && kind_is_word(kind)) ? 1 : 0;
+    if (named || anon_word) {
         if (kind && kind[0] != '\0') {
             TSPoint sp = ts_node_start_point(node);
             TSPoint ep = ts_node_end_point(node);
@@ -197,6 +214,8 @@ static void walk_node(
             uint32_t flags = 0u;
             if (ts_node_is_error(node) || ts_node_is_missing(node)) flags |= 1u;
             if (ts_node_has_error(node)) flags |= 2u;
+            if (anon_word) flags |= 4u;
+            if (leaf) flags |= 8u;
 
             int ok = 1;
             uint32_t kind_off = buf_append_str(&b->pool, kind, strlen(kind), &ok);
@@ -227,6 +246,8 @@ static void walk_node(
             rec.end_line = end_line;
             rec.depth = depth;
             rec.flags = flags;
+            rec.start_col = sp.column;
+            rec.end_col = ep.column;
             rec.kind_off = kind_off;
             rec.kind_len = kind_len;
             rec.field_off = field_off;
@@ -495,8 +516,8 @@ uint64_t bldiff_ts_parse(
                 result_fail(r, "out of memory while collecting syntax nodes");
             } else {
                 size_t header_len = 16u;
-                size_t rec_len = b.count * 40u;
-                if (b.count > (SIZE_MAX - header_len) / 40u ||
+                size_t rec_len = b.count * 48u;
+                if (b.count > (SIZE_MAX - header_len) / 48u ||
                     b.pool.len > SIZE_MAX - header_len - rec_len) {
                     result_fail(r, "syntax node table too large");
                 } else {
@@ -508,23 +529,25 @@ uint64_t bldiff_ts_parse(
                         data[0] = 'B';
                         data[1] = 'T';
                         data[2] = 'S';
-                        data[3] = '1';
+                        data[3] = '2';
                         put_u32_le(data + 4u, (uint32_t)b.count);
                         put_u32_le(data + 8u, (uint32_t)has_error);
                         put_u32_le(data + 12u, 0u);
                         for (size_t i = 0; i < b.count; i++) {
                             NodeRec rec = b.recs[i];
-                            uint8_t *p = data + header_len + i * 40u;
+                            uint8_t *p = data + header_len + i * 48u;
                             put_u32_le(p + 0u, rec.start_line);
                             put_u32_le(p + 4u, rec.end_line);
                             put_u32_le(p + 8u, rec.depth);
                             put_u32_le(p + 12u, rec.flags);
-                            put_u32_le(p + 16u, rec.kind_off);
-                            put_u32_le(p + 20u, rec.kind_len);
-                            put_u32_le(p + 24u, rec.field_off);
-                            put_u32_le(p + 28u, rec.field_len);
-                            put_u32_le(p + 32u, rec.text_off);
-                            put_u32_le(p + 36u, rec.text_len);
+                            put_u32_le(p + 16u, rec.start_col);
+                            put_u32_le(p + 20u, rec.end_col);
+                            put_u32_le(p + 24u, rec.kind_off);
+                            put_u32_le(p + 28u, rec.kind_len);
+                            put_u32_le(p + 32u, rec.field_off);
+                            put_u32_le(p + 36u, rec.field_len);
+                            put_u32_le(p + 40u, rec.text_off);
+                            put_u32_le(p + 44u, rec.text_len);
                         }
                         if (b.pool.len) {
                             memcpy(data + header_len + rec_len, b.pool.data, b.pool.len);

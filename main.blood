@@ -14,7 +14,7 @@ fn usage() -> str {
     s.push("  bldiff submit [--gh|--glab|--tangled] [--state STATE] [--body TEXT]  post the next sealed submission to a forge\n")
     s.push("  bldiff clear           remove all local bldiff state (.git/bldiff)\n")
     s.push("  bldiff skill           print the agent skill in markdown\n")
-    s.push("  bldiff grammar install <name|dir>  fetch/compile a tree-sitter grammar plugin\n")
+    s.push("  bldiff grammar install <name|dir>  fetch/compile/download a tree-sitter grammar plugin\n")
     s.push("  bldiff grammar update [name...]  rebuild installed grammar plugins\n")
     s.push("  bldiff grammar list    list installed grammar plugins\n")
     s.push("  bldiff grammar remove <name>  remove an installed grammar plugin\n")
@@ -27,7 +27,7 @@ fn grammar_usage() -> str {
     let s = "bldiff grammar — optional tree-sitter grammar plugins for semantic anchors\n"
     s.push("\n")
     s.push("usage:\n")
-    s.push("  bldiff grammar install <name|dir>  build a local grammar dir or fetch a known grammar\n")
+    s.push("  bldiff grammar install <name|dir>  build a local grammar dir, fetch a known grammar, or download prebuilt\n")
     s.push("                                     known: ${known_grammar_names()}\n")
     s.push("  bldiff grammar update [name...]    rebuild installed grammars from config/builtin/recorded source\n")
     s.push("  bldiff grammar list                list installed grammars\n")
@@ -36,8 +36,9 @@ fn grammar_usage() -> str {
     s.push("\n")
     s.push("Installed grammars live in $$BLDIFF_GRAMMAR_DIR, $$XDG_DATA_HOME/bldiff/grammars,\n")
     s.push("or ~/.local/share/bldiff/grammars. Config: [treesitter] enabled, auto_install,\n")
-    s.push("auto_update ([] off / \"all_installed\" / list), ask_install, git, tree_sitter, cc, cxx;\n")
-    s.push("[grammars.<name>] source, path, ref, types.\n")
+    s.push("auto_update ([] off / \"all_installed\" / list), ask_install, git, tree_sitter, cc, cxx,\n")
+    s.push("prebuilt_registry (JSON manifest path/URL);\n")
+    s.push("[grammars.<name>] source, path, ref, types, prebuilt (URL/path), sha256.\n")
     s.push("Missing grammars/tools never break the TUI: bldiff falls back to its built-in\n")
     s.push("structural scanner and quote anchors.\n")
     s
@@ -1058,12 +1059,15 @@ fn run_tui(forced_config: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Env, st
     let grammar: GrammarSettings = loaded.grammar
     let sync_interval: u64 = loaded.sync_interval
     let show_fold_markers: bool = loaded.show_fold_markers
+    let diff_style: DiffStyle = loaded.diff_style
+    let syntax_highlighting: bool = loaded.syntax_highlighting
     let cfg: tui.RunConfig = tui_config()
     let ui: Ui = open(root, git_dir, Scope.default(), pal, grammar, true)
     ui.keymap = keymap_with(binds)
     ui.reply_indent = reply_indent
     ui.sync_interval = sync_interval
     ui.show_fold_markers = show_fold_markers
+    apply_display_settings(mut ui, diff_style, syntax_highlighting)
     let listener: Option<std.os.Fd> = listen(git_dir)
     let buf: [u8; 512] = [0u8; 512]
     let events: Vec<terminal.Event> = Vec.with_capacity<terminal.Event>(16u64)

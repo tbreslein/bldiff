@@ -15,6 +15,9 @@ pub struct GrammarMeta {
     pub repo: str = ""
     pub path: str = "."
     pub ref_name: str = ""
+    /// Prebuilt plugin URL/path when installed without compiling (additive).
+    pub prebuilt: str = ""
+    pub sha256: str = ""
 }
 
 struct MetaOrigin {
@@ -39,6 +42,10 @@ pub struct GrammarSourceConfig {
     pub path: str = "."
     pub ref_name: str = ""
     pub file_types: Vec<str> = []
+    /// Download/copy a precompiled plugin from this URL or local path instead of building.
+    pub prebuilt: str = ""
+    /// Optional lowercase hex SHA-256 expected for a prebuilt plugin.
+    pub prebuilt_sha256: str = ""
 }
 
 /// Runtime dependency overrides passed to grammar build/install.
@@ -64,7 +71,23 @@ pub struct GrammarSettings {
     pub tree_sitter: str = ""
     pub cc: str = ""
     pub cxx: str = ""
+    pub prebuilt_registry: str = ""
     pub sources: Vec<GrammarSourceConfig> = []
+}
+
+/// One registry entry for prebuilt plugin downloads (JSON manifest `{ "grammars": [...] }`).
+@derive(std.Json, std.Eq, std.Show)
+pub struct PrebuiltEntry {
+    pub name: str = ""
+    pub symbol: str = ""
+    @std.Json(rename: "file_types") pub file_types: Vec<str> = []
+    pub url: str = ""
+    pub sha256: str = ""
+}
+
+@derive(std.Json)
+priv struct PrebuiltRegistry {
+    priv grammars: Vec<PrebuiltEntry> = []
 }
 
 pub fn default_grammar_settings() -> GrammarSettings { GrammarSettings {} }
@@ -315,10 +338,13 @@ priv fn join_lines(lines: Vec<str>) -> str {
     out
 }
 
-priv fn grammar_defs(plugin: str, symbol: str, src: str) -> Option<Vec<Definition>> needs { TsPluginSys } {
+priv fn grammar_parse_syntax(plugin: str, symbol: str, lines: Vec<str>) -> Option<(Vec<Definition>, Vec<Vec<SyntaxSpan>>)> needs { TsPluginSys } {
+    let src: str = join_lines(lines.clone())
     let res = parse_with_plugin(plugin, symbol, src)
     if !res.ok || res.has_error { return .None }
-    .Some(extract_definitions(res.nodes))
+    let defs: Vec<Definition> = extract_definitions(res.nodes.clone())
+    let syntax: Vec<Vec<SyntaxSpan>> = extract_highlights(res.nodes.view_of(), lines.view_of())
+    .Some((defs, syntax))
 }
 
 /// Augments a loaded review's cached definitions with parsed definitions for any installed
@@ -333,19 +359,21 @@ pub fn enrich_review_grammars(mut rv: Review, root: str) needs { std.sys.Fs, TsP
         let .Some(g) = find_grammar_for_ext(grammars, ext.clone()) else { continue }
         let plugin = grammar_plugin_path(root, g.name.clone())
         if rv.contexts[i].old_lines.len() > 0u64 {
-            match grammar_defs(plugin.clone(), g.symbol.clone(), join_lines(rv.contexts[i].old_lines)) {
-                .Some(parsed) => {
+            match grammar_parse_syntax(plugin.clone(), g.symbol.clone(), rv.contexts[i].old_lines.clone()) {
+                .Some((parsed, syntax)) => {
                     let fallback = rv.contexts[i].old_defs.clone()
                     rv.contexts[i].old_defs = merge_defs(parsed, fallback)
+                    rv.contexts[i].old_syntax = syntax
                 },
                 .None => (),
             }
         }
         if rv.contexts[i].new_lines.len() > 0u64 {
-            match grammar_defs(plugin, g.symbol.clone(), join_lines(rv.contexts[i].new_lines)) {
-                .Some(parsed) => {
+            match grammar_parse_syntax(plugin, g.symbol.clone(), rv.contexts[i].new_lines.clone()) {
+                .Some((parsed, syntax)) => {
                     let fallback = rv.contexts[i].new_defs.clone()
                     rv.contexts[i].new_defs = merge_defs(parsed, fallback)
+                    rv.contexts[i].new_syntax = syntax
                 },
                 .None => (),
             }
@@ -449,6 +477,170 @@ priv fn combine_rel(base: str, sub: str) -> str {
     if b == "." { return s }
     if s == "." { return b }
     "${b}/${s}"
+}
+
+fn strip_file_scheme(location: str) -> str {
+    let loc = location.trim().clone()
+    if std.text.starts_with(loc.clone(), "file://") { return loc[7u64..loc.len()].clone() }
+    loc
+}
+
+fn is_http_location(location: str) -> bool {
+    let loc = location.trim().clone()
+    std.text.starts_with(loc.clone(), "https://") || std.text.starts_with(loc.clone(), "http://")
+}
+
+fn digest_hex(digest: [u8]) -> str {
+    let HEX: str = "0123456789abcdef".clone()
+    let out = ""
+    for b in digest {
+        let hi: u64 = (b >> 4u8).to_u64()
+        let lo: u64 = (b & 15u8).to_u64()
+        out.push(HEX[hi..hi + 1u64])
+        out.push(HEX[lo..lo + 1u64])
+    }
+    out
+}
+
+fn file_sha256_hex(path: str) -> Option<str> needs { std.sys.Fs } {
+    let data: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => return .None }
+    let digest: [u8; 32] = std.crypto.sha256(data.view_of())
+    .Some(digest_hex(digest[0u64..32u64]))
+}
+
+/// Copies a local plugin path or downloads an http(s) URL to `dest` (curl for URLs).
+fn copy_or_download(location: str, dest: str, tools: GrammarTools) -> (bool, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let _ = tools
+    let loc: str = location.trim().clone()
+    if loc.len() == 0u64 { return (false, "empty prebuilt plugin URL/path") }
+    if is_http_location(loc.clone()) {
+        let curl: str = std.sys.Env.var_non_empty("BLDIFF_CURL") ?? "curl".clone()
+        let argv: Vec<str> = [curl.clone(), "-fsSL".clone(), "--retry".clone(), "1".clone(), "-o".clone(), dest.clone(), loc.clone()]
+        let run = grammar_run_cmd("", argv)
+        if run.missing { return (false, "curl '${curl}' not found — install curl or use a local prebuilt plugin path") }
+        if !run.ok {
+            let _ = try { std.sys.Fs.remove(dest)? } catch { _ => () }
+            let detail = first_error_line(run)
+            if detail.len() > 0u64 { return (false, "downloading '${loc}' failed: ${detail}") }
+            return (false, "downloading '${loc}' failed")
+        }
+        if !file_exists(dest.clone()) { return (false, "download of '${loc}' produced no file") }
+        return (true, "")
+    }
+    let src: str = strip_file_scheme(loc.clone())
+    if !file_exists(src.clone()) { return (false, "prebuilt grammar plugin not found: '${loc}'") }
+    let copied: bool = try { std.sys.Fs.copy_file(src, dest)?; true } catch { _ => false }
+    if !copied { return (false, "could not copy prebuilt grammar plugin '${loc}'") }
+    (true, "")
+}
+
+fn prebuilt_types_for(name: str, configured: Vec<str>) -> Vec<str> {
+    if configured.len() > 0u64 { return normalize_file_types(configured) }
+    for k in known_grammars() {
+        if k.name == name { return k.file_types.clone() }
+    }
+    [name.clone()]
+}
+
+fn prebuilt_symbol_for(name: str, symbol: str) -> str {
+    if symbol.trim().len() > 0u64 { return symbol.trim().clone() }
+    if name == "makefile" { return symbol_for_name("make".clone()) }
+    symbol_for_name(name)
+}
+
+priv fn grammar_install_prebuilt(
+    name: str,
+    url: str,
+    symbol: str,
+    file_types: Vec<str>,
+    expected_sha: str,
+    cache_root: str,
+    tools: GrammarTools,
+    source_label: str,
+    origin_kind: str,
+    origin_key: str,
+) -> InstallOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let installed: Vec<str> = []
+    if !valid_grammar_name(name.clone()) {
+        return InstallOutcome { ok: false, error: "invalid grammar name '${name}'", installed }
+    }
+    let loc: str = url.trim().clone()
+    if loc.len() == 0u64 { return InstallOutcome { ok: false, error: "empty prebuilt plugin URL/path for '${name}'", installed } }
+    if !is_http_location(loc.clone()) && !std.text.starts_with(loc.clone(), "file://") && !file_exists(loc.clone()) {
+        return InstallOutcome { ok: false, error: "prebuilt grammar plugin not found: '${loc}'", installed }
+    }
+    let cache_dir = grammar_dir(cache_root.clone(), name.clone())
+    let made: bool = try { std.sys.Fs.make_dir_all(cache_dir.clone())?; true } catch { _ => false }
+    if !made { return InstallOutcome { ok: false, error: "could not create grammar cache directory '${cache_dir}'", installed } }
+    let out_path = grammar_plugin_path(cache_root.clone(), name.clone())
+    let tmp_path = "${out_path}.tmp"
+    let _ = try { std.sys.Fs.remove(tmp_path.clone())? } catch { _ => () }
+    let (dl_ok, dl_err) = copy_or_download(loc.clone(), tmp_path.clone(), tools)
+    if !dl_ok { return InstallOutcome { ok: false, error: dl_err, installed } }
+    let actual_sha: str = file_sha256_hex(tmp_path.clone()) ?? "".clone()
+    let expected: str = std.text.ascii_lower_str(expected_sha.trim().clone())
+    if expected.len() > 0u64 && actual_sha != expected {
+        let _ = try { std.sys.Fs.remove(tmp_path)? } catch { _ => () }
+        return InstallOutcome { ok: false, error: "prebuilt grammar '${name}' checksum mismatch (expected ${expected}, got ${actual_sha})", installed }
+    }
+    let renamed: bool = try { std.sys.Fs.rename(tmp_path.clone(), out_path.clone())?; true } catch { _ => false }
+    if !renamed {
+        let _ = try { std.sys.Fs.remove(tmp_path)? } catch { _ => () }
+        return InstallOutcome { ok: false, error: "could not install prebuilt plugin for '${name}' in '${cache_dir}'", installed }
+    }
+    let sym: str = prebuilt_symbol_for(name.clone(), symbol)
+    let meta = GrammarMeta {
+        name: name.clone(),
+        symbol: sym,
+        file_types: prebuilt_types_for(name.clone(), file_types),
+        source: source_label.clone(),
+        origin_kind: origin_kind.clone(),
+        origin_name: origin_key.clone(),
+        repo: "".clone(),
+        path: ".".clone(),
+        ref_name: "".clone(),
+        prebuilt: loc.clone(),
+        sha256: actual_sha,
+    }
+    let wrote: bool = try { std.sys.write_text(grammar_meta_path(cache_root, name.clone()), std.json.encode(meta))?; true } catch { _ => false }
+    if !wrote {
+        let _ = try { std.sys.Fs.remove(out_path)? } catch { _ => () }
+        return InstallOutcome { ok: false, error: "could not write metadata for grammar '${name}'", installed }
+    }
+    installed.push(name.clone())
+    InstallOutcome { ok: true, error: "", installed }
+}
+
+fn find_registry_entry(entries: [PrebuiltEntry], requested: str) -> Option<PrebuiltEntry> {
+    let canonical: str = match find_known(requested.clone()) {
+        .Some(k) => if k.name == "makefile" { "make".clone() } else { k.name.clone() },
+        .None => requested.clone(),
+    }
+    for e in entries {
+        if e.name == requested || e.name == canonical { return .Some(e.clone()) }
+    }
+    .None
+}
+
+priv fn load_prebuilt_registry(location: str) -> (bool, str, Vec<PrebuiltEntry>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let entries: Vec<PrebuiltEntry> = []
+    let loc: str = location.trim().clone()
+    if loc.len() == 0u64 { return (false, "empty prebuilt registry", entries) }
+    let tmp_path: str = ""
+    let text: str = ""
+    if is_http_location(loc.clone()) {
+        tmp_path = std.path.join(std.sys.temp_dir(), "bldiff-grammar-registry-${std.sys.Process.pid()}.json")
+        let _ = try { std.sys.Fs.remove(tmp_path.clone())? } catch { _ => () }
+        let (ok, err) = copy_or_download(loc.clone(), tmp_path.clone(), GrammarTools {})
+        if !ok { return (false, err, entries) }
+        text = try { std.sys.Fs.read_text(tmp_path.clone())? } catch { _ => "" }
+        let _ = try { std.sys.Fs.remove(tmp_path)? } catch { _ => () }
+    } else {
+        let path: str = strip_file_scheme(loc.clone())
+        text = try { std.sys.Fs.read_text(path)? } catch { _ => return (false, "could not read prebuilt grammar registry '${loc}'", entries) }
+    }
+    let reg: PrebuiltRegistry = try { std.json.decode<PrebuiltRegistry>(text)? } catch { _ => return (false, "invalid prebuilt grammar registry '${loc}'", entries) }
+    (true, "", reg.grammars)
 }
 
 priv fn copy_dir_tree(from: str, to: str) -> bool needs { std.sys.Fs } {
@@ -720,6 +912,19 @@ priv fn known_grammars() -> Vec<KnownGrammar> {
         KnownGrammar { name: "zsh".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-zsh.git".clone(), ref_name: "master".clone(), file_types: ["zsh".clone()] },
         KnownGrammar { name: "fish".clone(), repo: "https://github.com/ram02z/tree-sitter-fish.git".clone(), ref_name: "3.7.0".clone(), file_types: ["fish".clone()] },
         KnownGrammar { name: "lua".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-lua.git".clone(), ref_name: "v0.5.0".clone(), file_types: ["lua".clone()] },
+        KnownGrammar { name: "java".clone(), repo: "https://github.com/tree-sitter/tree-sitter-java.git".clone(), ref_name: "v0.23.5".clone(), file_types: ["java".clone()] },
+        KnownGrammar { name: "c_sharp".clone(), repo: "https://github.com/tree-sitter/tree-sitter-c-sharp.git".clone(), ref_name: "v0.25.1".clone(), file_types: ["cs".clone()] },
+        KnownGrammar { name: "ruby".clone(), repo: "https://github.com/tree-sitter/tree-sitter-ruby.git".clone(), ref_name: "v0.23.1".clone(), file_types: ["rb".clone(), "rake".clone(), "gemspec".clone()] },
+        KnownGrammar { name: "php".clone(), repo: "https://github.com/tree-sitter/tree-sitter-php.git".clone(), ref_name: "v0.26.0".clone(), file_types: ["php".clone()] },
+        KnownGrammar { name: "kotlin".clone(), repo: "https://github.com/fwcd/tree-sitter-kotlin.git".clone(), ref_name: "0.3.8".clone(), file_types: ["kt".clone(), "kts".clone()] },
+        KnownGrammar { name: "scala".clone(), repo: "https://github.com/tree-sitter/tree-sitter-scala.git".clone(), ref_name: "v0.26.15".clone(), file_types: ["scala".clone(), "sc".clone()] },
+        KnownGrammar { name: "zig".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-zig.git".clone(), ref_name: "v1.1.2".clone(), file_types: ["zig".clone()] },
+        KnownGrammar { name: "hcl".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-hcl.git".clone(), ref_name: "v1.2.0".clone(), file_types: ["hcl".clone(), "tf".clone(), "tfvars".clone()] },
+        KnownGrammar { name: "dockerfile".clone(), repo: "https://github.com/camdencheek/tree-sitter-dockerfile.git".clone(), ref_name: "v0.2.0".clone(), file_types: ["dockerfile".clone()] },
+        KnownGrammar { name: "nix".clone(), repo: "https://github.com/nix-community/tree-sitter-nix.git".clone(), ref_name: "v0.3.0".clone(), file_types: ["nix".clone()] },
+        KnownGrammar { name: "r".clone(), repo: "https://github.com/r-lib/tree-sitter-r.git".clone(), ref_name: "v1.3.0".clone(), file_types: ["r".clone()] },
+        KnownGrammar { name: "elixir".clone(), repo: "https://github.com/elixir-lang/tree-sitter-elixir.git".clone(), ref_name: "v0.3.5".clone(), file_types: ["ex".clone(), "exs".clone()] },
+        KnownGrammar { name: "diff".clone(), repo: "https://github.com/tree-sitter-grammars/tree-sitter-diff.git".clone(), ref_name: "v0.2.0".clone(), file_types: ["diff".clone(), "patch".clone()] },
     ]
 }
 
@@ -752,8 +957,13 @@ pub fn known_grammar_choices() -> Vec<GrammarChoice> {
 priv fn known_matches(k: KnownGrammar, requested: str) -> bool {
     if k.name == requested { return true }
     if k.name == "cpp" && (requested == "c++" || requested == "cxx") { return true }
+    if k.name == "c_sharp" && (requested == "c#" || requested == "csharp" || requested == "cs") { return true }
     if k.name == "makefile" && requested == "make" { return true }
     if k.name == "yaml" && requested == "yml" { return true }
+    if k.name == "hcl" && requested == "terraform" { return true }
+    if k.name == "dockerfile" && requested == "docker" { return true }
+    if k.name == "kotlin" && requested == "kt" { return true }
+    if k.name == "elixir" && requested == "ex" { return true }
     false
 }
 
@@ -1007,9 +1217,48 @@ pub fn grammar_install_with(arg: str, cache_root: str, settings: GrammarSettings
         .Some(src) => {
             let target_name = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
             let origin_key = if src.name.len() > 0u64 { src.name.clone() } else { canonical.clone() }
-            grammar_install_source_tools(target_name, src, cache_root, tools, "config".clone(), origin_key)
+            if src.prebuilt.trim().len() > 0u64 {
+                grammar_install_prebuilt(
+                    target_name.clone(),
+                    src.prebuilt.clone(),
+                    prebuilt_symbol_for(target_name.clone(), "".clone()),
+                    src.file_types.clone(),
+                    src.prebuilt_sha256.clone(),
+                    cache_root,
+                    tools,
+                    src.prebuilt.clone(),
+                    "config".clone(),
+                    origin_key,
+                )
+            } else {
+                grammar_install_source_tools(target_name, src, cache_root, tools, "config".clone(), origin_key)
+            }
         },
         .None => {
+            if settings.prebuilt_registry.trim().len() > 0u64 {
+                let (rok, rerr, entries) = load_prebuilt_registry(settings.prebuilt_registry.clone())
+                if !rok {
+                    return InstallOutcome { ok: false, error: rerr, installed }
+                }
+                match find_registry_entry(entries, canonical.clone()) {
+                    .Some(entry) => {
+                        let ename = if entry.name.len() > 0u64 { entry.name.clone() } else { canonical.clone() }
+                        return grammar_install_prebuilt(
+                            ename.clone(),
+                            entry.url.clone(),
+                            entry.symbol.clone(),
+                            entry.file_types.clone(),
+                            entry.sha256.clone(),
+                            cache_root,
+                            tools,
+                            settings.prebuilt_registry.clone(),
+                            "prebuilt".clone(),
+                            ename,
+                        )
+                    },
+                    .None => (),
+                }
+            }
             match known_opt {
                 .Some(k) => grammar_install_named_tools(k.name.clone(), cache_root, tools),
                 .None => InstallOutcome {
@@ -1160,6 +1409,21 @@ priv fn update_one(meta: GrammarMeta, cache_root: str, settings: GrammarSettings
         if settings.source_for(meta.origin_name.clone()) is .Some(_) {
             return grammar_install_with(meta.origin_name.clone(), cache_root, settings)
         }
+    }
+    if meta.prebuilt.len() > 0u64 {
+        let src_label: str = if meta.source.len() > 0u64 { meta.source.clone() } else { meta.prebuilt.clone() }
+        return grammar_install_prebuilt(
+            meta.name.clone(),
+            meta.prebuilt.clone(),
+            meta.symbol.clone(),
+            meta.file_types.clone(),
+            meta.sha256.clone(),
+            cache_root,
+            settings.tools(),
+            src_label,
+            "prebuilt".clone(),
+            meta.name.clone(),
+        )
     }
     if meta.repo.len() > 0u64 {
         let src = GrammarSourceConfig {

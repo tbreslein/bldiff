@@ -20,7 +20,45 @@ quotes + C semantic anchors + tree-sitter grammar plugins), §5 (sync /
 discussions), §8 (TUI), §9 (roadmap), §11 (schema/open questions), §12
 (status/gaps), §13 (hunk expansion details), §14 (config).
 
-## Latest — ref-aware auto-refresh, deferred sync completion, focusable sidebar
+## Latest — grammar follow-ups
+
+- More built-in known grammars/tags: added java, c_sharp, ruby, php, kotlin,
+  scala, zig, hcl, dockerfile, nix, r, elixir, diff (with aliases); example
+  config mirrors all 34 known grammar sources.
+- Prebuilt plugin downloads/registry: `GrammarSourceConfig.prebuilt`/`prebuilt_sha256`
+  (`[grammars.<name>] prebuilt`, `sha256`), `[treesitter] prebuilt_registry`
+  (JSON `{grammars:[{name,symbol,file_types,url,sha256}]}`); `grammar install`
+  checks config prebuilt then registry before git/compile, downloads http(s)
+  via curl or copies local/file:// paths, verifies optional SHA-256 via
+  std.crypto, records metadata for `grammar update` re-download, and refuses
+  checksum mismatches. curl override: `$BLDIFF_CURL`.
+- Grammar syntax spans + structural movement: tree-sitter shim `BTS2` records
+  add start/end byte columns and leaf/anonymous-word flags; `extract_highlights`
+  maps leaf comment/string/number/type/anonymous-keyword nodes to per-line
+  syntax spans cached on `FileContext.old_syntax`/`new_syntax`; `build_lines`
+  attaches byte spans to VLines and `paint_syntax_line` paints existing palette
+  colors over diff rows (hazard rows/plain fallback keep normal rendering).
+  `[ s`/`] s` (`prev_symbol`/`next_symbol`) jump between changed definitions
+  using grammar-enriched defs when available (falling back to the scanner),
+  preferring exact definition start rows and falling back to the first visible
+  row in a definition range; symbol jumps are confined to the current hunk
+  and wrap within it (file-header/stale rows report "move to a hunk to jump
+  symbols"). Built-in lexical fallback highlighting covers common code
+  languages without a grammar plugin, and `examples/syntax-demo.ts` demonstrates
+  highlighting out of the box.
+- Diff visuals: `[ui] diff_style = "background" | "gutter" | "foreground"`
+  (default background; gutter colors only +/- prefix; foreground old text
+  coloring) plus explicit `[ui] syntax_highlighting` toggle; foreground +
+  requested syntax auto-disables syntax and appends a status warning
+  (`Ui.config_warning`, re-appended on reload). Background uses muted
+  `Palette.add_bg`/`del_bg` (256-color 22/52; example Gruvsimple further muted
+  to `#222920`/`#2e2123`) with `fg` left to syntax colors. Top-aligned file
+  jumps keep virtual space: `follow_cursor` clamps only to `total - 1`, and
+  paint renders leftover body rows as muted `~` virtual lines even after
+  cursor movement inside the viewport. Symbol jumps (`[ s`/`] s`) are confined
+  to the current hunk and wrap within it. Tests now 206 pass.
+
+## Previous — ref-aware auto-refresh, deferred sync completion, focusable sidebar
 
 - Commit/branch scopes now auto-refresh on ref movement: `repo.revision_signature`
   resolves the scope's revision specs to OIDs, `scope_ref_signature` watches
@@ -329,8 +367,8 @@ Repo layout (all Blood source at package root; C under `ffi/` + `vendor/`):
 - `ffi/ts_shim.c` — C bridge compiled into bldiff: `dlopen`s a grammar plugin,
   resolves `tree_sitter_<name>()`, caches loaded handles by path/symbol +
   file mtime/size stamp (invalidates and reloads changed plugins), uses
-  vendored tree-sitter runtime to parse, emits compact `"BTS1"` node blob
-  (40-byte records + string pool) + error handle; Blood reads/copies/frees via
+  vendored tree-sitter runtime to parse, emits compact `"BTS2"` node blob
+  (48-byte records with columns + string pool) + error handle; Blood reads/copies/frees via
   scalar/copy FFI calls (no `@indirect`, no `std.Unsafe`). Plugin load/parse
   errors are returned as data, never traps.
 - `vendor/tree-sitter/` — vendored tree-sitter **v0.27.1** C runtime
@@ -847,9 +885,10 @@ Rough priority (details in DESIGN §9, §11, §12, §13):
    failures can still duplicate draft notes), thread resolve/unresolve,
    choosing among multiple own comments in a thread, richer Tangled support if
    its CLI/API exposes inline/threaded comments.
-3. Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
+3. ~~Remaining grammar follow-ups: prebuilt plugin downloads/registry, more
    built-in known grammars/tags, and tree-sitter syntax highlighting/structural
-   movement using the same bridge/node stream.
+   movement using the same bridge/node stream.~~ (done; see Latest; deeper
+   query-based highlighting/structural diff remain future polish.)
 4. ~~File picker through `Picker`/`open_picker`/`paint_picker`; sticky file
    context in header~~ (done; see Latest). Read-only LSP last.
    (Collapsible files/hunks landed above; the review-progress sidebar with

@@ -26,6 +26,9 @@ pub struct FileContext {
     pub new_lines: Vec<str>
     pub old_defs: Vec<Definition>
     pub new_defs: Vec<Definition>
+    /// Grammar-derived highlight spans per source line (empty when no plugin parsed).
+    pub old_syntax: Vec<Vec<SyntaxSpan>> = []
+    pub new_syntax: Vec<Vec<SyntaxSpan>> = []
 }
 
 priv fn is_ident_byte(b: u8) -> bool {
@@ -579,6 +582,145 @@ priv fn scan_python(lines: Vec<str>) -> Vec<Definition> {
     defs
 }
 
+fn syntax_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '$'
+}
+
+fn syntax_ident_byte(b: u8) -> bool {
+    syntax_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+fn syntax_keyword_class(word: str) -> Option<SyntaxClass> {
+    let w: str = word
+    if w == "int" || w == "long" || w == "short" || w == "float" || w == "double" || w == "char"
+        || w == "bool" || w == "void" || w == "string" || w == "number" || w == "boolean"
+        || w == "byte" || w == "unsigned" || w == "signed" || w == "i8" || w == "i16" || w == "i32"
+        || w == "i64" || w == "u8" || w == "u16" || w == "u32" || w == "u64" || w == "f32"
+        || w == "f64" || w == "usize" || w == "isize" || w == "any" || w == "unknown" || w == "never" {
+        return .Some(SyntaxClass.Type)
+    }
+    if w == "return" || w == "if" || w == "else" || w == "for" || w == "while" || w == "loop"
+        || w == "match" || w == "switch" || w == "case" || w == "default" || w == "break"
+        || w == "continue" || w == "function" || w == "fn" || w == "def" || w == "func" || w == "class"
+        || w == "struct" || w == "enum" || w == "interface" || w == "trait" || w == "impl" || w == "type"
+        || w == "const" || w == "let" || w == "var" || w == "mut" || w == "pub" || w == "public"
+        || w == "private" || w == "protected" || w == "static" || w == "final" || w == "abstract"
+        || w == "readonly" || w == "async" || w == "await" || w == "function" || w == "import"
+        || w == "export" || w == "from" || w == "as" || w == "use" || w == "mod" || w == "package"
+        || w == "namespace" || w == "extends" || w == "implements" || w == "new" || w == "this"
+        || w == "super" || w == "self" || w == "Self" || w == "true" || w == "false" || w == "null"
+        || w == "nil" || w == "none" || w == "None" || w == "True" || w == "False" || w == "undefined"
+        || w == "try" || w == "catch" || w == "finally" || w == "throw" || w == "raise" || w == "with"
+        || w == "pass" || w == "yield" || w == "lambda" || w == "and" || w == "or" || w == "not"
+        || w == "in" || w == "is" || w == "of" || w == "typeof" || w == "instanceof" || w == "sizeof"
+        || w == "typedef" || w == "extern" || w == "where" || w == "move" || w == "ref" || w == "go"
+        || w == "defer" || w == "chan" || w == "map" || w == "range" || w == "select" || w == "unsafe"
+        || w == "crate" || w == "declare" || w == "keyof" || w == "satisfies" || w == "delete" {
+        return .Some(SyntaxClass.Keyword)
+    }
+    .None
+}
+
+/// Lightweight built-in syntax spans for common code languages when no grammar plugin is
+/// installed (or before grammar enrichment replaces them with tree-sitter spans).
+pub fn scan_fallback_syntax(lang: str, lines: [str]) -> Vec<Vec<SyntaxSpan>> {
+    let out: Vec<Vec<SyntaxSpan>> = []
+    if lines.len() == 0u64 { return out }
+    let supported: bool = lang == "py" || heuristic_brace_lang(lang.clone()) || lang == "ts" || lang == "tsx"
+        || lang == "js" || lang == "jsx" || lang == "rs" || lang == "go" || lang == "c" || lang == "cpp"
+        || lang == "blood" || lang == "java" || lang == "kt" || lang == "swift" || lang == "cs"
+    if !supported { return out }
+    for _ in 0..lines.len() { out.push(Vec.new<SyntaxSpan>()) }
+    let hash_comment: bool = lang == "py" || lang == "sh" || lang == "bash";
+    let backtick: bool = lang == "js" || lang == "jsx" || lang == "ts" || lang == "tsx";
+    let in_block = false
+    for li in 0..lines.len() {
+        let line: str = lines[li].clone()
+        let n: u64 = line.len()
+        let i = 0u64
+        while i < n {
+            let b: u8 = line.byte(i)
+            if in_block {
+                let start = i
+                while i < n {
+                    if line.byte(i) == '*' && i + 1u64 < n && line.byte(i + 1u64) == '/' {
+                        i += 2u64
+                        in_block = false
+                        break
+                    }
+                    i += 1u64
+                }
+                out[li].push(SyntaxSpan { start, end: i, class: SyntaxClass.Comment })
+                continue
+            }
+            if b == ' ' || b == '\t' || b == '\r' { i += 1u64; continue }
+            if hash_comment && b == '#' {
+                out[li].push(SyntaxSpan { start: i, end: n, class: SyntaxClass.Comment })
+                break
+            }
+            if b == '/' && i + 1u64 < n && line.byte(i + 1u64) == '/' {
+                out[li].push(SyntaxSpan { start: i, end: n, class: SyntaxClass.Comment })
+                break
+            }
+            if b == '/' && i + 1u64 < n && line.byte(i + 1u64) == '*' {
+                let start = i
+                i += 2u64
+                in_block = true
+                while i < n {
+                    if line.byte(i) == '*' && i + 1u64 < n && line.byte(i + 1u64) == '/' {
+                        i += 2u64
+                        in_block = false
+                        break
+                    }
+                    i += 1u64
+                }
+                out[li].push(SyntaxSpan { start, end: i, class: SyntaxClass.Comment })
+                continue
+            }
+            if b == '"' || b == '\'' || (b == '`' && backtick) {
+                let quote = b
+                let start = i
+                i += 1u64
+                while i < n {
+                    let c = line.byte(i)
+                    if c == '\\' && i + 1u64 < n { i += 2u64; continue }
+                    i += 1u64
+                    if c == quote { break }
+                }
+                out[li].push(SyntaxSpan { start, end: i, class: SyntaxClass.String })
+                continue
+            }
+            if b >= '0' && b <= '9' {
+                let start = i
+                i += 1u64
+                while i < n {
+                    let c = line.byte(i)
+                    if (c >= '0' && c <= '9') || c == '_' || c == '.' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == 'x' || c == 'X' {
+                        i += 1u64
+                    } else { break }
+                }
+                out[li].push(SyntaxSpan { start, end: i, class: SyntaxClass.Number })
+                continue
+            }
+            if syntax_ident_start(b) {
+                let start = i
+                i += 1u64
+                while i < n && syntax_ident_byte(line.byte(i)) { i += 1u64 }
+                let word: str = line[start..i].clone()
+                match syntax_keyword_class(word.clone()) {
+                    .Some(cls) => out[li].push(SyntaxSpan { start, end: i, class: cls }),
+                    .None => if word.len() > 0u64 && word.byte(0u64) >= 'A' && word.byte(0u64) <= 'Z' {
+                        out[li].push(SyntaxSpan { start, end: i, class: SyntaxClass.Type })
+                    },
+                }
+                continue
+            }
+            i += 1u64
+        }
+    }
+    out
+}
+
 /// Builds snapshots and cached definitions for one changed file. Unsupported languages keep
 /// their lines but have no definitions (comments stay quote-only).
 pub fn build_file_context(path: str, move old_lines: Vec<str>, move new_lines: Vec<str>) -> FileContext {
@@ -592,6 +734,8 @@ pub fn build_file_context(path: str, move old_lines: Vec<str>, move new_lines: V
         old_defs = scan_brace_lang(lang.clone(), old_lines)
         new_defs = scan_brace_lang(lang, new_lines)
     }
+    let old_syntax: Vec<Vec<SyntaxSpan>> = scan_fallback_syntax(lang.clone(), old_lines.view_of())
+    let new_syntax: Vec<Vec<SyntaxSpan>> = scan_fallback_syntax(lang.clone(), new_lines.view_of())
     FileContext {
         path: path.clone(),
         lang,
@@ -599,6 +743,8 @@ pub fn build_file_context(path: str, move old_lines: Vec<str>, move new_lines: V
         new_lines,
         old_defs,
         new_defs,
+        old_syntax,
+        new_syntax,
     }
 }
 

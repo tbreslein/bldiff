@@ -10,13 +10,15 @@ pub struct ConfigFile {
     pub grammar: GrammarSettings
     pub sync_interval: u64 = 0u64
     pub show_fold_markers: bool = false
+    pub diff_style: DiffStyle = .Background
+    pub syntax_highlighting: bool = true
 }
 
 pub fn default_config() -> ConfigFile {
     ConfigFile {
         palette: default_palette(), keybinds: [], reply_indent: 4u64,
         grammar: default_grammar_settings(), sync_interval: 0u64,
-        show_fold_markers: false,
+        show_fold_markers: false, diff_style: .Background, syntax_highlighting: true,
     }
 }
 
@@ -45,7 +47,7 @@ fn exists_quiet(p: str) -> bool needs { std.sys.Fs } {
 /// Every key the `[colors]` table understands. The example config and its test track this list.
 pub fn color_keys() -> Vec<str> {
     [
-        "fg", "muted", "file", "hunk", "add", "del", "todo", "ask", "comment", "editing", "sent",
+        "fg", "muted", "file", "hunk", "add", "del", "add_bg", "del_bg", "todo", "ask", "comment", "editing", "sent",
         "panel_bg", "panel_border", "range_bg", "comment_bg",
         "comment_selected_bg", "comment_selected_border", "cursor_bg",
         "discussion", "discussion_bg",
@@ -61,7 +63,9 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs } {
         reply_indent: parse_reply_indent(text.clone()),
         grammar: parse_grammar_settings(text.clone()),
         sync_interval: parse_sync_interval(text.clone()),
-        show_fold_markers: parse_show_fold_markers(text),
+        show_fold_markers: parse_show_fold_markers(text.clone()),
+        diff_style: parse_diff_style(text.clone()),
+        syntax_highlighting: parse_syntax_highlighting(text),
     })
 }
 
@@ -183,6 +187,8 @@ pub fn with_token(move pal: Palette, key: str, color: terminal.Color) -> Palette
         "hunk" => pal.hunk = color,
         "add" => pal.add = color,
         "del" => pal.del = color,
+        "add_bg" => pal.add_bg = color,
+        "del_bg" => pal.del_bg = color,
         "todo" => pal.todo = color,
         "ask" => pal.ask = color,
         "comment" => pal.comment = color,
@@ -265,6 +271,30 @@ pub fn parse_show_fold_markers(text: str) -> bool {
         return parse_bool_value(line.value) ?? false
     }
     false
+}
+
+/// Reads `[ui] diff_style = "background" | "gutter" | "foreground"`; background when absent/malformed.
+pub fn parse_diff_style(text: str) -> DiffStyle {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "diff_style" { continue }
+        match std.text.ascii_lower_str(unquote(line.value.trim().clone())) {
+            "gutter" => return DiffStyle.Gutter,
+            "foreground" | "foreground_color" | "fg" => return DiffStyle.Foreground,
+            _ => return DiffStyle.Background,
+        }
+    }
+    DiffStyle.Background
+}
+
+/// Reads `[ui] syntax_highlighting = true|false`; true when absent or malformed.
+pub fn parse_syntax_highlighting(text: str) -> bool {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "syntax_highlighting" { continue }
+        return parse_bool_value(line.value) ?? true
+    }
+    true
 }
 
 /// Reads `[forge] sync_interval = N` seconds; 0 when absent, malformed, or negative.
@@ -395,6 +425,8 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                 s.cc = unquote(val.clone())
             } else if key == "cxx" {
                 s.cxx = unquote(val.clone())
+            } else if key == "prebuilt_registry" {
+                s.prebuilt_registry = unquote(val.clone())
             } else if key == "auto_install" {
                 s.auto_install = parse_string_array(val.clone())
             } else if key == "auto_update" {
@@ -421,6 +453,10 @@ pub fn parse_grammar_settings(text: str) -> GrammarSettings {
                                 cur.ref_name = unquote(val.clone())
                             } else if key == "types" || key == "file_types" {
                                 cur.file_types = normalize_file_types(parse_string_array(val.clone()))
+                            } else if key == "prebuilt" {
+                                cur.prebuilt = unquote(val.clone())
+                            } else if key == "sha256" || key == "prebuilt_sha256" {
+                                cur.prebuilt_sha256 = unquote(val.clone())
                             }
                             s.sources[i] = cur
                         }

@@ -712,6 +712,163 @@ test "file picker filters changed files and jumps to the chosen header" {
         paint(mut g, ui, lines.view_of())
         assert grid_row_text(g, 2u64).contains("src/b.txt")
         assert grid_row_text(g, 2u64).contains("▾")
+        assert grid_row_text(g, 4u64).contains("~")
+        // Moving within the virtual-padded viewport keeps the empty ~ rows instead of snapping.
+        let _ = on_key(mut ui, 'j', 0u8, terminal.KEY_PRESS)
+        assert ui.scroll == 2u64 && ui.cursor == 3u64
+        let lines2: Vec<VLine> = build_lines(ui)
+        let g2: terminal.Grid = terminal.new_grid(80u64, 6u64)
+        paint(mut g2, ui, lines2.view_of())
+        assert grid_row_text(g2, 4u64).contains("~")
+    }
+}
+
+test "diff styles switch between background, gutter, foreground, and syntax warning" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Del, text: "old line", old_no: 1u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "fn new", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+        summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.ts".clone(), row_start: 0u64, row_end: 4u64 }],
+        rows,
+        contexts: [FileContext {
+            path: "a.ts".clone(), lang: "ts".clone(),
+            old_lines: ["old line".clone()], new_lines: ["fn new".clone()],
+            old_defs: [], new_defs: [],
+            new_syntax: [[SyntaxSpan { start: 0u64, end: 2u64, class: SyntaxClass.Keyword }]],
+        }],
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.width = 80u64
+    ui.height = 12u64
+    ui.sidebar_open = false
+
+    // Background (default): muted bg; syntax keeps keyword color, non-span text uses fg.
+    apply_display_settings(mut ui, DiffStyle.Background, true)
+    let lines: Vec<VLine> = build_lines(ui)
+    let g: terminal.Grid = terminal.new_grid(80u64, 12u64)
+    paint(mut g, ui, lines.view_of())
+    assert terminal.cell_style(g, 2u64, 5u64).fg == ui.pal.hunk && terminal.cell_style(g, 2u64, 5u64).bg == ui.pal.add_bg
+    assert terminal.cell_style(g, 5u64, 5u64).fg == ui.pal.fg && terminal.cell_style(g, 5u64, 5u64).bg == ui.pal.add_bg
+    assert terminal.cell_style(g, 2u64, 4u64).fg == ui.pal.fg && terminal.cell_style(g, 2u64, 4u64).bg == ui.pal.del_bg
+
+    // Gutter: default bg, colored +/- prefix, text/syntax foreground.
+    apply_display_settings(mut ui, DiffStyle.Gutter, true)
+    let lines_g: Vec<VLine> = build_lines(ui)
+    let gg: terminal.Grid = terminal.new_grid(80u64, 12u64)
+    paint(mut gg, ui, lines_g.view_of())
+    assert terminal.cell_style(gg, 0u64, 5u64).fg == ui.pal.add && terminal.cell_style(gg, 0u64, 5u64).bg == terminal.Color.Default
+    assert terminal.cell_style(gg, 2u64, 5u64).fg == ui.pal.hunk && terminal.cell_style(gg, 2u64, 5u64).bg == terminal.Color.Default
+    assert terminal.cell_style(gg, 5u64, 5u64).fg == ui.pal.fg
+    assert terminal.cell_style(gg, 0u64, 4u64).fg == ui.pal.del && terminal.cell_style(gg, 2u64, 4u64).fg == ui.pal.fg
+
+    // Foreground forces syntax highlighting off and warns in the status line.
+    apply_display_settings(mut ui, DiffStyle.Foreground, true)
+    assert !ui.syntax_highlighting && ui.config_warning.contains("syntax highlighting")
+    assert ui.status.contains("diff_style=foreground disables syntax highlighting")
+    let lines_f: Vec<VLine> = build_lines(ui)
+    let fg: terminal.Grid = terminal.new_grid(80u64, 12u64)
+    paint(mut fg, ui, lines_f.view_of())
+    assert terminal.cell_style(fg, 2u64, 5u64).fg == ui.pal.add && terminal.cell_style(fg, 2u64, 5u64).bg == terminal.Color.Default
+    assert terminal.cell_style(fg, 2u64, 4u64).fg == ui.pal.del && terminal.cell_style(fg, 2u64, 4u64).bg == terminal.Color.Default
+
+    // Foreground with syntax explicitly off has no warning; background can disable syntax too.
+    ui.status = "".clone()
+    apply_display_settings(mut ui, DiffStyle.Foreground, false)
+    assert !ui.syntax_highlighting && ui.config_warning == "" && ui.status == ""
+    apply_display_settings(mut ui, DiffStyle.Background, false)
+    let lines_b: Vec<VLine> = build_lines(ui)
+    let bg: terminal.Grid = terminal.new_grid(80u64, 12u64)
+    paint(mut bg, ui, lines_b.view_of())
+    assert terminal.cell_style(bg, 2u64, 5u64).fg == ui.pal.fg && terminal.cell_style(bg, 2u64, 5u64).bg == ui.pal.add_bg
+}
+
+test "syntax spans paint keyword colors over diff row styles" {
+    let rows: Vec<Row> = [
+        Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.HunkHeader, text: "@@ -1 +1 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+        Row { kind: RowKind.Add, text: "fn add {", old_no: 0u64, new_no: 1u64, file_index: 0u64 },
+    ]
+    let rv = Review {
+        branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+        summary: "uncommitted".clone(),
+        files: [FilePatch { path: "a.ts".clone(), row_start: 0u64, row_end: 3u64 }],
+        rows,
+        contexts: [FileContext {
+            path: "a.ts".clone(), lang: "ts".clone(), old_lines: [], new_lines: ["fn add {".clone()],
+            old_defs: [], new_defs: [],
+            new_syntax: [[SyntaxSpan { start: 0u64, end: 2u64, class: SyntaxClass.Keyword }]],
+        }],
+    }
+    let ui = make_test_ui(".", ".", rv, default_state(), [])
+    ui.width = 80u64
+    ui.height = 10u64
+    ui.sidebar_open = false
+    let lines: Vec<VLine> = build_lines(ui)
+    assert lines[2].syntax.len() == 1u64 && lines[2].syntax[0].start == 2u64 && lines[2].syntax[0].end == 4u64
+    let g: terminal.Grid = terminal.new_grid(80u64, 10u64)
+    paint(mut g, ui, lines.view_of())
+    assert terminal.cell_text(g, 2u64, 4u64) == "f"
+    assert terminal.cell_style(g, 2u64, 4u64).fg == ui.pal.hunk
+    assert terminal.cell_style(g, 4u64, 4u64).fg == ui.pal.fg
+    assert terminal.cell_style(g, 4u64, 4u64).bg == ui.pal.add_bg
+}
+
+test "structural symbol navigation jumps between changed definitions" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, TsPluginSys } {
+        let rows: Vec<Row> = [
+            Row { kind: RowKind.FileHeader, text: "modified  a.ts", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -10 +10,20 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "function first() {", old_no: 0u64, new_no: 10u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "function second() {", old_no: 0u64, new_no: 20u64, file_index: 0u64 },
+            Row { kind: RowKind.HunkHeader, text: "@@ -30 +30,10 @@", old_no: 0u64, new_no: 0u64, file_index: 0u64 },
+            Row { kind: RowKind.Add, text: "class Hidden {}", old_no: 0u64, new_no: 30u64, file_index: 0u64 },
+        ]
+        let rv = Review {
+            branch: "main".clone(), base: "HEAD".clone(), head: "worktree".clone(), head_short: "abc1234".clone(),
+            summary: "uncommitted".clone(),
+            files: [FilePatch { path: "src/a.ts".clone(), row_start: 0u64, row_end: 6u64 }],
+            rows,
+            contexts: [FileContext {
+                path: "src/a.ts".clone(), lang: "ts".clone(), old_lines: [], new_lines: [],
+                old_defs: [], new_defs: [
+                    Definition { kind: "function".clone(), name: "first".clone(), start_line: 10u64, end_line: 15u64 },
+                    Definition { kind: "function".clone(), name: "second".clone(), start_line: 20u64, end_line: 25u64 },
+                    Definition { kind: "class".clone(), name: "Hidden".clone(), start_line: 30u64, end_line: 40u64 },
+                ],
+            }],
+        }
+        let ui = make_test_ui(".", ".", rv, default_state(), [])
+        ui.cursor = 2u64
+        let _ = on_key(mut ui, ']', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.status.contains("next function: second")
+        // Forward wraps within the current hunk and does not cross into hunk 2's Hidden.
+        let _ = on_key(mut ui, ']', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 2u64 && ui.status.contains("next function: first")
+        // Backward wraps within the current hunk too.
+        let _ = on_key(mut ui, '[', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 3u64 && ui.status.contains("previous function: second")
+        // A file header is outside any hunk; no symbol jump happens.
+        ui.cursor = 0u64
+        let _ = on_key(mut ui, ']', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 0u64 && ui.status.contains("move to a hunk to jump symbols")
+        // Definitions whose start line is outside the diff jump to their first visible row in the hunk.
+        ui.review.contexts[0].new_defs = [
+            Definition { kind: "function".clone(), name: "wide".clone(), start_line: 5u64, end_line: 12u64 },
+            Definition { kind: "function".clone(), name: "later".clone(), start_line: 18u64, end_line: 22u64 },
+        ]
+        ui.cursor = 1u64
+        let _ = on_key(mut ui, ']', 0u8, terminal.KEY_PRESS)
+        let _ = on_key(mut ui, 's', 0u8, terminal.KEY_PRESS)
+        assert ui.cursor == 2u64 && ui.status.contains("next function: wide")
     }
 }
 

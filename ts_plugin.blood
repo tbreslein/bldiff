@@ -2,7 +2,7 @@
 /// language-agnostic definition extraction from parsed syntax nodes.
 namespace bldiff
 
-pub const TS_SHIM_ABI: u32 = 1u32
+pub const TS_SHIM_ABI: u32 = 2u32
 
 /// Native bridge compiled into bldiff (ffi/ts_shim.c + vendored tree-sitter runtime).
 pub shareable extern service TsPluginSys {
@@ -27,6 +27,19 @@ pub struct TsNode {
     pub end_line: u64
     pub depth: u64
     pub flags: u64
+    pub start_col: u64 = 0u64
+    pub end_col: u64 = 0u64
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum SyntaxClass { Comment, String, Number, Keyword, Type }
+
+/// Highlight span in byte offsets relative to one source line.
+@derive(Copy, std.Eq, std.Show)
+pub struct SyntaxSpan {
+    pub start: u64,
+    pub end: u64,
+    pub class: SyntaxClass,
 }
 
 @derive(std.Show)
@@ -51,25 +64,27 @@ priv fn slice_text(blob: Vec<u8>, off: u64, len: u64) -> str {
 priv fn decode_nodes(blob: Vec<u8>) -> Option<(bool, Vec<TsNode>)> {
     let nodes: Vec<TsNode> = []
     if blob.len() < 16u64 { return .None }
-    if blob[0] != 'B' || blob[1] != 'T' || blob[2] != 'S' || blob[3] != '1' { return .None }
+    if blob[0] != 'B' || blob[1] != 'T' || blob[2] != 'S' || blob[3] != '2' { return .None }
     let count = read_u32(blob, 4u64)
     let flags = read_u32(blob, 8u64)
     let has_error: bool = (flags & 1u64) != 0u64
     let rec_start = 16u64
-    let pool_base = rec_start + count * 40u64
+    let pool_base = rec_start + count * 48u64
     if pool_base > blob.len() { return .None }
     for i in 0..count {
-        let off = rec_start + i * 40u64
+        let off = rec_start + i * 48u64
         let start_line = read_u32(blob, off + 0u64)
         let end_line = read_u32(blob, off + 4u64)
         let depth = read_u32(blob, off + 8u64)
         let nflags = read_u32(blob, off + 12u64)
-        let kind_off = pool_base + read_u32(blob, off + 16u64)
-        let kind_len = read_u32(blob, off + 20u64)
-        let field_off = pool_base + read_u32(blob, off + 24u64)
-        let field_len = read_u32(blob, off + 28u64)
-        let text_off = pool_base + read_u32(blob, off + 32u64)
-        let text_len = read_u32(blob, off + 36u64)
+        let start_col = read_u32(blob, off + 16u64)
+        let end_col = read_u32(blob, off + 20u64)
+        let kind_off = pool_base + read_u32(blob, off + 24u64)
+        let kind_len = read_u32(blob, off + 28u64)
+        let field_off = pool_base + read_u32(blob, off + 32u64)
+        let field_len = read_u32(blob, off + 36u64)
+        let text_off = pool_base + read_u32(blob, off + 40u64)
+        let text_len = read_u32(blob, off + 44u64)
         if kind_off + kind_len > blob.len() || field_off + field_len > blob.len() || text_off + text_len > blob.len() {
             return .None
         }
@@ -81,6 +96,8 @@ priv fn decode_nodes(blob: Vec<u8>) -> Option<(bool, Vec<TsNode>)> {
             end_line,
             depth,
             flags: nflags,
+            start_col,
+            end_col,
         })
     }
     .Some((has_error, nodes))
@@ -282,6 +299,107 @@ pub fn extract_definitions(nodes: Vec<TsNode>) -> Vec<Definition> {
         }
     }
     defs
+}
+
+pub fn syntax_class_for_node(n: TsNode) -> Option<SyntaxClass> {
+    let k: str = std.text.ascii_lower_str(n.kind.clone())
+    if k == "comment" || k.contains("comment") { return .Some(SyntaxClass.Comment) }
+    if k.contains("string") || k == "char_literal" || k == "character" || k == "char" || k == "escape_sequence" || k == "heredoc_body" {
+        return .Some(SyntaxClass.String)
+    }
+    if k == "integer" || k == "float" || k == "number" || k == "numeric_literal" || k == "decimal_integer_literal"
+        || k == "hex_integer_literal" || k == "octal_integer_literal" || k == "binary_integer_literal"
+        || k == "integer_literal" || k == "float_literal" || k == "number_literal" {
+        return .Some(SyntaxClass.Number)
+    }
+    if k == "type_identifier" || k == "primitive_type" || k == "predefined_type" || k == "builtin_type"
+        || k == "type" || k == "simple_type" || k == "type_name" {
+        return .Some(SyntaxClass.Type)
+    }
+    if (n.flags & 4u64) != 0u64 { return .Some(SyntaxClass.Keyword) }
+    if k == "true" || k == "false" || k == "null" || k == "nil" || k == "none" || k == "self" || k == "this"
+        || k == "super" || k == "await" || k == "async" || k == "let" || k == "const" || k == "var"
+        || k == "function" || k == "fn" || k == "def" || k == "return" || k == "if" || k == "else"
+        || k == "for" || k == "while" || k == "match" || k == "import" || k == "from" || k == "class"
+        || k == "struct" || k == "enum" || k == "impl" || k == "pub" || k == "mod" || k == "use" {
+        return .Some(SyntaxClass.Keyword)
+    }
+    .None
+}
+
+fn clamp_boundary_back(line: str, at_in: u64) -> u64 {
+    let at = std.num.min<u64>(at_in, line.len())
+    let out = at
+    while out > 0u64 && !line.is_char_boundary(out) { out -= 1u64 }
+    out
+}
+
+fn clamp_boundary_forward(line: str, at_in: u64) -> u64 {
+    let at = std.num.min<u64>(at_in, line.len())
+    let out = at
+    while out < line.len() && !line.is_char_boundary(out) { out += 1u64 }
+    out
+}
+
+/// Leaf node spans converted to byte ranges per source line, sorted and de-overlapped.
+pub fn extract_highlights(nodes: [TsNode], lines: [str]) -> Vec<Vec<SyntaxSpan>> {
+    let out: Vec<Vec<SyntaxSpan>> = []
+    for _ in 0..lines.len() { out.push(Vec.new<SyntaxSpan>()) }
+    if lines.len() == 0u64 { return out }
+    for n in nodes {
+        let class_opt = syntax_class_for_node(n)
+        let .Some(class) = class_opt else { continue }
+        if n.start_line == 0u64 || n.end_line < n.start_line { continue }
+        let start_idx: u64 = n.start_line - 1u64
+        let end_idx_raw: u64 = n.end_line - 1u64
+        if start_idx >= lines.len() { continue }
+        let end_idx: u64 = if end_idx_raw >= lines.len() { lines.len() - 1u64 } else { end_idx_raw }
+        let li = start_idx
+        while li <= end_idx {
+            let line: str = lines[li].clone()
+            let raw_start: u64 = if li == start_idx { n.start_col } else { 0u64 }
+            let raw_end: u64 = if li == end_idx {
+                if n.end_col == 0u64 && n.end_line > n.start_line { line.len() } else { n.end_col }
+            } else {
+                line.len()
+            }
+            let start: u64 = clamp_boundary_back(line.clone(), raw_start)
+            let end: u64 = clamp_boundary_forward(line.clone(), raw_end)
+            if end > start {
+                out[li].push(SyntaxSpan { start, end, class })
+            }
+            if li == end_idx { break }
+            li += 1u64
+        }
+    }
+    for li in 0..out.len() {
+        let sorted: Vec<SyntaxSpan> = []
+        for sp in out[li] {
+            let next: Vec<SyntaxSpan> = []
+            let placed = false
+            for e in sorted {
+                if !placed && sp.start < e.start {
+                    next.push(sp)
+                    placed = true
+                }
+                next.push(e)
+            }
+            if !placed { next.push(sp) }
+            sorted = next
+        }
+        let clean: Vec<SyntaxSpan> = []
+        let cursor = 0u64
+        for sp in sorted {
+            if sp.end <= cursor { continue }
+            let start: u64 = if sp.start < cursor { cursor } else { sp.start }
+            if sp.end > start {
+                clean.push(SyntaxSpan { start, end: sp.end, class: sp.class })
+                cursor = sp.end
+            }
+        }
+        out[li] = clean
+    }
+    out
 }
 
 /// Keeps plugin definitions first and adds heuristic fallback ranges not already covered.

@@ -57,6 +57,30 @@ priv fn comment_at(id: u64, file: str, side: Side, start: u64, end: u64, quote: 
     }
 }
 
+test "built-in fallback syntax highlights code without a grammar plugin" {
+    let ctx = build_file_context("demo.ts".clone(), [], ["// note".clone(), "const total: number = 42;".clone(), "const msg = \"hi\";".clone(), "class Demo {}".clone()])
+    assert ctx.new_syntax.len() == 4u64
+    assert ctx.new_syntax[0].len() == 1u64 && ctx.new_syntax[0][0].class is SyntaxClass.Comment
+    let saw_keyword: bool = false
+    let saw_type: bool = false
+    let saw_number: bool = false
+    for sp in ctx.new_syntax[1] {
+        if sp.class is SyntaxClass.Keyword { saw_keyword = true }
+        if sp.class is SyntaxClass.Type { saw_type = true }
+        if sp.class is SyntaxClass.Number { saw_number = true }
+    }
+    assert saw_keyword && saw_type && saw_number
+    let saw_string: bool = false
+    for sp in ctx.new_syntax[2] { if sp.class is SyntaxClass.String { saw_string = true } }
+    assert saw_string
+    let saw_class_type: bool = false
+    for sp in ctx.new_syntax[3] { if sp.class is SyntaxClass.Type { saw_class_type = true } }
+    assert saw_class_type
+    // Unsupported extensions keep no fallback spans; grammar enrichment can still add them.
+    let plain = build_file_context("notes.xyz".clone(), [], ["const x = 1;".clone()])
+    assert plain.new_syntax.len() == 0u64
+}
+
 test "semantic anchor captures enclosing function and relocates after shift and quote edit" {
     let path = "src/math.ts"
     let v1 = "export function add(a, b) {\n  const sum = a + b\n  return sum\n}\n"
