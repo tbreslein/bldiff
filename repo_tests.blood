@@ -1114,3 +1114,23 @@ test "property: collapse state re-applies and relocation round-trips across gene
         }
     }
 }
+
+test "fully expanded hunk flags follow context gap coverage" {
+    // Tiny file with no hidden context is already fully expanded.
+    let small = review_from("a\nb\n", "a\nB\n")
+    assert small.files[0].hunks[0].fully_expanded
+    // Two hunks with hidden gaps start not fully expanded, become full after expand-all, and
+    // lose the flag once collapsing opens a gap again.
+    let old_text = ""
+    let new_text = ""
+    for i in 1..101u64 {
+        old_text.push("line ${i}\n")
+        if i == 20u64 { new_text.push("line twenty\n") } else if i == 80u64 { new_text.push("line eighty\n") } else { new_text.push("line ${i}\n") }
+    }
+    let rv = review_from(old_text, new_text)
+    assert !rv.files[0].hunks[0].fully_expanded && !rv.files[0].hunks[1].fully_expanded
+    assert expand_all_hunks_file(mut rv, 0u64)
+    assert rv.files[0].hunks[0].fully_expanded && rv.files[0].hunks[1].fully_expanded
+    assert collapse_hunk(mut rv, 0u64, 0u64, 10u64)
+    assert !rv.files[0].hunks[0].fully_expanded && !rv.files[0].hunks[1].fully_expanded
+}

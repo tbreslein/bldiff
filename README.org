@@ -13,12 +13,14 @@ submissions can go to GitHub or GitLab.
 Draft comments never leave the repo: state lives under =.git/hemd/= and is
 never committed or pushed.
 
-* Status — v1.4.0 (maintenance mode)
+* Status — v1.5.0 (maintenance mode)
 
 hemd is feature-complete for its local review loop and released as
-=v1.4.0= with theming, a standalone Makefile/Nix build, cleanup, and the
-project rename to HEMD across the binary, config, state, env vars, and docs.
-The project is in maintenance mode: bug fixes, polish, and small focused features.
+=v1.5.0= with soft-wrapped long lines, hunk expansion/collapse polish
+(fully-expanded markers, sticky hunk headers, auto-collapse on review), a
+dynamic sidebar with changed-line counts, and configurable hunk-position
+indicators. The project is in maintenance mode: bug fixes, polish, and small
+focused features.
 
 Works today:
 
@@ -32,7 +34,8 @@ Works today:
   hints for pending prefixes, and viewport centering. The header is two lines
   (title, then left-aligned forge/origin indicator) so long titles never
   collide with the indicator. On large files the file header row stays pinned
-  at the top of the diff viewport when its real header scrolls off.
+  at the top of the diff viewport when its real header scrolls off, and the
+  current hunk header pins directly below it when scrolled inside a hunk.
   =<leader> f= opens a fuzzy file picker; choosing a file jumps to its header
   and tops the diff viewport. Source rows also have a cell-highlighted
   horizontal cursor (=h/l=, =w/b/e=, =f/F/t/T=, =Home/End=). The
@@ -299,12 +302,23 @@ Gruvsimple-tuned =#222920=/=#2e2123=), =gutter= colors only the =+/=- prefix
 cells, and =foreground= colors the text (and disables syntax highlighting with
 a status warning when both are requested).
 
+Long source lines soft-wrap by terminal cells onto aligned continuation rows
+(the `+`/`-`/space prefix appears on the first row; continuation rows align under
+the text). Navigation, range selection and the horizontal cursor still operate
+on the logical source row. The current hunk's relative position is indicated by
+default as a right-edge scrollbar (track = current hunk, filled = visible
+portion, block = cursor); `[ui] hunk_indicator` can also place it in the hunk
+header, footer readout, or footer progress bar.
+
 Hunks stay separate change blocks. Hidden context around/between them is folded
 in the row model and hidden by default; set `[ui] show_fold_markers = true` to
 render the display-only `⋯ N lines hidden — + expand · O all` markers (skipped
 by `j`/`k`/`[h`/`]h` navigation and search either way). `+`/`-` expand or
 collapse the hunk under the cursor by 10 lines per side; `O` reveals all hidden
-context in the current file while keeping each hunk header. Expansion requests
+context in the current file while keeping each hunk header. Once no hidden
+context remains above and below a hunk, its header shows `(fully expanded)`;
+set `[ui] hide_fully_expanded_hunks = true` to hide those obsolete hunk headers
+(collapsed hunk headers remain visible). Expansion requests
 survive `r` reloads for unchanged hunk content (keyed by the changed lines, not
 line numbers) and reset on scope changes or when a hunk's changed content
 changes. Hunk header ranges update with the visible context, and visual `v`
@@ -330,17 +344,24 @@ comments=; grouped by ask/todo/comments, respecting =<leader> T= discussion visi
 Expanding the fold restores the actual comment boxes at their exact lines; an
 open selection on a comment hidden by the fold is cleared. File and hunk
 collapse state is kept in memory per view, survives =r= reloads by
-path/content key, and clears on scope switch or clear-all.
+path/content key, and clears on scope switch or clear-all. With the default
+=[ui] collapse_reviewed_hunks = true=, pressing =m= also collapses the hunk it
+just marked reviewed, and collapses the file once all of its hunks are
+collapsed (set =false= to keep hunks expanded). The file header row stays pinned at the top of the diff viewport
+when scrolled off, and the current hunk header stays pinned directly below it.
 
 The review-progress sidebar sits on the left of the diff body (hidden
-automatically on narrow terminals below 48 columns). Its title shows reviewed
-files out of all files, followed by a tree of directory rows (single-child
-chains collapsed into one =src/diffler/= row) and two-line file rows: the
-basename on the first line, then an indented review-state line with a marker
-(=○= unreviewed, =◐= some hunks reviewed, =✓= reviewed), =reviewed/total= hunk
-progress when the file has hunks, and a =staged= / =unstaged= /
+automatically on narrow terminals below 48 columns) and sizes itself
+dynamically to fit its rows while leaving room for the diff. Its title shows
+reviewed files out of all files plus total changed lines, followed by a tree of
+directory rows (single-child chains collapsed into one =src/diffler/= row) and
+two-line file rows: the basename on the first line, then an indented
+review-state line with a marker (=○= unreviewed, =◐= some hunks reviewed, =✓=
+reviewed), =reviewed/total= hunk progress when the file has hunks, compact
+changed-line counts (=+2-1=), and a =staged= / =unstaged= /
 =staged+unstaged= badge (compressed to =S= / =U= / =S+U= when the sidebar is
-narrow). Unstaged-only and untracked changes count as unstaged; binary files
+narrow). Directory rows show recursively accumulated =+added-deleted= counts
+across all contained files. Unstaged-only and untracked changes count as unstaged; binary files
 use an explicit whole-file mark. Long individual names end-elide with =…= and
 long directory chains front-elide to keep the trailing component. Directory
 rows aggregate their descendants' state and use the same colors as files:
@@ -603,7 +624,8 @@ restores the previous colors. The choice lasts for the session; set
 
 Config is a TOML subset today: =[colors]= (=key = "value"=), =[keys]=
 (=key sequence = ["command", ...]=), =[ui]= (=reply_indent = N=,
-=show_fold_markers = bool=, =theme = "name"=), =[forge]=
+=show_fold_markers = bool=, =hide_fully_expanded_hunks = bool=,
+=collapse_reviewed_hunks = bool=, =hunk_indicator = "bar"=, =theme = "name"=), =[forge]=
 (=sync_interval = N= seconds, 0 disables periodic sync), =[treesitter]=
 (grammar options), =[lsp]= / =[lsp.<language>]= (read-only language servers),
 and =[grammars.<name>]= (grammar fetch overrides) tables. Color values are hex (=#RRGGBB=), ANSI names
@@ -646,16 +668,25 @@ Run =List configured keybinds= from the =:= palette to see the active map.
 The =[ui]= table has =reply_indent= (default 4), the number of spaces the
 whole reply bulk is indented under a PR discussion's first comment,
 =show_fold_markers= (default =false=; =true= renders hidden-context fold marker
-rows), =diff_style= (=background= default; also =gutter= for colored =+/=-
-prefixes only, or =foreground= for the old green/red text), and
-=syntax_highlighting= (default =true=; explicit toggle for grammar/fallback
-syntax spans). Combining =diff_style = "foreground"= with syntax highlighting
+rows), =hide_fully_expanded_hunks= (default =false=; =true= hides hunk header
+rows that are marked fully expanded), =collapse_reviewed_hunks= (default
+=true=; folds a hunk when marked reviewed and folds its file once all hunks
+are collapsed), =hunk_indicator= (default ="bar"=; shows the current hunk's
+relative position in a right-edge scrollbar — also ="header"= for a sticky
+hunk-header suffix, ="footer"= for a footer readout, or ="progress"= for a
+footer progress bar), =diff_style= (=background= default; also
+=gutter= for colored =+/=- prefixes only, or =foreground= for the old
+green/red text), and =syntax_highlighting= (default =true=; explicit toggle
+for grammar/fallback syntax spans). Combining =diff_style = "foreground"= with syntax highlighting
 turns highlighting off and appends a small warning to the status line:
 
 #+begin_src toml
 [ui]
 reply_indent = 4
 show_fold_markers = false
+hide_fully_expanded_hunks = false
+collapse_reviewed_hunks = true
+hunk_indicator = "bar"
 diff_style = "background"
 syntax_highlighting = true
 
@@ -747,7 +778,8 @@ The TUI header is two lines: the scope/PR title on line 1 and the configured
 forge and origin on line 2 (for example
 =forge: glab · origin: gitlab.com/group/proj=); run =:= → =Switch forge= to
 change the saved forge. The file header row stays pinned at the top of the
-diff viewport while scrolled inside a large file. In the TUI, =S= (=submit_pr=; it uses the configured
+diff viewport while scrolled inside a large file, with the current hunk header
+pinned directly below it. In the TUI, =S= (=submit_pr=; it uses the configured
 forge or opens the forge picker) and the command palette's =Submit PR
 comments to GitHub / GitLab / Tangled= commands run the same flow without
 leaving the review. =Y= or =:= → =Sync PR comments= (=sync_pr=) reconciles

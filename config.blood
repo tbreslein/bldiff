@@ -1,6 +1,7 @@
 /// Configuration: `hemd.toml` discovery, palette, keybinds, UI, and tree-sitter tables.
 /// TOML subset for now: `[colors]` (`key = "value"`), `[keys]` (`"sequence" = ["command", ...]`),
-/// `[ui]` (`reply_indent`, `show_fold_markers`), `[treesitter]`, and `[grammars.<name>]`.
+/// `[ui]` (`reply_indent`, `show_fold_markers`, `hide_fully_expanded_hunks`,
+/// `collapse_reviewed_hunks`, `hunk_indicator`), `[treesitter]`, and `[grammars.<name>]`.
 namespace hemd
 
 pub struct ConfigFile {
@@ -11,6 +12,9 @@ pub struct ConfigFile {
     pub grammar: GrammarSettings
     pub sync_interval: u64 = 0u64
     pub show_fold_markers: bool = false
+    pub hide_fully_expanded_hunks: bool = false
+    pub collapse_reviewed_hunks: bool = true
+    pub hunk_indicator: HunkIndicator = .Bar
     pub diff_style: DiffStyle = .Background
     pub syntax_highlighting: bool = true
     pub lsp: LspSettings = LspSettings {}
@@ -21,7 +25,9 @@ pub fn default_config() -> ConfigFile {
     ConfigFile {
         palette: default_palette(), theme: default_theme_name(), keybinds: [], reply_indent: 4u64,
         grammar: default_grammar_settings(), sync_interval: 0u64,
-        show_fold_markers: false, diff_style: .Background, syntax_highlighting: true,
+        show_fold_markers: false, hide_fully_expanded_hunks: false,
+        collapse_reviewed_hunks: true, hunk_indicator: .Bar,
+        diff_style: .Background, syntax_highlighting: true,
     }
 }
 
@@ -71,6 +77,9 @@ pub fn load_config_at(path: str) -> Option<ConfigFile> needs { std.sys.Fs, std.s
         grammar: parse_grammar_settings(text.clone()),
         sync_interval: parse_sync_interval(text.clone()),
         show_fold_markers: parse_show_fold_markers(text.clone()),
+        hide_fully_expanded_hunks: parse_hide_fully_expanded_hunks(text.clone()),
+        collapse_reviewed_hunks: parse_collapse_reviewed_hunks(text.clone()),
+        hunk_indicator: parse_hunk_indicator(text.clone()),
         diff_style: parse_diff_style(text.clone()),
         syntax_highlighting: parse_syntax_highlighting(text.clone()),
         lsp: parse_lsp_settings(text.clone()),
@@ -295,6 +304,42 @@ pub fn parse_show_fold_markers(text: str) -> bool {
         return parse_bool_value(line.value) ?? false
     }
     false
+}
+
+/// Reads `[ui] hide_fully_expanded_hunks = true|false`; false when absent or malformed.
+pub fn parse_hide_fully_expanded_hunks(text: str) -> bool {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "hide_fully_expanded_hunks" { continue }
+        return parse_bool_value(line.value) ?? false
+    }
+    false
+}
+
+/// Reads `[ui] collapse_reviewed_hunks = true|false`; true when absent or malformed.
+pub fn parse_collapse_reviewed_hunks(text: str) -> bool {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "collapse_reviewed_hunks" { continue }
+        return parse_bool_value(line.value) ?? true
+    }
+    true
+}
+
+/// Reads `[ui] hunk_indicator = "bar" | "header" | "footer" | "progress"`; bar by default.
+pub fn parse_hunk_indicator(text: str) -> HunkIndicator {
+    for line in parse_config_lines(text) {
+        if line.header || line.section != "ui" { continue }
+        if unquote(line.key.clone()) != "hunk_indicator" { continue }
+        match std.text.ascii_lower_str(unquote(line.value.trim().clone())) {
+            "bar" | "scrollbar" | "hunk_bar" => return HunkIndicator.Bar,
+            "header" | "hunk_header" => return HunkIndicator.Header,
+            "footer" | "status" => return HunkIndicator.Footer,
+            "progress" | "hunk_progress" => return HunkIndicator.Progress,
+            _ => return HunkIndicator.Bar,
+        }
+    }
+    HunkIndicator.Bar
 }
 
 /// Reads `[ui] diff_style = "background" | "gutter" | "foreground"`; background when absent/malformed.

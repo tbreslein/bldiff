@@ -110,6 +110,9 @@ test "keybind table parses lists and example config mirrors all defaults" {
                 assert c.keybinds.len() == defaults.len()
                 assert c.reply_indent == 4u64
                 assert !c.show_fold_markers
+                assert !c.hide_fully_expanded_hunks
+                assert c.collapse_reviewed_hunks
+                assert c.hunk_indicator is HunkIndicator.Bar
             },
             .None => assert false,
         }
@@ -369,4 +372,33 @@ test "user themes load from the global themes folder and override builtins by na
             assert cfg.palette.add == terminal.hex_color(0x112233u32)
         }
     }
+}
+
+test "ui hide_fully_expanded_hunks parses with default false and malformed fallback" {
+    assert !default_config().hide_fully_expanded_hunks
+    assert parse_hide_fully_expanded_hunks("[ui]\nhide_fully_expanded_hunks = true\n")
+    assert !parse_hide_fully_expanded_hunks("[ui]\nhide_fully_expanded_hunks = false\n")
+    assert parse_hide_fully_expanded_hunks("[ui]\nhide_fully_expanded_hunks = on\n")
+    assert !parse_hide_fully_expanded_hunks("[ui]\nhide_fully_expanded_hunks = nope\n")
+    assert !parse_hide_fully_expanded_hunks("[colors]\nhide_fully_expanded_hunks = true\n")
+}
+
+test "ui collapse_reviewed_hunks parses with default true and malformed fallback" {
+    assert default_config().collapse_reviewed_hunks
+    assert parse_collapse_reviewed_hunks("[ui]\ncollapse_reviewed_hunks = true\n")
+    assert !parse_collapse_reviewed_hunks("[ui]\ncollapse_reviewed_hunks = false\n")
+    assert parse_collapse_reviewed_hunks("[ui]\ncollapse_reviewed_hunks = on\n")
+    assert parse_collapse_reviewed_hunks("[ui]\ncollapse_reviewed_hunks = nope\n")
+    assert parse_collapse_reviewed_hunks("[colors]\ncollapse_reviewed_hunks = false\n")
+}
+
+
+test "ui hunk_indicator parses with bar default and malformed fallback" {
+    assert default_config().hunk_indicator is HunkIndicator.Bar
+    assert parse_hunk_indicator("[ui]\nhunk_indicator = \"bar\"\n") is HunkIndicator.Bar
+    assert parse_hunk_indicator("[ui]\nhunk_indicator = \"header\"\n") is HunkIndicator.Header
+    assert parse_hunk_indicator("[ui]\nhunk_indicator = \"footer\"\n") is HunkIndicator.Footer
+    assert parse_hunk_indicator("[ui]\nhunk_indicator = \"progress\"\n") is HunkIndicator.Progress
+    assert parse_hunk_indicator("[ui]\nhunk_indicator = \"nope\"\n") is HunkIndicator.Bar
+    assert parse_hunk_indicator("[colors]\nhunk_indicator = \"header\"\n") is HunkIndicator.Bar
 }

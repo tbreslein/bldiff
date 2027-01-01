@@ -73,6 +73,8 @@ pub struct DiffHunk {
     pub reviewed: bool = false
     /// Whether this hunk is collapsed to just its HunkHeader (toggle, Space).
     pub collapsed: bool = false
+    /// True when no hidden context remains in the gaps directly above and below this hunk.
+    pub fully_expanded: bool = false
 }
 
 @derive(std.Show)
@@ -82,6 +84,9 @@ pub struct FilePatch {
     pub row_start: u64
     pub row_end: u64
     pub header_text: str = ""
+    /// Added/deleted line counts from the diff stats (sidebar change indicator).
+    pub added: u64 = 0u64
+    pub deleted: u64 = 0u64
     pub hunks: Vec<DiffHunk> = []
     /// Cached expansion keys; valid only while `path` and changed hunk rows are unchanged.
     pub hunk_keys: Vec<str> = []
@@ -275,6 +280,8 @@ pub fn Assembler.add_file(mut a: Assembler, path: str, status: str, old_data: [u
         row_start: 0u64,
         row_end: 0u64,
         header_text,
+        added,
+        deleted,
         hunks,
         old_lines,
         new_lines,
@@ -393,6 +400,22 @@ fn file_has_hidden(hunks: [DiffHunk], old_len: u64, new_len: u64) -> bool {
     false
 }
 
+/// Per-hunk flag: no hidden context remains in the gap directly above or below the hunk.
+fn hunk_full_flags(fp: FilePatch, above: [u64], below: [u64]) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let hn: u64 = fp.hunks.len()
+    let old_len: u64 = fp.old_lines.len()
+    let new_len: u64 = fp.new_lines.len()
+    for i in 0..hn {
+        let top_gap: u64 = if i == 0u64 { hunk_top_gap(fp.hunks[0]) } else { hunk_between_gap(fp.hunks[i - 1u64], fp.hunks[i]) }
+        let top_seen: u64 = if i == 0u64 { above[0] } else { below[i - 1u64] + above[i] }
+        let bottom_gap: u64 = if i + 1u64 < hn { hunk_between_gap(fp.hunks[i], fp.hunks[i + 1u64]) } else { hunk_bottom_gap(old_len, new_len, fp.hunks[i]) }
+        let bottom_seen: u64 = if i + 1u64 < hn { below[i] + above[i + 1u64] } else { below[i] }
+        out.push(top_gap <= top_seen && bottom_gap <= bottom_seen)
+    }
+    out
+}
+
 /// Rebuilds `Review.rows` as the visible projection of file snapshots + change hunks:
 /// baseline context, requested expansions, and display-only fold markers for hidden gaps.
 pub fn rebuild_review_rows(mut rv: Review) {
@@ -476,6 +499,19 @@ pub fn rebuild_review_rows(mut rv: Review) {
             let keys: Vec<str> = file_hunk_keys(rv.files[fi])
             rv.files[fi].hunk_keys = keys
         }
+    }
+    for fi in 0..nf {
+        let fulls: Vec<bool> = {
+            let fp = rv.files[fi]
+            let hn: u64 = fp.hunks.len()
+            if hn == 0u64 {
+                []
+            } else {
+                let (above, below) = hunk_allocations(fp.hunks, fp.old_lines.len(), fp.new_lines.len())
+                hunk_full_flags(fp, above.view_of(), below.view_of())
+            }
+        }
+        for i in 0..fulls.len() { rv.files[fi].hunks[i].fully_expanded = fulls[i] }
     }
 }
 

@@ -13,6 +13,9 @@ pub enum PaneFocus { Diff, Sidebar }
 @derive(Copy, std.Eq, std.Show)
 pub enum DiffStyle { Background, Gutter, Foreground }
 
+@derive(Copy, std.Eq, std.Show)
+pub enum HunkIndicator { Bar, Header, Footer, Progress }
+
 /// A suspend-TUI request handled by the host loop in `main.blood`.
 @derive(std.Eq, std.Show)
 pub enum EditorJob {
@@ -243,6 +246,9 @@ pub struct VLine {
     pub indent: u64
     /// Grammar-derived byte spans within `text` (diff rows only; empty = plain).
     pub syntax: Vec<SyntaxSpan> = [],
+    /// Byte range of the raw source row displayed by this line (wrapped chunks split this range).
+    pub src_start: u64 = 0u64,
+    pub src_end: u64 = 0u64,
 }
 
 pub struct Ui {
@@ -275,6 +281,12 @@ pub struct Ui {
     pub reply_indent: u64,
     /// Whether to render display-only fold marker rows (false = hidden; the projection keeps them).
     pub show_fold_markers: bool = false,
+    /// Whether to omit headers of hunks whose surrounding context is fully expanded.
+    pub hide_fully_expanded_hunks: bool = false,
+    /// Collapse a hunk when marked reviewed, and its file once all hunks are collapsed.
+    pub collapse_reviewed_hunks: bool = true,
+    /// How the relative position inside the current hunk is indicated.
+    pub hunk_indicator: HunkIndicator = .Bar,
     /// How added/removed rows are highlighted: background, +/- gutter, or foreground.
     pub diff_style: DiffStyle = .Background,
     /// Whether syntax spans are painted (automatically disabled for foreground diff style).
@@ -1113,13 +1125,29 @@ pub fn visible_rows(ui: Ui) -> u64 {
     if base > 1u64 && lsp_busy_status(ui).len() > 0u64 { base - 1u64 } else { base }
 }
 
-/// Sidebar width in cells (0 = hidden, too narrow, or collapsed).
+/// Sidebar width in cells: grows to fit its compact rows while leaving room for the diff.
 pub fn sidebar_width(ui: Ui) -> u64 {
     if !ui.sidebar_open || ui.width < 48u64 { return 0u64 }
-    let quarter: u64 = ui.width / 4u64;
-    let w: u64 = std.num.max<u64>(22u64, std.num.min<u64>(30u64, quarter));
+    let w: u64 = sidebar_target_width(ui)
     if ui.width <= w + 24u64 { return 0u64 }
     w
+}
+
+fn sidebar_target_width(ui: Ui) -> u64 {
+    let avail: u64 = if ui.width > 25u64 { ui.width - 25u64 } else { 0u64 }
+    if avail < 22u64 { return 22u64 }
+    let want: u64 = sidebar_natural_width(ui)
+    if want > avail { avail } else { want }
+}
+
+fn sidebar_natural_width(ui: Ui) -> u64 {
+    let rows: Vec<SidebarRow> = sidebar_rows_with_width(ui, 10000u64)
+    let maxw: u64 = 0u64
+    for r in rows {
+        let w: u64 = r.text.str_width()
+        if w > maxw { maxw = w }
+    }
+    if maxw + 1u64 < 22u64 { 22u64 } else { maxw + 1u64 }
 }
 
 /// Width available to the diff/comment pane after an open sidebar and its separator.
@@ -1155,6 +1183,8 @@ struct SidebarNode {
     total_files: u64,
     reviewed_files: u64,
     touched_files: u64,
+    added: u64,
+    deleted: u64,
 }
 
 fn sidebar_spaces(n: u64) -> str {
@@ -1205,11 +1235,19 @@ fn sidebar_elide_front(s: str, max_cells: u64) -> str {
     "…${tail}"
 }
 
-fn sidebar_state_text(marker: str, prog: str, stage: str) -> str {
+fn sidebar_changes_text(added: u64, deleted: u64) -> str {
+    "+${added}-${deleted}"
+}
+
+fn sidebar_state_text(marker: str, prog: str, changes: str, stage: str) -> str {
     let out: str = marker.clone()
     out.push(prog.clone())
+    if changes.len() > 0u64 {
+        out.push(" ")
+        out.push(changes.clone())
+    }
     if stage.len() > 0u64 {
-        if prog.len() > 0u64 { out.push(" · ") } else { out.push(" ") }
+        out.push(" ")
         out.push(stage.clone())
     }
     out
@@ -1225,11 +1263,6 @@ fn sidebar_find_child(nodes: [SidebarNode], parent: u64, name: str) -> Option<u6
         if nodes[ci].name == name { return .Some(ci) }
     }
     .None
-}
-
-fn sidebar_nominal_width(ui: Ui) -> u64 {
-    if ui.width < 22u64 { return 22u64 }
-    std.num.max<u64>(22u64, std.num.min<u64>(30u64, ui.width / 4u64))
 }
 
 fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [FilePatch], idx: u64, depth: u64, sw: u64, cur_fi: u64, parent_path: str, collapsed: [str]) {
@@ -1279,8 +1312,9 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
         } else {
             "".clone()
         }
-        let full_text: str = sidebar_state_text(marker.clone(), prog.clone(), full_stage)
-        let compact_text: str = sidebar_state_text(marker.clone(), prog.clone(), compact_stage)
+        let changes: str = sidebar_changes_text(fp.added, fp.deleted)
+        let full_text: str = sidebar_state_text(marker.clone(), prog.clone(), changes.clone(), full_stage)
+        let compact_text: str = sidebar_state_text(marker.clone(), prog.clone(), changes, compact_stage)
         let state: str = if full_text.str_width() <= avail_state { full_text } else if compact_text.str_width() <= avail_state { compact_text } else { sidebar_elide_end(compact_text, avail_state) }
         out.push(SidebarRow {
             text: "${sidebar_spaces(state_indent)}${state}",
@@ -1312,12 +1346,14 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
     let dir_full: bool = agg.total_files > 0u64 && agg.reviewed_files == agg.total_files
     let dir_partial: bool = !dir_full && agg.touched_files > 0u64
     let indent: u64 = std.num.min<u64>(depth, 4u64) * 2u64
-    let avail: u64 = if sw > 1u64 + indent + 2u64 { sw - 1u64 - indent - 2u64 } else { 4u64 }
+    let suffix: str = " ${sidebar_changes_text(agg.added, agg.deleted)}"
+    let suffix_w: u64 = suffix.str_width()
+    let avail: u64 = if sw > 1u64 + indent + 2u64 + suffix_w { sw - 1u64 - indent - 2u64 - suffix_w } else { 4u64 }
     let label: str = sidebar_elide_front("${chain}/", avail)
     let is_collapsed: bool = str_list_contains(collapsed, dir_key.clone())
     let glyph: str = if is_collapsed { "▸" } else { "▾" }
     out.push(SidebarRow {
-        text: "${sidebar_spaces(indent)}${glyph} ${label}",
+        text: "${sidebar_spaces(indent)}${glyph} ${label}${suffix}",
         file_index: NO_ROW,
         current: false,
         reviewed: dir_full,
@@ -1336,14 +1372,22 @@ fn emit_sidebar_node(mut out: Vec<SidebarRow>, nodes: [SidebarNode], files: [Fil
 /// Sidebar content: a review-progress title row followed by a tree of directory and two-line
 /// file rows (name, then review state) in diff order.
 pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
+    sidebar_rows_with_width(ui, sidebar_target_width(ui))
+}
+
+fn sidebar_rows_with_width(ui: Ui, sw: u64) -> Vec<SidebarRow> {
     let out: Vec<SidebarRow> = []
     let total: u64 = ui.review.files.len()
     let done: u64 = 0u64
+    let total_added: u64 = 0u64
+    let total_deleted: u64 = 0u64
     for fp in ui.review.files {
         if file_reviewed(fp) { done += 1u64 }
+        total_added += fp.added
+        total_deleted += fp.deleted
     }
     out.push(SidebarRow {
-        text: "Review ${done}/${total}".clone(),
+        text: "Review ${done}/${total} ${sidebar_changes_text(total_added, total_deleted)}",
         file_index: NO_ROW,
         current: false,
         reviewed: false,
@@ -1358,6 +1402,7 @@ pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
         SidebarNode {
             name: "".clone(), is_file: false, file_index: NO_ROW, children: [],
             total_files: 0u64, reviewed_files: 0u64, touched_files: 0u64,
+            added: 0u64, deleted: 0u64,
         },
     ]
     for fi in 0..total {
@@ -1377,6 +1422,7 @@ pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
                     nodes.push(SidebarNode {
                         name: part.clone(), is_file, file_index: NO_ROW, children: [],
                         total_files: 0u64, reviewed_files: 0u64, touched_files: 0u64,
+                        added: 0u64, deleted: 0u64,
                     })
                     nodes[parent].children.push(ci)
                     ci
@@ -1393,9 +1439,10 @@ pub fn sidebar_rows(ui: Ui) -> Vec<SidebarRow> {
             nodes[ai].total_files += 1u64
             if full { nodes[ai].reviewed_files += 1u64 }
             if touched { nodes[ai].touched_files += 1u64 }
+            nodes[ai].added += fp.added
+            nodes[ai].deleted += fp.deleted
         }
     }
-    let sw: u64 = sidebar_nominal_width(ui)
     let cur: u64 = current_file_index(ui) ?? NO_ROW
     let collapsed: Vec<str> = ui.sidebar_collapsed.clone()
     for ci in nodes[0].children {
@@ -1656,13 +1703,47 @@ fn follow_cursor(mut ui: Ui, lines: [VLine]) {
     let (lo, hi) = match composer_line_span(lines, ui) {
         .Some(span) => span,
         .None => {
-            let cur: u64 = line_of_selection(lines, ui)
-            (cur, cur)
+            if ui.cursor_comment is .None {
+                let cur: u64 = line_of_row(lines, ui.cursor)
+                let last: u64 = cur
+                let i = cur + 1u64
+                while i < lines.len() && lines[i].row == ui.cursor { last = i; i += 1u64 }
+                if last > cur {
+                    let h: u64 = diff_viewport_rows(ui, lines)
+                    if last - cur + 1u64 > h && ui.cursor < ui.review.rows.len() && is_source_row_kind(ui.review.rows[ui.cursor].kind) {
+                        let raw: str = ui.review.rows[ui.cursor].text.clone()
+                        if raw.len() > 0u64 {
+                            let cbyte: u64 = cursor_clamp_byte(raw.clone(), ui.cursor_col)
+                            let target: u64 = cur
+                            let k = cur
+                            while k <= last {
+                                if cbyte >= lines[k].src_start && cbyte < lines[k].src_end {
+                                    target = k
+                                    break
+                                }
+                                k += 1u64
+                            }
+                            (target, target)
+                        } else {
+                            (cur, cur)
+                        }
+                    } else {
+                        (cur, last)
+                    }
+                } else {
+                    (cur, cur)
+                }
+            } else {
+                let cur: u64 = line_of_selection(lines, ui)
+                (cur, cur)
+            }
         },
     }
     let h: u64 = diff_viewport_rows(ui, lines)
+    let span: u64 = if hi >= lo { hi - lo + 1u64 } else { 1u64 }
+    let hi_eff: u64 = if span > h { lo } else { hi }
     if lo < ui.scroll { ui.scroll = lo }
-    if hi >= ui.scroll + h { ui.scroll = hi + 1u64 - h }
+    if hi_eff >= ui.scroll + h { ui.scroll = hi_eff + 1u64 - h }
     let total: u64 = lines.len()
     if total == 0u64 {
         ui.scroll = 0u64
@@ -1703,6 +1784,8 @@ pub fn fit_scroll(mut ui: Ui, lines: [VLine]) {
 pub struct ChunkLine {
     pub text: str
     pub caret_col: u64
+    pub start: u64 = 0u64,
+    pub end: u64 = 0u64,
 }
 
 /// One wrapped display chunk spanning bytes `s..e` of `text`. The first chunk that contains the
@@ -1714,7 +1797,7 @@ fn make_chunk(text: str, s: u64, e: u64, caret: u64, caret_done: bool) -> (Chunk
         ccol = std.text.str_width(text[s..caret].clone())
         done = true
     }
-    (ChunkLine { text: text[s..e].clone(), caret_col: ccol }, done)
+    (ChunkLine { text: text[s..e].clone(), caret_col: ccol, start: s, end: e }, done)
 }
 
 /// Wraps `text` by cells and newlines: the first display chunk uses `first_w` cells, every
@@ -1944,13 +2027,166 @@ fn comments_by_row(ui: Ui) -> Vec<Vec<u64>> {
     out
 }
 
+fn hunk_header_hidden(ui: Ui, fi: u64, hi: u64) -> bool {
+    if !ui.hide_fully_expanded_hunks { return false }
+    if fi >= ui.review.files.len() { return false }
+    let fp = ui.review.files[fi]
+    if hi >= fp.hunks.len() { return false }
+    let h = fp.hunks[hi]
+    h.fully_expanded && !h.collapsed
+}
+
+/// Whether a row is absent from navigation/search (fold markers always; hidden hunk headers).
+fn row_hidden_for_display(ui: Ui, r: u64) -> bool {
+    if r >= ui.review.rows.len() { return true }
+    let row = ui.review.rows[r]
+    if row.kind is RowKind.Fold { return true }
+    if row.kind is RowKind.HunkHeader {
+        match hunk_at_row(ui.review, r) {
+            .Some((fi, hi)) => return hunk_header_hidden(ui, fi, hi),
+            .None => (),
+        }
+    }
+    false
+}
+
+/// The row a hunk jump should land on: its header when shown, else its first visible body row.
+fn hunk_start_row(ui: Ui, fi: u64, hi: u64) -> Option<u64> {
+    let .Some(r) = hunk_header_row(ui.review, fi, hi) else { return .None }
+    if !hunk_header_hidden(ui, fi, hi) { return .Some(r) }
+    if fi >= ui.review.files.len() { return .Some(r) }
+    let end: u64 = ui.review.files[fi].row_end
+    let i = r + 1u64
+    while i < end && i < ui.review.rows.len() {
+        if !row_hidden_for_display(ui, i) { return .Some(i) }
+        i += 1u64
+    }
+    .Some(r)
+}
+
+struct HunkPos {
+    fi: u64,
+    hi: u64,
+    hunk_no: u64,
+    hunk_total: u64,
+    pos: u64,
+    total: u64,
+    pct: u64,
+}
+
+/// Contiguous source rows after a hunk header: `(first_row, row_count)`.
+fn hunk_body_span(ui: Ui, fi: u64, hi: u64) -> Option<(u64, u64)> {
+    if fi >= ui.review.files.len() || hi >= ui.review.files[fi].hunks.len() { return .None }
+    let .Some(hr) = hunk_header_row(ui.review, fi, hi) else { return .None }
+    let end: u64 = ui.review.files[fi].row_end
+    let n: u64 = hr + 1u64
+    let stop = n
+    while stop < end && stop < ui.review.rows.len() {
+        match ui.review.rows[stop].kind {
+            RowKind.Ctx | RowKind.Add | RowKind.Del => stop += 1u64,
+            _ => break,
+        }
+    }
+    .Some((n, stop - n))
+}
+
+fn current_hunk_position(ui: Ui) -> Option<HunkPos> {
+    let .Some((fi, hi)) = target_hunk_for_cursor(ui) else { return .None }
+    if fi >= ui.review.files.len() || hi >= ui.review.files[fi].hunks.len() { return .None }
+    let .Some((first, total)) = hunk_body_span(ui, fi, hi) else { return .None }
+    let pos: u64 = if total > 0u64 && ui.cursor >= first && ui.cursor < first + total {
+        ui.cursor - first + 1u64
+    } else {
+        0u64
+    }
+    let pct: u64 = if total > 0u64 && pos > 0u64 { (pos * 100u64) / total } else { 0u64 }
+    .Some(HunkPos {
+        fi, hi, hunk_no: hi + 1u64, hunk_total: ui.review.files[fi].hunks.len(),
+        pos, total, pct,
+    })
+}
+
+fn hunk_position_suffix(p: HunkPos) -> str {
+    if p.total == 0u64 { "${p.hunk_no}/${p.hunk_total} · collapsed" }
+    else { "${p.hunk_no}/${p.hunk_total} · ${p.pct}%" }
+}
+
+fn hunk_progress_bar(pct: u64) -> str {
+    let width: u64 = 8u64
+    let filled: u64 = (pct * width) / 100u64
+    let f: u64 = if pct > 0u64 && filled == 0u64 {
+        1u64
+    } else if pct < 100u64 && filled >= width {
+        width - 1u64
+    } else {
+        filled
+    }
+    let bar: str = ""
+    for _ in 0..f { bar.push("█") }
+    for _ in f..width { bar.push("░") }
+    bar
+}
+
+fn hunk_footer_position_text(ui: Ui) -> str {
+    if !(ui.hunk_indicator is HunkIndicator.Footer || ui.hunk_indicator is HunkIndicator.Progress) {
+        return "".clone()
+    }
+    let .Some(p) = current_hunk_position(ui) else { return "".clone() }
+    if p.total == 0u64 { return "Hunk ${p.hunk_no}/${p.hunk_total} · collapsed".clone() }
+    if ui.hunk_indicator is HunkIndicator.Progress {
+        let bar: str = hunk_progress_bar(p.pct)
+        return "Hunk ${p.hunk_no}/${p.hunk_total} · ${bar} ${p.pct}%".clone()
+    }
+    "Hunk ${p.hunk_no}/${p.hunk_total} · line ${p.pos}/${p.total} · ${p.pct}%".clone()
+}
+
+/// Header label shared by normal rows and sticky hunk headers (markers, reviewed mark, full tag).
+fn hunk_header_display(ui: Ui, fi: u64, hi: u64, row_text: str) -> str {
+    if fi >= ui.review.files.len() || hi >= ui.review.files[fi].hunks.len() { return row_text.clone() }
+    let h = ui.review.files[fi].hunks[hi]
+    let text: str = if h.fully_expanded && !h.collapsed { "${row_text} (fully expanded)" } else { row_text.clone() }
+    if h.reviewed { text = "✓ ${text}" }
+    if h.collapsed { text = "▸ ${text}" } else { text = "▾ ${text}" }
+    if ui.hunk_indicator is HunkIndicator.Header {
+        match current_hunk_position(ui) {
+            .Some(p) if p.fi == fi && p.hi == hi => {
+                return "${text}  ${hunk_position_suffix(p)}"
+            },
+            _ => (),
+        }
+    }
+    text
+}
+
+/// Clips grammar spans to a wrapped source chunk and shifts them past the display prefix.
+fn slice_syntax_spans(spans: [SyntaxSpan], start: u64, end: u64, offset: u64) -> Vec<SyntaxSpan> {
+    let out: Vec<SyntaxSpan> = []
+    for sp in spans {
+        if sp.end <= start || sp.start >= end { continue }
+        let s: u64 = if sp.start < start { start } else { sp.start }
+        let e: u64 = if sp.end > end { end } else { sp.end }
+        if e > s {
+            out.push(SyntaxSpan { start: s - start + offset, end: e - start + offset, class: sp.class })
+        }
+    }
+    out
+}
+
+fn hunk_bar_cols(ui: Ui) -> u64 {
+    if ui.hunk_indicator is HunkIndicator.Bar { 1u64 } else { 0u64 }
+}
+
 pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let out: Vec<VLine> = []
     let editing_id: u64 = if ui.input is .Some(cp) { cp.edit_id ?? 0u64 } else { 0u64 }
     let pane_w: u64 = diff_pane_width(ui)
-    let w: u64 = if pane_w > 0u64 { pane_w } else { 80u64 }
+    let raw_w: u64 = if pane_w > 0u64 { pane_w } else { 80u64 }
+    let bar_cols: u64 = hunk_bar_cols(ui)
+    let w: u64 = if raw_w > bar_cols { raw_w - bar_cols } else { raw_w }
     // "  " indent + left border + space; content starts at column 4.
     let body_w: u64 = if w > 6u64 { w - 4u64 } else { 4u64 }
+    // Source rows spend two cells on the +/-/space prefix across wrapped chunks too.
+    let source_w: u64 = if w > 2u64 { w - 2u64 } else { 1u64 }
     let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
     let ctx_by_path: Map<str, u64> = Map.new<str, u64>()
     for fi in 0..ui.review.files.len() {
@@ -1963,8 +2199,12 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
     let hunk_no: u64 = 0u64
     for r in 0..ui.review.rows.len() {
         let row = ui.review.rows[r]
-        let hide_fold: bool = row.kind is RowKind.Fold && !ui.show_fold_markers
-        if !hide_fold {
+        let is_hunk_header: bool = row.kind is RowKind.HunkHeader
+        let cur_hunk: u64 = hunk_no
+        if is_hunk_header { hunk_no += 1u64 }
+        let hide_header: bool = is_hunk_header && hunk_header_hidden(ui, row.file_index, cur_hunk)
+        let hide_row: bool = (row.kind is RowKind.Fold && !ui.show_fold_markers) || hide_header
+        if !hide_row {
             let class: VClass = match row.kind {
                 RowKind.FileHeader => VClass.File,
                 RowKind.HunkHeader => VClass.Hunk,
@@ -1983,7 +2223,6 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
             let text: str = "${prefix}${row.text}"
             let summary_hunk: Option<u64> = .None
             if row.kind is RowKind.FileHeader {
-                hunk_no = 0u64
                 if row.file_index < ui.review.files.len() && file_reviewed(ui.review.files[row.file_index]) {
                     text = "✓ ${row.text}"
                 }
@@ -1993,54 +2232,64 @@ pub fn build_lines(ui: Ui) -> Vec<VLine> {
                     text = "▾ ${text}"
                 }
             }
-            if row.kind is RowKind.HunkHeader {
-                if row.file_index < ui.review.files.len() && hunk_no < ui.review.files[row.file_index].hunks.len() {
-                    if ui.review.files[row.file_index].hunks[hunk_no].reviewed {
-                        text = "✓ ${row.text}"
-                    }
-                    if ui.review.files[row.file_index].hunks[hunk_no].collapsed {
-                        text = "▸ ${text}"
-                        summary_hunk = .Some(hunk_no)
-                    } else {
-                        text = "▾ ${text}"
+            if is_hunk_header {
+                if row.file_index < ui.review.files.len() && cur_hunk < ui.review.files[row.file_index].hunks.len() {
+                    text = hunk_header_display(ui, row.file_index, cur_hunk, row.text.clone())
+                    if ui.review.files[row.file_index].hunks[cur_hunk].collapsed {
+                        summary_hunk = .Some(cur_hunk)
                     }
                 }
-                hunk_no += 1u64
             }
-            let syntax_spans: Vec<SyntaxSpan> = []
-            match row.kind {
-                RowKind.Add | RowKind.Del | RowKind.Ctx if ui.syntax_highlighting => {
-                    if row.file_index < ui.review.files.len() {
-                        let path_key: str = ui.review.files[row.file_index].path.clone()
-                        match ctx_by_path.get_cloned(path_key) {
-                            .Some(ci) => {
-                                let side: Side = if row.kind is RowKind.Del { Side.Old } else { Side.New }
-                                let line_no: u64 = if row.kind is RowKind.Del { row.old_no } else { row.new_no }
-                                if line_no > 0u64 {
-                                    let ci_u: u64 = ci
-                                    let line_idx: u64 = line_no - 1u64
-                                    let raw: Vec<SyntaxSpan> = if side is Side.Old {
-                                        if line_idx < ui.review.contexts[ci_u].old_syntax.len() {
-                                            ui.review.contexts[ci_u].old_syntax[line_idx].clone()
-                                        } else { [] }
-                                    } else {
-                                        if line_idx < ui.review.contexts[ci_u].new_syntax.len() {
-                                            ui.review.contexts[ci_u].new_syntax[line_idx].clone()
-                                        } else { [] }
-                                    }
-                                    let pbytes: u64 = prefix.len()
-                                    for sp in raw {
-                                        syntax_spans.push(SyntaxSpan { start: sp.start + pbytes, end: sp.end + pbytes, class: sp.class })
-                                    }
+            let is_source: bool = row.kind is RowKind.Ctx || row.kind is RowKind.Add || row.kind is RowKind.Del
+            let raw_spans: Vec<SyntaxSpan> = []
+            if is_source && ui.syntax_highlighting && row.file_index < ui.review.files.len() {
+                let path_key: str = ui.review.files[row.file_index].path.clone()
+                match ctx_by_path.get_cloned(path_key) {
+                    .Some(ci) => {
+                        let side: Side = if row.kind is RowKind.Del { Side.Old } else { Side.New }
+                        let line_no: u64 = if row.kind is RowKind.Del { row.old_no } else { row.new_no }
+                        if line_no > 0u64 {
+                            let ci_u: u64 = ci
+                            let line_idx: u64 = line_no - 1u64
+                            if side is Side.Old {
+                                if line_idx < ui.review.contexts[ci_u].old_syntax.len() {
+                                    for sp in ui.review.contexts[ci_u].old_syntax[line_idx] { raw_spans.push(sp) }
                                 }
-                            },
-                            .None => (),
+                            } else {
+                                if line_idx < ui.review.contexts[ci_u].new_syntax.len() {
+                                    for sp in ui.review.contexts[ci_u].new_syntax[line_idx] { raw_spans.push(sp) }
+                                }
+                            }
                         }
-                    }
-                },
-                _ => (),
+                    },
+                    .None => (),
+                }
             }
-            out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64, syntax: syntax_spans })
+            if is_source {
+                let chunks: Vec<ChunkLine> = if row.text.str_width() <= source_w {
+                    [ChunkLine { text: row.text.clone(), caret_col: NO_ROW, start: 0u64, end: row.text.len() }]
+                } else {
+                    wrap_chunks(row.text, source_w, source_w, NO_ROW)
+                }
+                for j in 0..chunks.len() {
+                    let ch = chunks[j]
+                    let lead: str = if j == 0u64 { prefix.clone() } else { "  " }
+                    let chunk_spans: Vec<SyntaxSpan> = slice_syntax_spans(raw_spans.view_of(), ch.start, ch.end, 2u64)
+                    out.push(VLine {
+                        row: r,
+                        text: "${lead}${ch.text}",
+                        class,
+                        cursor_col: NO_ROW,
+                        comment: NO_ROW,
+                        indent: 0u64,
+                        syntax: chunk_spans,
+                        src_start: ch.start,
+                        src_end: ch.end,
+                    })
+                }
+            } else {
+                out.push(VLine { row: r, text, class, cursor_col: NO_ROW, comment: NO_ROW, indent: 0u64 })
+            }
             if row.kind is RowKind.FileHeader && row.file_index < ui.review.files.len() && ui.review.files[row.file_index].collapsed {
                 append_collapse_summary(mut out, ui, row.file_index, NO_ROW, body_w)
             } else if summary_hunk is .Some(hi) {
@@ -2568,7 +2817,7 @@ fn all_stops(ui: Ui) -> Vec<Stop> {
     }
     let row_comments: Vec<Vec<u64>> = comments_by_row(ui)
     for r in 0..ui.review.rows.len() {
-        if ui.review.rows[r].kind is RowKind.Fold { continue }
+        if row_hidden_for_display(ui, r) { continue }
         out.push(Stop.Row(r))
         for k in row_comments[r] { out.push(Stop.Comment(k)) }
     }
@@ -2658,6 +2907,13 @@ fn scroll_by(mut ui: Ui, delta: i64) {
     if next != cur { select_stop(mut ui, stops[next]) }
 }
 
+fn select_hunk_at_row(mut ui: Ui, r: u64) {
+    match hunk_at_row(ui.review, r) {
+        .Some((fi, hi)) => select_hunk_header(mut ui, fi, hi),
+        .None => select_row(mut ui, r),
+    }
+}
+
 fn jump_hunk(mut ui: Ui, forward: bool) {
     let n: u64 = ui.review.rows.len()
     if n == 0u64 { set_status(mut ui, "no hunks"); return }
@@ -2665,24 +2921,24 @@ fn jump_hunk(mut ui: Ui, forward: bool) {
     if forward {
         let i = cur + 1u64
         while i < n {
-            if ui.review.rows[i].kind is .HunkHeader { select_row(mut ui, i); return }
+            if ui.review.rows[i].kind is .HunkHeader { select_hunk_at_row(mut ui, i); return }
             i += 1u64
         }
         let j = 0u64
         while j <= cur && j < n {
-            if ui.review.rows[j].kind is .HunkHeader { select_row(mut ui, j); return }
+            if ui.review.rows[j].kind is .HunkHeader { select_hunk_at_row(mut ui, j); return }
             j += 1u64
         }
     } else {
         let i = cur
         while i > 0u64 {
             i -= 1u64
-            if ui.review.rows[i].kind is .HunkHeader { select_row(mut ui, i); return }
+            if ui.review.rows[i].kind is .HunkHeader { select_hunk_at_row(mut ui, i); return }
         }
         let j = n
         while j > cur {
             j -= 1u64
-            if ui.review.rows[j].kind is .HunkHeader { select_row(mut ui, j); return }
+            if ui.review.rows[j].kind is .HunkHeader { select_hunk_at_row(mut ui, j); return }
         }
     }
     set_status(mut ui, "no hunks")
@@ -3070,7 +3326,7 @@ fn restore_row_cursor(mut ui: Ui, c: RowCursor) {
     if c.had_row {
         match c.kind {
             RowKind.HunkHeader => match c.hunk {
-                .Some((fi, hi)) => match hunk_header_row(ui.review, fi, hi) {
+                .Some((fi, hi)) => match hunk_start_row(ui, fi, hi) {
                     .Some(r) => { ui.cursor = r; return },
                     .None => (),
                 },
@@ -3113,7 +3369,7 @@ fn restore_row_cursor(mut ui: Ui, c: RowCursor) {
     // The exact row is gone (e.g. its expanded context was collapsed back to a fold). Prefer the
     // owning hunk header, else the nearest surviving non-Fold row in the file.
     match c.hunk {
-        .Some((fi, hi)) => match hunk_header_row(ui.review, fi, hi) {
+        .Some((fi, hi)) => match hunk_start_row(ui, fi, hi) {
             .Some(r) => { ui.cursor = r; return },
             .None => (),
         },
@@ -3136,7 +3392,7 @@ fn nearest_non_fold_row(ui: Ui, file_hint: Option<u64>) -> u64 {
         let best_dist: u64 = std.u64.MAX
         for i in 0..n {
             let r = ui.review.rows[i]
-            if r.kind is RowKind.Fold { continue }
+            if row_hidden_for_display(ui, i) { continue }
             if restricted && r.file_index != hint { continue }
             let d: u64 = if i >= from { i - from } else { from - i }
             if best is .None || d < best_dist {
@@ -3154,7 +3410,7 @@ fn nearest_non_fold_row(ui: Ui, file_hint: Option<u64>) -> u64 {
 fn normalize_cursor(mut ui: Ui) {
     let n: u64 = ui.review.rows.len()
     if n == 0u64 { ui.cursor = 0u64; ui.cursor_col = 0u64; return }
-    if ui.cursor >= n || ui.review.rows[ui.cursor].kind is RowKind.Fold {
+    if ui.cursor >= n || row_hidden_for_display(ui, ui.cursor) {
         ui.cursor = nearest_non_fold_row(ui, .None)
     }
     sync_cursor_col(mut ui)
@@ -3212,7 +3468,7 @@ fn next_unreviewed_hunk(ui: Ui, current: Option<(u64, u64)>) -> Option<(u64, u64
 }
 
 fn select_hunk_header(mut ui: Ui, fi: u64, hi: u64) {
-    match hunk_header_row(ui.review, fi, hi) {
+    match hunk_start_row(ui, fi, hi) {
         .Some(r) => select_row(mut ui, r),
         .None => (),
     }
@@ -3291,6 +3547,34 @@ fn mark_file_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
     toggle_file_review_command(mut ui, fi)
 }
 
+/// With `[ui] collapse_reviewed_hunks`, fold the reviewed hunk and its file once every hunk is folded.
+fn collapse_reviewed_hunk(mut ui: Ui, fi: u64, hi: u64) -> bool {
+    if !ui.collapse_reviewed_hunks { return false }
+    if fi >= ui.review.files.len() || hi >= ui.review.files[fi].hunks.len() { return false }
+    let changed: bool = false
+    if !ui.review.files[fi].hunks[hi].collapsed {
+        ui.review.files[fi].hunks[hi].collapsed = true
+        changed = true
+    }
+    let all_collapsed: bool = ui.review.files[fi].hunks.len() > 0u64 && {
+        let all = true
+        for h in ui.review.files[fi].hunks {
+            if !h.collapsed { all = false; break }
+        }
+        all
+    }
+    if all_collapsed && !ui.review.files[fi].collapsed {
+        ui.review.files[fi].collapsed = true
+        changed = true
+    }
+    if changed {
+        rebuild_review_rows(mut ui.review)
+        ui.collapsed_files = capture_collapsed_files(ui.review)
+        ui.collapsed_hunks = capture_collapsed_hunks(ui.review)
+    }
+    changed
+}
+
 fn mark_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
     if ui.visual is .Some(_) {
         set_status(mut ui, "finish range selection before marking reviewed")
@@ -3326,16 +3610,24 @@ fn mark_reviewed_command(mut ui: Ui) needs { std.sys.Fs } {
     }
     let before_file: bool = file_reviewed(ui.review.files[fi])
     let _ = mark_hunk_reviewed(mut ui.review, fi, hi, true)
-    let saved: bool = refresh_review_marks(mut ui)
+    let next_hunk: Option<(u64, u64)> = next_unreviewed_hunk(ui, .Some((fi, hi)))
+    let saved = capture_row_cursor(ui)
+    let collapsed: bool = collapse_reviewed_hunk(mut ui, fi, hi)
+    let saved_progress: bool = refresh_review_marks(mut ui)
     let (done, total) = file_review_counts(ui.review.files[fi])
     let msg: str = "marked hunk reviewed (${done}/${total} in ${path})"
     if !before_file && file_reviewed(ui.review.files[fi]) {
         msg = "${msg} — file reviewed"
     }
-    set_mark_status(mut ui, saved, msg)
-    match next_unreviewed_hunk(ui, .Some((fi, hi))) {
-        .Some((nfi, nhi)) => select_hunk_header(mut ui, nfi, nhi),
-        .None => (),
+    set_mark_status(mut ui, saved_progress, msg)
+    match next_hunk {
+        .Some((nfi, nhi)) => {
+            select_hunk_header(mut ui, nfi, nhi)
+            center_on_selection(mut ui)
+        },
+        .None => {
+            if collapsed { restore_row_cursor(mut ui, saved) }
+        },
     }
 }
 
@@ -5993,7 +6285,7 @@ pub fn apply_submit_body_edit(mut ui: Ui, edited: Option<str>) {
 }
 
 fn row_matches(ui: Ui, row: u64, q_fold: str) -> bool {
-    if ui.review.rows[row].kind is RowKind.Fold { return false }
+    if row_hidden_for_display(ui, row) { return false }
     std.text.ascii_lower_str(ui.review.rows[row].text.clone()).contains(q_fold.clone())
 }
 
@@ -6090,15 +6382,21 @@ fn center_on_selection(mut ui: Ui) {
     let lines: Vec<VLine> = build_lines(ui)
     if lines.len() == 0u64 { return }
     let cur: u64 = line_of_selection(lines.view_of(), ui)
-    let h: u64 = diff_viewport_rows(ui, lines.view_of())
-    if lines.len() <= h {
+    if lines.len() <= visible_rows(ui) {
         ui.scroll = 0u64
         return
     }
-    let half: u64 = h / 2u64
-    let want: u64 = if cur > half { cur - half } else { 0u64 }
-    let max_scroll: u64 = lines.len() - h
-    ui.scroll = if want > max_scroll { max_scroll } else { want }
+    let want: u64 = 0u64
+    let h: u64 = visible_rows(ui)
+    for _ in 0..4u64 {
+        let half: u64 = h / 2u64
+        let w: u64 = if cur > half { cur - half } else { 0u64 }
+        let max_scroll: u64 = if lines.len() > h { lines.len() - h } else { 0u64 }
+        want = if w > max_scroll { max_scroll } else { w }
+        ui.scroll = want
+        h = diff_viewport_rows(ui, lines.view_of())
+    }
+    ui.scroll = want
 }
 
 fn command_binding_label(keymap: [KeyBinding], id: str) -> str {
@@ -7367,6 +7665,8 @@ fn context_footer(ui: Ui, width: u64) -> str {
         return fit_hint_line(parts.view_of(), suffix, width)
     }
     let parts: Vec<str> = []
+    let hunk_pos: str = hunk_footer_position_text(ui)
+    if hunk_pos.len() > 0u64 { parts.push(hunk_pos) }
     let help_id: str = "help".clone()
     for id in context_hint_ids(ui) {
         if id == help_id { continue }
@@ -7428,9 +7728,104 @@ fn sticky_file_text(ui: Ui, lines: [VLine]) -> str {
     if fp.collapsed { "▸ ${marked}" } else { "▾ ${marked}" }
 }
 
+fn sticky_line_hunk(ui: Ui, ln: VLine) -> Option<(u64, u64)> {
+    if ln.row != NO_ROW && ln.row < ui.review.rows.len() {
+        return hunk_at_row(ui.review, ln.row)
+    }
+    if ln.comment != NO_ROW && ln.comment < ui.state.comments.len()
+        && ln.comment < ui.comment_rows.len() && ui.comment_rows[ln.comment] != NO_ROW {
+        return hunk_at_row(ui.review, ui.comment_rows[ln.comment])
+    }
+    .None
+}
+
+/// Hunk header text for the hunk occupying the top of the viewport when its header scrolled off.
+fn sticky_hunk_text(ui: Ui, lines: [VLine]) -> str {
+    let total: u64 = lines.len()
+    if total == 0u64 || ui.scroll >= total || visible_rows(ui) <= 1u64 { return "".clone() }
+    let start: u64 = ui.scroll
+    let end_raw: u64 = start + visible_rows(ui)
+    let end: u64 = if end_raw > total { total } else { end_raw }
+    let pair_opt: Option<(u64, u64)> = match sticky_line_hunk(ui, lines[start]) {
+        .Some(p) => .Some(p),
+        .None => {
+            let found: Option<(u64, u64)> = .None
+            for i in start..end {
+                match sticky_line_hunk(ui, lines[i]) {
+                    .Some(p) => { found = .Some(p); break },
+                    .None => (),
+                }
+            }
+            found
+        },
+    }
+    let .Some((fi, hi)) = pair_opt else { return "".clone() }
+    if fi >= ui.review.files.len() || hi >= ui.review.files[fi].hunks.len() { return "".clone() }
+    if hunk_header_hidden(ui, fi, hi) { return "".clone() }
+    let .Some(hr) = hunk_header_row(ui.review, fi, hi) else { return "".clone() }
+    for i in start..end {
+        if lines[i].row == hr { return "".clone() }
+    }
+    hunk_header_display(ui, fi, hi, ui.review.rows[hr].text.clone())
+}
+
+fn sticky_row_count(ui: Ui, lines: [VLine]) -> u64 {
+    let full: u64 = visible_rows(ui)
+    let n: u64 = 0u64
+    if full > n + 1u64 && sticky_file_text(ui, lines).len() > 0u64 { n += 1u64 }
+    if full > n + 1u64 && sticky_hunk_text(ui, lines).len() > 0u64 { n += 1u64 }
+    n
+}
+
 fn diff_viewport_rows(ui: Ui, lines: [VLine]) -> u64 {
     let full: u64 = visible_rows(ui)
-    if full > 1u64 && sticky_file_text(ui, lines).len() > 0u64 { full - 1u64 } else { full }
+    let n: u64 = sticky_row_count(ui, lines)
+    if full > n { full - n } else { 1u64 }
+}
+
+fn hunk_bar_cell(idx: u64, total: u64, height: u64) -> u64 {
+    if height <= 1u64 || total <= 1u64 { return 0u64 }
+    let c: u64 = (idx * (height - 1u64)) / (total - 1u64)
+    if c >= height { height - 1u64 } else { c }
+}
+
+fn paint_hunk_bar(mut g: terminal.Grid, ui: Ui, lines: [VLine], pal: Palette, x: u64, top: u64, height: u64, sticky_h: u64) {
+    if height == 0u64 { return }
+    let .Some(p) = current_hunk_position(ui) else { return }
+    let track_style: terminal.Style = muted_style(pal)
+    for yy in 0..height {
+        let _ = terminal.put_str(mut g, x, top + yy, "░", track_style)
+    }
+    if p.total == 0u64 { return }
+    let .Some((first, total)) = hunk_body_span(ui, p.fi, p.hi) else { return }
+    let content: u64 = if height > sticky_h { height - sticky_h } else { 0u64 }
+    let start: u64 = ui.scroll
+    let end_raw: u64 = start + content
+    let end: u64 = if end_raw > lines.len() { lines.len() } else { end_raw }
+    let vis_first: u64 = NO_ROW
+    let vis_last: u64 = NO_ROW
+    for i in start..end {
+        let r: u64 = lines[i].row
+        if r != NO_ROW && r >= first && r < first + total {
+            let idx: u64 = r - first
+            if vis_first == NO_ROW || idx < vis_first { vis_first = idx }
+            if vis_last == NO_ROW || idx > vis_last { vis_last = idx }
+        }
+    }
+    let fill_style: terminal.Style = make_style(pal.hunk, pal.bg, terminal.ATTR_NONE)
+    if vis_first != NO_ROW && vis_last != NO_ROW {
+        let c0: u64 = hunk_bar_cell(vis_first, total, height)
+        let c1: u64 = hunk_bar_cell(vis_last, total, height)
+        let a: u64 = std.num.min<u64>(c0, c1)
+        let b: u64 = std.num.max<u64>(c0, c1)
+        for c in a..b + 1u64 {
+            let _ = terminal.put_str(mut g, x, top + c, "▓", fill_style)
+        }
+    }
+    let cur_idx: u64 = if p.pos > 0u64 { p.pos - 1u64 } else { 0u64 }
+    let ccur: u64 = hunk_bar_cell(cur_idx, total, height)
+    let cur_style: terminal.Style = make_style(pal.hunk, pal.bg, terminal.ATTR_BOLD)
+    let _ = terminal.put_str(mut g, x, top + ccur, "█", cur_style)
 }
 
 pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
@@ -7478,16 +7873,24 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     let has_range: bool = ui.visual is .Some(_)
     let sw: u64 = sidebar_width(ui)
     let body_x: u64 = if sw > 0u64 { sw + 1u64 } else { 0u64 }
-    let body_w: u64 = if w > body_x { w - body_x } else { 0u64 }
+    let full_body_w: u64 = if w > body_x { w - body_x } else { 0u64 }
+    let bar_cols: u64 = hunk_bar_cols(ui)
+    let body_w: u64 = if full_body_w > bar_cols { full_body_w - bar_cols } else { full_body_w }
     if sw > 0u64 { paint_sidebar(mut g, ui, body_top, body_h, pal, dim) }
     let sticky: str = sticky_file_text(ui, lines)
-    let sticky_h: u64 = if sticky.len() > 0u64 && body_h > 1u64 {
+    let sticky_hunk: str = sticky_hunk_text(ui, lines)
+    let sticky_h: u64 = 0u64
+    if sticky.len() > 0u64 && body_h > 1u64 {
         let s_text: str = std.text.escape_term_hazards(sticky)
         let s_style: terminal.Style = if dim { muted_style(pal) } else { style_class(pal, VClass.File, ui.diff_style) }
         let _ = terminal.put_str_clipped(mut g, body_x, body_top, body_w, s_text, s_style)
-        1u64
-    } else {
-        0u64
+        sticky_h = 1u64
+    }
+    if sticky_hunk.len() > 0u64 && body_h > sticky_h + 1u64 {
+        let h_text: str = std.text.escape_term_hazards(sticky_hunk)
+        let h_style: terminal.Style = if dim { muted_style(pal) } else { style_class(pal, VClass.Hunk, ui.diff_style) }
+        let _ = terminal.put_str_clipped(mut g, body_x, body_top + sticky_h, body_w, h_text, h_style)
+        sticky_h += 1u64
     }
     let i: u64 = ui.scroll
     let y: u64 = sticky_h
@@ -7582,10 +7985,13 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
                 let raw: str = ui.review.rows[ln.row].text.clone()
                 if raw.len() > 0u64 {
                     let cbyte: u64 = cursor_clamp_byte(raw.clone(), ui.cursor_col)
-                    let cx: u64 = 2u64 + cell_width_prefix(raw.clone(), cbyte)
-                    if cx < body_w {
-                        let ch: str = cell_at(safe_line.clone(), cx)
-                        let _ = terminal.put_str(mut g, body_x + cx, y_abs, std.text.escape_term_hazards(ch), reverse_style(pal))
+                    if cbyte >= ln.src_start && cbyte < ln.src_end {
+                        let chunk: str = raw[ln.src_start..ln.src_end]
+                        let cx: u64 = 2u64 + cell_width_prefix(chunk, cbyte - ln.src_start)
+                        if cx < body_w {
+                            let ch: str = cell_at(safe_line.clone(), cx)
+                            let _ = terminal.put_str(mut g, body_x + cx, y_abs, std.text.escape_term_hazards(ch), reverse_style(pal))
+                        }
                     }
                 }
             }
@@ -7596,6 +8002,9 @@ pub fn paint(mut g: terminal.Grid, ui: Ui, lines: [VLine]) {
     while y < body_h {
         let _ = terminal.put_str_clipped(mut g, body_x, body_top + y, body_w, "~", muted_style(pal))
         y += 1u64
+    }
+    if ui.hunk_indicator is HunkIndicator.Bar && !dim && full_body_w > 0u64 {
+        paint_hunk_bar(mut g, ui, lines, pal, body_x + full_body_w - 1u64, body_top, body_h, sticky_h)
     }
     // LSP busy line sits on its own row above the regular footer.
     let lsp_line: str = lsp_busy_status(ui)

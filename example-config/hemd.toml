@@ -30,6 +30,12 @@ discussion_bg = "#262626"
 # theme = "gruvsimple"
 reply_indent = 4
 show_fold_markers = false
+# Omit headers of hunks whose surrounding context is fully expanded.
+hide_fully_expanded_hunks = false
+# Marking a hunk reviewed collapses it; the file collapses once all hunks are collapsed.
+collapse_reviewed_hunks = true
+# Relative position in the current hunk: "bar" (right-edge scrollbar), "header", "footer", or "progress".
+hunk_indicator = "bar"
 # How added/removed lines are marked: "background" (muted green/red backgrounds),
 # "gutter" (colored +/- prefix only), or "foreground" (old green/red text; disables syntax).
 diff_style = "background"
